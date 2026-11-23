@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using Unity.Collections;
 using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -43,6 +44,12 @@ namespace LoogaSoft.Terrain.Geology
         private static int[] _coverIndices = new int[0];
         private static ushort[] _shortIndices = new ushort[0];
         private static int[] _remap = new int[0];
+
+        /// <summary>
+        /// True while new meshes keep their CPU copies, so the output can read them for virtual geometry and make the
+        /// cover and collider meshes. The output frees the copies of the meshes that it keeps. Main thread.
+        /// </summary>
+        public static bool KeepCpuCopies { get; set; }
 
         public struct Chunk
         {
@@ -393,7 +400,7 @@ namespace LoogaSoft.Terrain.Geology
             mesh.SetSubMesh(0, new SubMeshDescriptor(0, rockCount), Flags);
             if (coverCount > 0) mesh.SetSubMesh(1, new SubMeshDescriptor(rockCount, coverCount), Flags);
             mesh.bounds = bounds;
-            mesh.UploadMeshData(!readable && !InAreas(bounds, detailAreas));
+            mesh.UploadMeshData(!readable && !KeepCpuCopies && !InAreas(bounds, detailAreas));
         }
 
         private static Mesh FinishMesh(int vertexCount, int rockCount, int coverCount, string name, bool readable,
@@ -435,8 +442,138 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
             if (_recording != null) Record(mesh, vertexCount, rockCount, coverCount, small, readable);
 #endif
-            mesh.UploadMeshData(!readable && !InAreas(mesh.bounds, detailAreas));
+            mesh.UploadMeshData(!readable && !KeepCpuCopies && !InAreas(mesh.bounds, detailAreas));
             return mesh;
+        }
+
+        /// <summary>
+        /// Frees the CPU copy of a mesh that <see cref="KeepCpuCopies"/> kept, unless a collider or a cave entrance reads
+        /// it, as at its creation.
+        /// </summary>
+        public static void FreeCpuCopy(Mesh mesh, bool readable, IReadOnlyList<Bounds> detailAreas)
+        {
+            if (mesh && mesh.isReadable && !readable && !InAreas(mesh.bounds, detailAreas)) mesh.UploadMeshData(true);
+        }
+
+        /// <summary>True when a readable rock mesh has noise cut-aways: a show value (normal w) below 1.</summary>
+        public static bool HasCutAway(Mesh mesh)
+        {
+            using Mesh.MeshDataArray array = Mesh.AcquireReadOnlyMeshData(mesh);
+            NativeArray<Vertex> vertices = array[0].GetVertexData<Vertex>(0);
+            for (int index = 0; index < vertices.Length; index++)
+            {
+                if (vertices[index].Normal.w < 0.999f) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// A mesh with only the terrain cover (submesh 1) of a readable chunk mesh and the vertices that it uses, without
+        /// a CPU copy. Null when the mesh has no cover.
+        /// </summary>
+        public static Mesh CoverMesh(Mesh mesh)
+        {
+            if (mesh.subMeshCount < 2) return null;
+
+            using Mesh.MeshDataArray array = Mesh.AcquireReadOnlyMeshData(mesh);
+            Mesh.MeshData data = array[0];
+            NativeArray<Vertex> source = data.GetVertexData<Vertex>(0);
+            SubMeshDescriptor cover = data.GetSubMesh(1);
+            int[] remap = Reserve(ref _remap, source.Length);
+            System.Array.Fill(remap, -1, 0, source.Length);
+            int[] indices = Reserve(ref _indices, cover.indexCount);
+            Vertex[] vertices = Reserve(ref _vertices, source.Length);
+            int vertexCount = 0;
+            using (var coverIndices = new NativeArray<int>(cover.indexCount, Allocator.Temp))
+            {
+                data.GetIndices(coverIndices, 1);
+                for (int index = 0; index < cover.indexCount; index++)
+                {
+                    int vertex = coverIndices[index];
+                    if (remap[vertex] < 0)
+                    {
+                        remap[vertex] = vertexCount;
+                        vertices[vertexCount++] = source[vertex];
+                    }
+                    indices[index] = remap[vertex];
+                }
+            }
+            var result = new Mesh { name = mesh.name + " cover", hideFlags = HideFlags.HideAndDontSave };
+            result.SetVertexBufferParams(vertexCount, Layout);
+            result.SetVertexBufferData(vertices, 0, 0, vertexCount);
+            result.SetIndexBufferParams(cover.indexCount,
+                vertexCount <= ushort.MaxValue ? IndexFormat.UInt16 : IndexFormat.UInt32);
+            if (vertexCount <= ushort.MaxValue)
+            {
+                ushort[] shortIndices = Reserve(ref _shortIndices, cover.indexCount);
+                for (int index = 0; index < cover.indexCount; index++)
+                {
+                    shortIndices[index] = (ushort)indices[index];
+                }
+                result.SetIndexBufferData(shortIndices, 0, 0, cover.indexCount);
+            }
+            else
+            {
+                result.SetIndexBufferData(indices, 0, 0, cover.indexCount);
+            }
+            result.subMeshCount = 1;
+            result.SetSubMesh(0, new SubMeshDescriptor(0, cover.indexCount));
+            result.RecalculateBounds();
+            result.UploadMeshData(true);
+            return result;
+        }
+
+        /// <summary>
+        /// A collision mesh with only the positions and the triangles of all submeshes of a readable chunk mesh. It keeps
+        /// its CPU copy for the physics.
+        /// </summary>
+        public static Mesh ColliderMesh(Mesh mesh)
+        {
+            using Mesh.MeshDataArray array = Mesh.AcquireReadOnlyMeshData(mesh);
+            Mesh.MeshData data = array[0];
+            NativeArray<Vertex> source = data.GetVertexData<Vertex>(0);
+            var positions = new NativeArray<Vector3>(source.Length, Allocator.Temp);
+            for (int index = 0; index < source.Length; index++)
+            {
+                positions[index] = source[index].Position;
+            }
+            int indexCount = 0;
+            for (int subMesh = 0; subMesh < data.subMeshCount; subMesh++)
+            {
+                indexCount += data.GetSubMesh(subMesh).indexCount;
+            }
+            var indices = new NativeArray<int>(indexCount, Allocator.Temp);
+            int start = 0;
+            for (int subMesh = 0; subMesh < data.subMeshCount; subMesh++)
+            {
+                int count = data.GetSubMesh(subMesh).indexCount;
+                data.GetIndices(indices.GetSubArray(start, count), subMesh);
+                start += count;
+            }
+            var result = new Mesh { name = mesh.name + " collider", hideFlags = HideFlags.HideAndDontSave };
+            result.SetVertexBufferParams(source.Length,
+                new VertexAttributeDescriptor(VertexAttribute.Position, VertexAttributeFormat.Float32, 3));
+            result.SetVertexBufferData(positions, 0, 0, source.Length);
+            result.SetIndexBufferParams(indexCount, source.Length <= ushort.MaxValue ? IndexFormat.UInt16 : IndexFormat.UInt32);
+            if (source.Length <= ushort.MaxValue)
+            {
+                ushort[] shortIndices = Reserve(ref _shortIndices, indexCount);
+                for (int index = 0; index < indexCount; index++)
+                {
+                    shortIndices[index] = (ushort)indices[index];
+                }
+                result.SetIndexBufferData(shortIndices, 0, 0, indexCount);
+            }
+            else
+            {
+                result.SetIndexBufferData(indices, 0, 0, indexCount);
+            }
+            result.subMeshCount = 1;
+            result.SetSubMesh(0, new SubMeshDescriptor(0, indexCount));
+            result.bounds = mesh.bounds;
+            positions.Dispose();
+            indices.Dispose();
+            return result;
         }
 
         private static bool InAreas(Bounds bounds, IReadOnlyList<Bounds> areas)

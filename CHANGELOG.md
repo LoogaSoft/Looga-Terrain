@@ -2,9 +2,140 @@
 
 ## Unreleased
 
+- Terrain shadows in a Looga Shadows view cull with merged page writes (Looga Graphics Pro `SinglePassPages`): one draw for each tile
+  and all fill views. The patch lists of a tile lie together, the packed patch holds the split in 4 bits and the page level from
+  bit 26. The rock face, terrain surface mesh and batched shadow page passes take the page level as a flat varying.
+
+- Terrain shadows in a Looga Shadows view cull: with the page masks of a GPU-owned page table, the patch selection of a fill
+  view keeps only patches above pages that the static casters fill. The selection executes when the shadow renderer runs its
+  deferred culls.
+
+- Looga Shadows page writes (with Looga Graphics Pro stage D2 step 3): `Hidden/Looga/Terrain/BatchedShadows` has a
+  `LoogaShadowPages` pass, and the terrain shadow group draws the tiles of a view with `PageWrites` as page writes.
+
+- Looga Shadows page writes (with Looga Graphics Pro stage D2 step 2): `Looga/Rock Face` and `Looga/Terrain/Surface
+  (Mesh)` have a `LoogaShadowPages` pass (the ShadowCaster pass with `LoogaShadowPageWrite.hlsl`), so the GPU caster
+  scene writes their shadows straight into the shadow pages (`ShadowPageFragment`, `LoogaTerrainShadowPageFragment`).
+
+- Terrain shadow group (with Looga Graphics Pro stage C2 step 6b4): the group also answers the view culls of the Looga
+  Shadows GPU caster scene (camera culls described by `InstanceShadowSplits.SetViewCull`). Each view is a split: its
+  planes and texel size select the patches, a dynamic-only view skips the terrain (the pages hold it), a persistent or
+  camera-free view selects without the camera, and the draws use the view's batch layer on the cull's layer. Light
+  culls skip the splits that a view cull draws (`InstanceShadowSplits.GetViewCullSplits`). So the terrain casts shadows
+  in paged levels without an engine split. A view cull that finds no free view set marks all its views as dropped, so
+  Looga Shadows refills their pages in a later frame.
+
+- Surface mesh shader (`Looga/Terrain/Surface (Mesh)`, cave entrances and cliff top soil): the ShadowCaster pass has a
+  DOTS instancing variant, so the GPU caster scene of Looga Shadows draws these generated meshes (before, the engine drew
+  them each frame). Its shadow vertex moves out by the fixed 2 cm only (the camera-distance part made the cached shadow
+  depend on the camera) and does not read `_GroundTile`. `_GroundTile` is no longer in the Properties block (a material
+  property outside UnityPerMaterial makes a BatchRendererGroup refuse the shader); `LoogaTerrainGroundBlock` still
+  sets it.
+
+- Terrain shadow group: the camera-free splits of Looga Shadows (`InstanceShadowSplits.GetCameraFreeSplits`, a cached
+  level that draws the static casters its cache still owes) count as persistent splits, so their patches do not follow
+  the camera LOD there and match what the cache holds.
+- Geology: rock virtual geometry files rebuild for the meshoptimizer simplifier of Looga Graphics Pro
+  (`RockFaceVirtualGeometry.FileVersion` 3). Where virtual geometry cannot build (not Windows x64, or the plugin did not
+  load) and no ".vg" file exists, the rock chunks stay meshes; the player build step warns and ships no ".vg" files
+  (`RockFaceVirtualGeometry.CanBuild`).
+
+- Geology: the virtual geometry files of generated rock (".vg", `RockFaceVirtualGeometry.FileVersion` 2) rebuild for
+  the one-root cluster hierarchies of Looga Graphics Pro.
+
+- Console cleanup (with Looga Graphics Pro stage B step 9i).
+  - The private destroy helpers of `LoogaCaveMouth`, `LoogaMeshGroundCover`, `LoogaSlateRock` and `LoogaVines` are now
+    `DestroyOwned` (they hid `Object.Destroy` / `Object.DestroyObject`: warning CS0108).
+  - Terrain virtual texturing: a full invalidation (for example a ground cover change of all terrains) clears only the
+    page table entries of resident pages. Before, it sent each whole table in the same frame, and the editor logged
+    "Ran out of Graphics Ring Buffer space".
+  - Compute shaders: FXC warnings removed with the same results. Functions with an early return have one return
+    (X4000: stamps, erosion, height smooth, procedural grass, detail placement, terrain selection and geometry, rock
+    and slate fields, rock surface, water foam). Signed index wraps of the rock and slate surface generators use
+    unsigned math (X3556; `WrapIndex`, `SignedRemainder`, `Wrap` give the values of the signed operators). Loop
+    variables that a second loop declared again have new names (X3078).
+  - `TerrainLit.shader`: consistent line endings.
+
+- Geology: rock chunks with noise cut-aways draw as virtual geometry with a masked material copy (Looga Graphics Pro
+  stage B step 9e). `LoogaRockFace.shader` has the masked passes `VgVisibilityMasked` and `VgShadowCasterMasked`
+  (new `LoogaRockFaceVgMasked.hlsl`: the clip of `RockClipShow`, show = normal w) and the property `_VgMasked`
+  (default 0 = opaque). `RockFaceVirtualGeometry.AcquireMaterial(source, terrain, masked)` keeps one copy for each
+  source, terrain and masked state. Chunks near cave entrances stay meshes (the cave tools read their finest level),
+  and cut-away chunks stay meshes when the shader has no masked passes.
+
+- Geology: the virtual geometry resolve of the rock face reads its texture arrays (face detail) at the mip of the mesh
+  path. URP 17.3 adds its global mip bias (TAA, upscaling; -0.5 in Kubera World) to `SAMPLE_TEXTURE2D_ARRAY` and
+  `SAMPLE_TEXTURE2D_GRAD`, but not to `SAMPLE_TEXTURE2D_ARRAY_GRAD`; `ROCK_SAMPLE_TEXTURE2D_ARRAY` now scales the
+  gradients by `_GlobalMipBias.y` (Looga Graphics Pro stage B step 9d).
+  - Finding, no change: at the Kubera World review pose, a crack under a ledge is a wide black band on the mesh path
+    and a thin dark line on virtual geometry. The LOD0 mesh draws the thin line too (equal to virtual geometry). The
+    LOD1 mesh of the rock face chunk has few vertices on the crack, and their interpolated normals face away from the
+    sun over a band about 1.5 m high. A CPU ray trace of the LOD0 triangles shows sun shadow only on the thin line.
+
+- Geology: generated rock on virtual geometry behind a lever (Looga Graphics Pro, stage B step 8). New public
+  `LoogaGeneratedVirtualGeometry` (`Enabled`, `Changed`, `InstanceCount`, `MeshPathChunkCount`; off by default; the
+  editor keeps the state over script reloads). With the lever on, rock faces, rock formations, cliff walls and block
+  arches move each rock chunk to one `VgScene.Default` instance with its finest rock mesh (new internal
+  `RockFaceVirtualChunks`, shared by `RockFaceOutput` and `LoogaRockFace`). A chunk keeps a position-only collider
+  mesh from level 1 (CPU only) and, where the terrain cover draws, cover-only mesh renderers. Chunks with noise
+  cut-aways or within 4 m of a cave entrance stay on the mesh path (the virtual geometry raster has no clip). The
+  virtual geometry data (normals 12 bits, ground offset fixed 1/1024) is cached in a ".vg" file next to the mesh cache
+  file, keyed to it; the player build makes and ships these files when the lever is on in the editor. The rock
+  material gets one copy for each terrain with the ground values (new `LoogaTerrainGroundBlock.Apply(Material,
+  Terrain)`, internal `ShaderValues`), refreshed on surface changes, destroyed control maps and (editor) source
+  material changes. Tools that read the finest rock (contact stamps, vines, cave builds) get renderers that do not
+  draw, read from the cache file on the first level-0 request. New `GetGeneratedMeshShapes` on the generators;
+  `LoogaCaveSystem` builds its rock signature from it (same values), so the cave check reads no meshes. Outputs on
+  virtual geometry are not kept over a script reload (the owners load them again from the cache files). Lever off:
+  no change.
+- Geology: the rock virtual geometry resolve reads the masks channel only with Generated Rock Masks, the cave channel only
+  with cave shade or crack lines, and the ground offset only with the terrain ground blend; the strata edge width uses the
+  exact gradient of the strata height (`RockValueNoiseGradient`, `RockStrataHeightGradient`). Mesh path unchanged.
+- Geology: virtual geometry resolve of the rock face surface (Looga Graphics Pro virtual geometry, stage B step 5b).
+  New pass "VgResolve" in `Looga/Rock Face` and new include `LoogaRockFaceVgResolve.hlsl`: the pass rebuilds the
+  visible triangle of a virtual geometry pixel, interpolates the rock vertex channels and writes the Looga Lite
+  G-buffer (stencil 96), so the forward-only `Looga/Rock Face` also shades virtual geometry through the G-buffer.
+  `LoogaRockFaceForward.hlsl` takes a derivative context: with `LOOGA_ROCK_VG_RESOLVE` every texture read uses
+  analytic gradients (`ROCK_SAMPLE_TEXTURE2D`) and every derivative (position, strata height, fracture plane distance,
+  edge mask, crack distance, asset UV) comes from `RockVgDerivatives`; the fracture volume uses the instance matrix.
+  The mesh path is unchanged (captures of all surface features in both rock shaders are pixel-equal before and after).
+  The resolve does not clip (`RockClipShow`): virtual geometry content is opaque.
+- Vegetation Settings: new override field `VegetationQualityFields.ShadowMotion` (shadow motion and freeze distance
+  of Looga Instancing, `InstanceQualitySettings.ShadowMotion` / `ShadowFreezeDistance`), with "Shadow motion" and
+  "Shadow freeze distance (m)" rows in the quality GUI. Validation rejects an undefined motion and a negative or
+  infinite freeze distance.
+- Geology: all generators of hidden meshes use `GeneratedShadowCasters` (Looga Graphics Pro): `RockFaceOutput`,
+  `LoogaRockFace`, `LoogaCaveSystem` (now marked after the chunk has its materials), and new: `LoogaCaveEntrance`
+  (static, bounds on build, cover material change and release) and `LoogaVines` (static only when no material moves
+  vertices; Kubera's wind leaves stay dynamic). Kubera: hidden casters rock 2,190, cave 41, entrances 10 static; vines
+  15 dynamic; dynamic shadow pages in the still review view 147 -> 143.
+- Geology: the renderers of generated rock are static shadow casters (`Renderer.staticShadowCaster`): the chunks of
+  `RockFaceOutput` (rock formations, basalt arches, cliff walls), of `LoogaRockFace` and of `LoogaCaveSystem`. The rock
+  does not move, so shadow renderers that cache static casters (Looga Shadows cached levels and virtual shadow pages)
+  keep it in their caches. Before, every rock chunk was drawn as a dynamic caster in each frame. The objects are
+  hidden and give no editor change events, so the generators publish their bounds with
+  `InstanceShadowSplits.NotifyStaticCastersChanged(Bounds)` when they build, load from a cache, change the material
+  and release (one region per output; one per added cave chunk). Kubera: 2,231 of 2,256 generated casters are now
+  static; dynamic shadow pages in the still review view went from 184 to 153 of 1,156.
+- Geology: fixed a native memory leak ("Leak Detected : Persistent allocates N individual allocations" at a script
+  reload or the editor exit). `LoogaRockFormation` released its ground source heights (`LoogaSnapshotGround` tiles,
+  8 MB each) only in a delayed call, and only when no rock face waited. A script reload before that call, for example
+  directly after a scene load, lost the tiles. The formation now gives its ground source to the rock face queue
+  (`LoogaRockFace.KeepGroundUntilIdle`), which releases it when it is empty, before a script reload and at the editor
+  exit (new).
+- Editor: the "Looga Stamps" and "Looga Terrain" activity sources report pending work for
+  `LoogaActivity.LoadSettled` (Looga Toolkit). Stamps: a world that is not settled, also while it waits for texture
+  sources after a load. Terrain: rock face builds, initializing tiles, vegetation that loads or is on native foliage.
+- Water: Looga Water and Looga Water Mist read the main light shadows through the Looga Shadows pages when the global
+  keyword `_LOOGA_TRANSPARENT_SHADOW_PAGES` is on (Looga Shadows PagedResolve with PagedTransparentFallback off), with
+  `LoogaTransparentShadowPages.hlsl` from Looga Graphics Pro. The result equals the fallback (Kubera, paused frames:
+  0 pixels above 16/255). Water: one fragment keyword; mist: one keyword in both stages (its vertex stage samples
+  shadows too).
 - Water: `_WATER_FALL` and `_WATER_FALL_DEPTH` are `multi_compile_local`. `LoogaWaterFall` enables them on material
   copies at runtime, so player builds stripped the `shader_feature` variants and falls rendered as plain water.
 - Stamps: removed the console log "the saved result is not used at the load". The reason stays in the update note.
+- Stamps: removed the console log "the update covers N of M terrains. Causes: ...". The captured changes still go to
+  `LoogaStampWorldUpdater.ChangeCaptured` for the timing reports.
 - Surface: packed control maps (`LoogaPackedControls`). Two RGBA8 maps hold the 4 strongest splat layers of each
   texel: the layer indices / 255 and their weights with a sum of 1. Each mip packs the same mip of the control maps
   (`Resources/LoogaControlPack.compute`). The surface and the terrain ground read them through

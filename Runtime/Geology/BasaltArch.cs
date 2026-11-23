@@ -174,6 +174,7 @@ namespace LoogaSoft.Terrain.Geology
         {
             if (!_spline) _spline = GetComponent<SplineContainer>();
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
+            LoogaGeneratedVirtualGeometry.Changed += OnVirtualGeometryChanged;
             AdoptChunks();
             if (AdoptAfterReload()) return;
             _rebuildRequested = true;
@@ -183,6 +184,7 @@ namespace LoogaSoft.Terrain.Geology
         private void OnDisable()
         {
             UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
+            LoogaGeneratedVirtualGeometry.Changed -= OnVirtualGeometryChanged;
             // A script reload keeps the meshes. The next domain takes them back if the code did not change.
             if (GeneratedReloadHandover.Unloading && StoreForReload()) return;
             ReleaseGeneratedResources();
@@ -340,6 +342,7 @@ namespace LoogaSoft.Terrain.Geology
                     _blockMaterial ? _blockMaterial : ResolveMaterial(),
                     _castShadows ? ShadowCastingMode.On : ShadowCastingMode.Off, blocks.ChunkLength,
                     blocks.LodTransitions, _generateCollider);
+                _blockOutput.ApplyVirtualGeometry(null, null);
             }
             catch (Exception exception)
             {
@@ -356,6 +359,12 @@ namespace LoogaSoft.Terrain.Geology
         {
             _blockOutput?.Release();
             _blockOutput = null;
+        }
+
+        // The virtual geometry lever changed: a block arch builds again for the other path.
+        private void OnVirtualGeometryChanged()
+        {
+            if (_construction == BasaltArchConstruction.Blocks) RebuildNow();
         }
 
         private Material ResolveMaterial()

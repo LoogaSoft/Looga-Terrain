@@ -2,6 +2,10 @@
 #define LOOGA_ROCK_FACE_DEPTH_INCLUDED
 
 // Shadow, depth and depth-normal passes of the Looga rock face shaders.
+#if defined(LOOGA_SHADOW_PAGE_WRITE)
+#include "Packages/com.loogasoft.loogagraphicspro/Shadows/Runtime/Shaders/LoogaShadowPageWrite.hlsl"
+#endif
+
 struct RockDepthAttributes
 {
     float4 positionOS : POSITION;
@@ -16,6 +20,9 @@ struct RockDepthVaryings
     half3 normalWS : TEXCOORD0;
     float3 positionWS : TEXCOORD1;
     half show : TEXCOORD2;
+#if defined(LOOGA_SHADOW_PAGE_WRITE)
+    nointerpolation uint pageLevel : TEXCOORD3;
+#endif
 };
 
 RockDepthVaryings DepthVertex(RockDepthAttributes input)
@@ -26,6 +33,9 @@ RockDepthVaryings DepthVertex(RockDepthAttributes input)
     output.positionCS = TransformWorldToHClip(output.positionWS);
     output.normalWS = TransformObjectToWorldNormal(input.normalOS.xyz);
     output.show = input.normalOS.w;
+#if defined(LOOGA_SHADOW_PAGE_WRITE)
+    output.pageLevel = LoogaPageWriteLevel;
+#endif
     return output;
 }
 
@@ -73,6 +83,9 @@ RockDepthVaryings ShadowVertex(RockDepthAttributes input)
     output.positionWS = positionWS;
     output.normalWS = normalWS;
     output.show = input.normalOS.w;
+#if defined(LOOGA_SHADOW_PAGE_WRITE)
+    output.pageLevel = LoogaPageWriteLevel;
+#endif
     return output;
 }
 
@@ -81,6 +94,18 @@ half4 ShadowFragment(RockDepthVaryings input) : SV_Target
     RockClipShow(input.positionWS, input.show);
     return 0;
 }
+
+#if defined(LOOGA_SHADOW_PAGE_WRITE)
+// The LoogaShadowPages pass: the shadow caster's depth straight into the Looga Shadows pages.
+half4 ShadowPageFragment(RockDepthVaryings input) : SV_Target
+{
+    LoogaPageWriteSetLevel(input.pageLevel);
+    float bias = LoogaShadowPageWriteBias(input.positionCS.z);
+    RockClipShow(input.positionWS, input.show);
+    LoogaShadowPageWrite(input.positionCS, bias);
+    return 0;
+}
+#endif
 
 #endif
 

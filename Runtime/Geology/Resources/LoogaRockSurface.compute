@@ -68,9 +68,25 @@ float _Speckle;
 int _SpecklePeriod;
 float _VeinLight;
 
+// The index in 0 to period - 1 of any index, also of a negative one: ((value % period) + period) % period. The
+// helpers use unsigned math, because a signed remainder is slow (FXC warning X3556).
+int2 WrapIndex(int2 value, int2 period)
+{
+    uint2 size = (uint2)period;
+    uint2 below = size - 1u - (uint2)(-(value + 1)) % size;
+    return (int2)(value < 0 ? below : (uint2)value % size);
+}
+
+// The signed remainder value % divisor (it has the sign of the value).
+int2 SignedRemainder(int2 value, int2 divisor)
+{
+    int2 magnitude = (int2)((uint2)abs(value) % (uint2)abs(divisor));
+    return value < 0 ? -magnitude : magnitude;
+}
+
 int Index(int2 pixel)
 {
-    pixel = (pixel % _Resolution + _Resolution) % _Resolution;
+    pixel = WrapIndex(pixel, int2(_Resolution, _Resolution));
     return pixel.x + _Resolution * pixel.y;
 }
 
@@ -96,7 +112,7 @@ uint3 Hash(int3 cell)
 // Three random values from 0 to 1. The cell wraps at the period, so the tile repeats.
 float3 Chance(int2 cell, int period, int salt)
 {
-    cell = (cell % period + period) % period;
+    cell = WrapIndex(cell, int2(period, period));
     return float3(Hash(int3(cell, _Seed + salt)) >> 16u) / 65535.0;
 }
 
@@ -104,7 +120,7 @@ float3 Chance(int2 cell, int period, int salt)
 float3 CellChance(int2 cell, int salt)
 {
     int2 period = int2(_Period, _PeriodV);
-    cell = (cell % period + period) % period;
+    cell = WrapIndex(cell, period);
     return float3(Hash(int3(cell, _Seed + salt)) >> 16u) / 65535.0;
 }
 
@@ -137,10 +153,14 @@ float CloudNoise(float2 uv, int period, int octaves, int salt)
 
 float2 WarpUv(float2 uv)
 {
-    if (_Warp <= 0.0) return uv;
-    // Many layers, so a border wanders at each size and has no straight part.
-    float2 offset = float2(CloudNoise(uv, 5, 7, 301), CloudNoise(uv, 5, 7, 419)) - 0.5;
-    return uv + offset * _Warp;
+    float2 warped = uv;
+    if (_Warp > 0.0)
+    {
+        // Many layers, so a border wanders at each size and has no straight part.
+        float2 offset = float2(CloudNoise(uv, 5, 7, 301), CloudNoise(uv, 5, 7, 419)) - 0.5;
+        warped = uv + offset * _Warp;
+    }
+    return warped;
 }
 
 // Distance to the nearest cell border (Quilez, voronoi borders), with the vector to the nearest cell point.
@@ -261,7 +281,7 @@ void Grain(uint3 id : SV_DispatchThreadID)
     if (any(id.xy >= uint2(_Resolution, _Resolution))) return;
     int index = Index(int2(id.xy));
     float noise = CloudNoise(PixelUv(id.xy), _Period, _Octaves, 211);
-    float ridged = 1.0 - abs(2.0 * CloudNoise(PixelUv(id.xy), _Period / 2, _Octaves, 503) - 1.0);
+    float ridged = 1.0 - abs(2.0 * CloudNoise(PixelUv(id.xy), (int)((uint)_Period / 2u), _Octaves, 503) - 1.0);
     _Field[index] = _Source[index] + _Amount * ((noise - 0.5) + 0.5 * (ridged - 0.75));
 }
 
@@ -332,10 +352,10 @@ float StretchedNoise(float2 uv, int2 period, int octaves, int salt)
         float2 share = location - low;
         share = share * share * (3.0 - 2.0 * share);
         int layerSalt = _Seed + salt + octave * 41;
-        int2 cellB = (cell + int2(1, 0)) % period;
-        int2 cellC = (cell + int2(0, 1)) % period;
-        int2 cellD = (cell + int2(1, 1)) % period;
-        float a = float(Hash(int3(cell % period, layerSalt)).x >> 16u) / 65535.0;
+        int2 cellB = SignedRemainder(cell + int2(1, 0), period);
+        int2 cellC = SignedRemainder(cell + int2(0, 1), period);
+        int2 cellD = SignedRemainder(cell + int2(1, 1), period);
+        float a = float(Hash(int3(SignedRemainder(cell, period), layerSalt)).x >> 16u) / 65535.0;
         float b = float(Hash(int3(cellB, layerSalt)).x >> 16u) / 65535.0;
         float c = float(Hash(int3(cellC, layerSalt)).x >> 16u) / 65535.0;
         float d = float(Hash(int3(cellD, layerSalt)).x >> 16u) / 65535.0;

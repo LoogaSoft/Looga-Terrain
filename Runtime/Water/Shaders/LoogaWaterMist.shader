@@ -50,11 +50,15 @@ Shader "Looga/Water Mist"
             #pragma fragment MistFragment
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
+            // Looga Shadows virtual shadow pages without the transparent fallback (LoogaTransparentShadowPages.hlsl).
+            // The vertex stage samples shadows too.
+            #pragma multi_compile _ _LOOGA_TRANSPARENT_SHADOW_PAGES
             #pragma multi_compile_fog
             #pragma multi_compile_local _ _WATER_EFFECTS
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #include "Packages/com.loogasoft.loogagraphicspro/Shadows/Runtime/Shaders/LoogaTransparentShadowPages.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
 
             TEXTURE2D(_BaseMap);
@@ -165,8 +169,12 @@ Shader "Looga/Water Mist"
                 {
                     float3 position = centre + (UNITY_MATRIX_V[0].xyz * taps[index].x +
                         UNITY_MATRIX_V[1].xyz * taps[index].y) * (0.5 * size);
+                #if defined(_LOOGA_TRANSPARENT_SHADOW_PAGES)
+                    shadow += LoogaTransparentMainLightShadow(position, half4(1, 1, 1, 1));
+                #else
                     shadow += GetMainLight(TransformWorldToShadowCoord(position), position, half4(1, 1, 1, 1))
                         .shadowAttenuation;
+                #endif
                 }
                 return shadow / 9;
             #endif
@@ -309,6 +317,9 @@ Shader "Looga/Water Mist"
                 // the camera side. A surface light on the camera-facing quad left mist with the sun behind it dark.
                 float3 toCamera = normalize(GetCameraPositionWS() - input.positionWS);
                 Light light = GetMainLight(TransformWorldToShadowCoord(input.positionWS));
+            #if defined(_LOOGA_TRANSPARENT_SHADOW_PAGES)
+                light.shadowAttenuation = LoogaTransparentMainLightShadow(input.positionWS);
+            #endif
                 half g = _ForwardScatter;
                 half scatter = dot(-light.direction, toCamera);
                 half phase = (1 - g * g) / pow(max(1 + g * g - 2 * g * scatter, 1e-3), 1.5);

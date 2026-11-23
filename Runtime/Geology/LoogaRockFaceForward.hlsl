@@ -17,6 +17,42 @@
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainGround.hlsl"
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceCover.hlsl"
 
+// Derivatives. The mesh path uses screen derivatives (ddx, ddy, fwidth) and texture reads with implicit gradients. The
+// virtual geometry resolve (LOOGA_ROCK_VG_RESOLVE, LoogaRockFaceVgResolve.hlsl) shades pixels whose 2 x 2 quad can hold
+// other triangles, other rocks or the sky, so screen derivatives are wrong there. The resolve sets RockVgDerivatives
+// before it calls RockSurface, and every derivative and texture read of this file then uses those analytic values. The
+// gradient arguments of ROCK_SAMPLE_TEXTURE2D are not used on the mesh path, so the mesh path code does not change.
+#if defined(LOOGA_ROCK_VG_RESOLVE)
+struct RockDerivatives
+{
+    // The change of the world position for one pixel step to the right (Dx) and one pixel step down (Dy).
+    float3 positionDx;
+    float3 positionDy;
+    // The same steps of the interpolated edge mask (masks.x), crack distance (caveShade.y) and asset UV.
+    float edgeDx;
+    float edgeDy;
+    float crackDx;
+    float crackDy;
+    float2 uvDx;
+    float2 uvDy;
+    // The world-to-object matrix of the instance. A resolve draw has no object matrix of its own.
+    float4x4 worldToObject;
+};
+
+static RockDerivatives RockVgDerivatives;
+
+#define ROCK_SAMPLE_TEXTURE2D(map, mapSampler, uv, uvDx, uvDy) SAMPLE_TEXTURE2D_GRAD(map, mapSampler, uv, uvDx, uvDy)
+// URP adds its global mip bias (TAA, upscaling) to SAMPLE_TEXTURE2D_ARRAY of the mesh path and to SAMPLE_TEXTURE2D_GRAD
+// (as a gradient scale), but URP 17.3 does not add it to SAMPLE_TEXTURE2D_ARRAY_GRAD. The same gradient scale here gives
+// the array reads the mip of the mesh path (with TAA half a mip finer).
+#define ROCK_SAMPLE_TEXTURE2D_ARRAY(map, mapSampler, uv, index, uvDx, uvDy) \
+    SAMPLE_TEXTURE2D_ARRAY_GRAD(map, mapSampler, uv, index, (uvDx) * _GlobalMipBias.y, (uvDy) * _GlobalMipBias.y)
+#else
+#define ROCK_SAMPLE_TEXTURE2D(map, mapSampler, uv, uvDx, uvDy) SAMPLE_TEXTURE2D(map, mapSampler, uv)
+#define ROCK_SAMPLE_TEXTURE2D_ARRAY(map, mapSampler, uv, index, uvDx, uvDy) \
+    SAMPLE_TEXTURE2D_ARRAY(map, mapSampler, uv, index)
+#endif
+
 struct Attributes
 {
     float4 positionOS : POSITION;
@@ -116,14 +152,66 @@ void RockStrataBand(float band, float2 positionXZ, out half layer, out half hard
     hardness = (hard ? lerp(0.6h, 1.0h, strength) : lerp(0.0h, 0.25h, strength)) * continuity;
 }
 
+// The strata height of a world point, in band units: the height with the world warp of the bands.
+float RockStrataHeight(float3 positionWS)
+{
+    float warp = (RockValueNoise(positionWS / 40.0 + 3.1) - 0.5) * 2.0 * _StrataWarp +
+                 (RockValueNoise(positionWS / 12.0 + 11.7) - 0.5) * _StrataWarp * 0.5;
+    return (positionWS.y + warp) / max(_StrataThickness, 0.05);
+}
+
+#if defined(LOOGA_ROCK_VG_RESOLVE)
+// RockValueNoise with its exact gradient. The value uses the same corner hashes and the same lerps as RockValueNoise, so
+// it is equal to it; the gradient is the derivative of the trilinear blend of the smoothstep weights.
+float RockValueNoiseGradient(float3 p, out float3 gradient)
+{
+    float3 i = floor(p);
+    float3 f = frac(p);
+    float3 u = f * f * (3.0 - 2.0 * f);
+    float3 du = 6.0 * f * (1.0 - f);
+    float a = RockHash31(i);
+    float b = RockHash31(i + float3(1, 0, 0));
+    float c = RockHash31(i + float3(0, 1, 0));
+    float d = RockHash31(i + float3(1, 1, 0));
+    float e = RockHash31(i + float3(0, 0, 1));
+    float g = RockHash31(i + float3(1, 0, 1));
+    float h = RockHash31(i + float3(0, 1, 1));
+    float k = RockHash31(i + 1.0);
+    float low = lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+    float high = lerp(lerp(e, g, u.x), lerp(h, k, u.x), u.y);
+    float x0 = lerp(b - a, d - c, u.y);
+    float x1 = lerp(g - e, k - h, u.y);
+    float y0 = lerp(c - a, d - b, u.x);
+    float y1 = lerp(h - e, k - g, u.x);
+    gradient = du * float3(lerp(x0, x1, u.z), lerp(y0, y1, u.z), high - low);
+    return lerp(low, high, u.z);
+}
+
+// RockStrataHeight with its gradient in world space (the resolve takes the pixel steps of the height from it).
+float RockStrataHeightGradient(float3 positionWS, out float3 gradient)
+{
+    float3 gradientA;
+    float3 gradientB;
+    float warp = (RockValueNoiseGradient(positionWS / 40.0 + 3.1, gradientA) - 0.5) * 2.0 * _StrataWarp +
+                 (RockValueNoiseGradient(positionWS / 12.0 + 11.7, gradientB) - 0.5) * _StrataWarp * 0.5;
+    float inverseThickness = 1.0 / max(_StrataThickness, 0.05);
+    gradient = (float3(0.0, 1.0, 0.0) + gradientA * (2.0 * _StrataWarp / 40.0) + gradientB * (0.5 * _StrataWarp / 12.0)) *
+        inverseThickness;
+    return (positionWS.y + warp) / max(_StrataThickness, 0.05);
+}
+#endif
+
 // Strata at a world point. All rock meshes get the same layer value and hardness at the same point, so no color seam
 // shows where two meshes meet. A band is 0.2 to 1.8 times _StrataThickness thick, and a world noise lifts and lowers the
 // bands by up to _StrataWarp.
 void RockWorldStrata(float3 positionWS, out half layer, out half hardness)
 {
-    float warp = (RockValueNoise(positionWS / 40.0 + 3.1) - 0.5) * 2.0 * _StrataWarp +
-                 (RockValueNoise(positionWS / 12.0 + 11.7) - 0.5) * _StrataWarp * 0.5;
-    float height = (positionWS.y + warp) / max(_StrataThickness, 0.05);
+#if defined(LOOGA_ROCK_VG_RESOLVE)
+    float3 heightGradient;
+    float height = RockStrataHeightGradient(positionWS, heightGradient);
+#else
+    float height = RockStrataHeight(positionWS);
+#endif
     // Band k starts at k + jitter(k). The jitter stays below 0.4, so the band starts stay in order.
     float cell = floor(height);
     float startHere = cell + (RockHash31(float3(cell, 41.0, 1.3)) - 0.5) * 0.8;
@@ -141,7 +229,14 @@ void RockWorldStrata(float3 positionWS, out half layer, out half hardness)
     half neighborLayer;
     half neighborHardness;
     RockStrataBand(below < above ? band - 1.0 : band + 1.0, positionWS.xz, neighborLayer, neighborHardness);
-    float edgeWidth = max(0.08 / max(_StrataThickness, 0.05), fwidth(height));
+#if defined(LOOGA_ROCK_VG_RESOLVE)
+    // fwidth: the change of the height for one pixel step right and down (the exact gradient on the triangle plane).
+    float heightWidth = abs(dot(heightGradient, RockVgDerivatives.positionDx)) +
+                        abs(dot(heightGradient, RockVgDerivatives.positionDy));
+#else
+    float heightWidth = fwidth(height);
+#endif
+    float edgeWidth = max(0.08 / max(_StrataThickness, 0.05), heightWidth);
     half neighbor = 0.5h * (1.0h - saturate(min(below, above) / edgeWidth));
     layer = lerp(bandLayer, neighborLayer, neighbor);
     hardness = lerp(bandHardness, neighborHardness, neighbor);
@@ -152,16 +247,16 @@ float2 RockRotate(float2 value, float2 rotation)
     return float2(value.x * rotation.x - value.y * rotation.y, value.x * rotation.y + value.y * rotation.x);
 }
 
-half3 RockUnpackRotated(float2 uv, float2 rotation, half strength)
+half3 RockUnpackRotated(float2 uv, float2 uvDx, float2 uvDy, float2 rotation, half strength)
 {
-    half3 normal = UnpackNormalScale(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv), strength);
+    half3 normal = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv, uvDx, uvDy), strength);
     // The texture was read in rotated UV space. Rotate its slope back to the projection axes.
     normal.xy = RockRotate(normal.xy, float2(rotation.x, -rotation.y));
     return normal;
 }
 
-void RockSampleTriplanar(float3 position, half3 normal, float scale, float2 rotation, float2 offset,
-    out half3 albedo, out half3 normalWS, out half4 mask)
+void RockSampleTriplanar(float3 position, float3 positionDx, float3 positionDy, half3 normal, float scale,
+    float2 rotation, float2 offset, out half3 albedo, out half3 normalWS, out half4 mask)
 {
     half3 weights = pow(abs(normal), _TriplanarSharpness);
     weights /= max(weights.x + weights.y + weights.z, 1e-4);
@@ -170,17 +265,24 @@ void RockSampleTriplanar(float3 position, half3 normal, float scale, float2 rota
     float2 uvX = RockRotate(float2(position.z * axisSign.x, position.y) * scale, rotation) + offset;
     float2 uvY = RockRotate(float2(position.x * axisSign.y, position.z) * scale, rotation) + offset * 1.37;
     float2 uvZ = RockRotate(float2(-position.x * axisSign.z, position.y) * scale, rotation) - offset;
+    // The projections are linear in the position, so their steps are the same maps of the position steps.
+    float2 uvXDx = RockRotate(float2(positionDx.z * axisSign.x, positionDx.y) * scale, rotation);
+    float2 uvXDy = RockRotate(float2(positionDy.z * axisSign.x, positionDy.y) * scale, rotation);
+    float2 uvYDx = RockRotate(float2(positionDx.x * axisSign.y, positionDx.z) * scale, rotation);
+    float2 uvYDy = RockRotate(float2(positionDy.x * axisSign.y, positionDy.z) * scale, rotation);
+    float2 uvZDx = RockRotate(float2(-positionDx.x * axisSign.z, positionDx.y) * scale, rotation);
+    float2 uvZDy = RockRotate(float2(-positionDy.x * axisSign.z, positionDy.y) * scale, rotation);
 
-    albedo = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uvX).rgb * weights.x +
-             SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uvY).rgb * weights.y +
-             SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uvZ).rgb * weights.z;
-    mask = SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, uvX) * weights.x +
-           SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, uvY) * weights.y +
-           SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, uvZ) * weights.z;
+    albedo = ROCK_SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uvX, uvXDx, uvXDy).rgb * weights.x +
+             ROCK_SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uvY, uvYDx, uvYDy).rgb * weights.y +
+             ROCK_SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uvZ, uvZDx, uvZDy).rgb * weights.z;
+    mask = ROCK_SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, uvX, uvXDx, uvXDy) * weights.x +
+           ROCK_SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, uvY, uvYDx, uvYDy) * weights.y +
+           ROCK_SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, uvZ, uvZDx, uvZDy) * weights.z;
 
-    half3 normalX = RockUnpackRotated(uvX, rotation, _NormalStrength);
-    half3 normalY = RockUnpackRotated(uvY, rotation, _NormalStrength * _TopNormalStrength);
-    half3 normalZ = RockUnpackRotated(uvZ, rotation, _NormalStrength);
+    half3 normalX = RockUnpackRotated(uvX, uvXDx, uvXDy, rotation, _NormalStrength);
+    half3 normalY = RockUnpackRotated(uvY, uvYDx, uvYDy, rotation, _NormalStrength * _TopNormalStrength);
+    half3 normalZ = RockUnpackRotated(uvZ, uvZDx, uvZDy, rotation, _NormalStrength);
     normalWS = LoogaBlendTriplanarNormals(normal, weights, axisSign, normalX, normalY, normalZ);
 }
 
@@ -194,30 +296,40 @@ static const half RockDetailNeutral = 4.59479h;
 void RockSampleAsset(float2 uv, half3 normal, float3 positionDx, float3 positionDy, out half3 albedo, out half3 normalWS,
     out half4 mask)
 {
-    albedo = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv).rgb;
-    mask = SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, uv);
-    half3 normalTS = UnpackNormalScale(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv), _NormalStrength);
+#if defined(LOOGA_ROCK_VG_RESOLVE)
+    float2 uvDx = RockVgDerivatives.uvDx;
+    float2 uvDy = RockVgDerivatives.uvDy;
+#else
+    float2 uvDx = ddx(uv);
+    float2 uvDy = ddy(uv);
+#endif
+    albedo = ROCK_SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv, uvDx, uvDy).rgb;
+    mask = ROCK_SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, uv, uvDx, uvDy);
+    half3 normalTS = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv, uvDx, uvDy),
+        _NormalStrength);
     [branch]
     if (max(_RockDetailStrength, _RockDetailNormalStrength) > 0.001h)
     {
         float2 detailUV = uv * _RockDetailUV.xy + _RockDetailUV.zw;
-        half area = SAMPLE_TEXTURE2D(_RockDetailAreaMap, sampler_RockDetailMap, uv).a;
+        float2 detailDx = uvDx * _RockDetailUV.xy;
+        float2 detailDy = uvDy * _RockDetailUV.xy;
+        half area = ROCK_SAMPLE_TEXTURE2D(_RockDetailAreaMap, sampler_RockDetailMap, uv, uvDx, uvDy).a;
         [branch]
         if (_RockDetailStrength > 0.001h)
         {
             half strength = _RockDetailStrength * area;
-            half3 detailAlbedo = SAMPLE_TEXTURE2D(_RockDetailMap, sampler_RockDetailMap, detailUV).rgb;
-            half4 detailMask = SAMPLE_TEXTURE2D(_RockDetailMaskMap, sampler_RockDetailMap, detailUV);
+            half3 detailAlbedo = ROCK_SAMPLE_TEXTURE2D(_RockDetailMap, sampler_RockDetailMap, detailUV, detailDx,
+                detailDy).rgb;
+            half4 detailMask = ROCK_SAMPLE_TEXTURE2D(_RockDetailMaskMap, sampler_RockDetailMap, detailUV, detailDx,
+                detailDy);
             albedo = lerp(albedo, albedo * detailAlbedo * RockDetailNeutral * _RockDetailColor.rgb, strength);
             mask.ga *= lerp(1.0h, detailMask.ga, strength);
         }
-        half3 detailNormal = UnpackNormalScale(SAMPLE_TEXTURE2D(_RockDetailNormalMap, sampler_RockDetailMap, detailUV),
-            _RockDetailNormalStrength * area);
+        half3 detailNormal = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_RockDetailNormalMap, sampler_RockDetailMap,
+            detailUV, detailDx, detailDy), _RockDetailNormalStrength * area);
         // Whiteout blend: the slopes of both layers add.
         normalTS = normalize(half3(normalTS.xy + detailNormal.xy, normalTS.z * detailNormal.z));
     }
-    float2 uvDx = ddx(uv);
-    float2 uvDy = ddy(uv);
     float3 perpendicularY = cross(positionDy, normal);
     float3 perpendicularX = cross(normal, positionDx);
     float3 tangent = perpendicularY * uvDx.x + perpendicularX * uvDy.x;
@@ -272,7 +384,8 @@ void RockMineralStains(float3 positionWS, half3 geometryNormal, inout half3 albe
 }
 
 // Triplanar sample of the moss texture set around the geometry normal.
-void RockSampleMoss(float3 position, half3 normal, out half4 albedo, out half3 normalWS, out half4 mask)
+void RockSampleMoss(float3 position, float3 positionDx, float3 positionDy, half3 normal, out half4 albedo,
+    out half3 normalWS, out half4 mask)
 {
     half3 weights = pow(abs(normal), 4.0);
     weights /= max(weights.x + weights.y + weights.z, 1e-4);
@@ -281,15 +394,24 @@ void RockSampleMoss(float3 position, half3 normal, out half4 albedo, out half3 n
     float2 uvX = float2(position.z * axisSign.x, position.y) * scale + 0.31;
     float2 uvY = float2(position.x * axisSign.y, position.z) * scale;
     float2 uvZ = float2(-position.x * axisSign.z, position.y) * scale + 0.57;
-    albedo = SAMPLE_TEXTURE2D(_MossMap, sampler_MossMap, uvX) * weights.x +
-             SAMPLE_TEXTURE2D(_MossMap, sampler_MossMap, uvY) * weights.y +
-             SAMPLE_TEXTURE2D(_MossMap, sampler_MossMap, uvZ) * weights.z;
-    mask = SAMPLE_TEXTURE2D(_MossMaskMap, sampler_MossMap, uvX) * weights.x +
-           SAMPLE_TEXTURE2D(_MossMaskMap, sampler_MossMap, uvY) * weights.y +
-           SAMPLE_TEXTURE2D(_MossMaskMap, sampler_MossMap, uvZ) * weights.z;
-    half3 normalX = UnpackNormalScale(SAMPLE_TEXTURE2D(_MossNormalMap, sampler_MossMap, uvX), _MossNormalStrength);
-    half3 normalY = UnpackNormalScale(SAMPLE_TEXTURE2D(_MossNormalMap, sampler_MossMap, uvY), _MossNormalStrength);
-    half3 normalZ = UnpackNormalScale(SAMPLE_TEXTURE2D(_MossNormalMap, sampler_MossMap, uvZ), _MossNormalStrength);
+    float2 uvXDx = float2(positionDx.z * axisSign.x, positionDx.y) * scale;
+    float2 uvXDy = float2(positionDy.z * axisSign.x, positionDy.y) * scale;
+    float2 uvYDx = float2(positionDx.x * axisSign.y, positionDx.z) * scale;
+    float2 uvYDy = float2(positionDy.x * axisSign.y, positionDy.z) * scale;
+    float2 uvZDx = float2(-positionDx.x * axisSign.z, positionDx.y) * scale;
+    float2 uvZDy = float2(-positionDy.x * axisSign.z, positionDy.y) * scale;
+    albedo = ROCK_SAMPLE_TEXTURE2D(_MossMap, sampler_MossMap, uvX, uvXDx, uvXDy) * weights.x +
+             ROCK_SAMPLE_TEXTURE2D(_MossMap, sampler_MossMap, uvY, uvYDx, uvYDy) * weights.y +
+             ROCK_SAMPLE_TEXTURE2D(_MossMap, sampler_MossMap, uvZ, uvZDx, uvZDy) * weights.z;
+    mask = ROCK_SAMPLE_TEXTURE2D(_MossMaskMap, sampler_MossMap, uvX, uvXDx, uvXDy) * weights.x +
+           ROCK_SAMPLE_TEXTURE2D(_MossMaskMap, sampler_MossMap, uvY, uvYDx, uvYDy) * weights.y +
+           ROCK_SAMPLE_TEXTURE2D(_MossMaskMap, sampler_MossMap, uvZ, uvZDx, uvZDy) * weights.z;
+    half3 normalX = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_MossNormalMap, sampler_MossMap, uvX, uvXDx, uvXDy),
+        _MossNormalStrength);
+    half3 normalY = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_MossNormalMap, sampler_MossMap, uvY, uvYDx, uvYDy),
+        _MossNormalStrength);
+    half3 normalZ = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_MossNormalMap, sampler_MossMap, uvZ, uvZDx, uvZDy),
+        _MossNormalStrength);
     normalWS = LoogaBlendTriplanarNormals(normal, weights, axisSign, normalX, normalY, normalZ);
 }
 
@@ -297,8 +419,8 @@ void RockSampleMoss(float3 position, half3 normal, out half4 albedo, out half3 n
 // Faces toward the sun dry out and keep less. With the texture set, the moss fills the low parts of the rock texture
 // first (height blend), so its edge follows the cracks and the rock bumps come through. Its own normal, occlusion and a
 // dark rim where the cushion meets the rock give it a body, and a sheen at grazing angles gives the soft look.
-void RockMoss(float3 positionWS, half3 geometryNormal, half cavity, half rockHeight, inout half3 albedo,
-    inout half3 normalWS, inout half smoothness, inout half occlusion)
+void RockMoss(float3 positionWS, float3 positionDx, float3 positionDy, half3 geometryNormal, half cavity,
+    half rockHeight, inout half3 albedo, inout half3 normalWS, inout half smoothness, inout half occlusion)
 {
     float patch = RockValueNoise(positionWS / max(_MossScale, 0.1) + 23.1) * 0.6 +
                   RockValueNoise(positionWS / max(_MossScale * 0.3, 0.05) + 3.3) * 0.4;
@@ -323,7 +445,7 @@ void RockMoss(float3 positionWS, half3 geometryNormal, half cavity, half rockHei
     half4 mossAlbedo;
     half3 mossNormal;
     half4 mossMask;
-    RockSampleMoss(positionWS, geometryNormal, mossAlbedo, mossNormal, mossMask);
+    RockSampleMoss(positionWS, positionDx, positionDy, geometryNormal, mossAlbedo, mossNormal, mossMask);
     // Small clumps break the edge between the texture heights.
     float clump = RockValueNoise(positionWS * 3.1 + 41.3);
     half value = amount + _MossHeightBlend * ((half)mossMask.b - rockHeight) + ((half)clump - 0.5h) * 0.25h;
@@ -350,16 +472,20 @@ void RockMoss(float3 positionWS, half3 geometryNormal, half cavity, half rockHei
 
 // Large soft colors that do not repeat with the surface tile. The map lies in world space with V along height, so streaks
 // run down the rock on every side and each copy of a rock gets its own stains. Rust gathers near cracks.
-half3 RockStain(float3 positionWS, half3 normalWS, half nearCrack, half3 albedo)
+half3 RockStain(float3 positionWS, float3 positionDx, float3 positionDy, half3 normalWS, half nearCrack, half3 albedo)
 {
     float2 scale = 1.0 / max(_StainSize, 0.1);
     half3 weights = abs(normalWS);
     weights *= weights;
     weights *= weights;
     weights /= weights.x + weights.y + weights.z;
-    half4 stain = SAMPLE_TEXTURE2D(_StainMap, sampler_BaseMap, positionWS.zy * scale) * weights.x +
-                  SAMPLE_TEXTURE2D(_StainMap, sampler_BaseMap, positionWS.xz * scale) * weights.y +
-                  SAMPLE_TEXTURE2D(_StainMap, sampler_BaseMap, positionWS.xy * scale) * weights.z;
+    half4 stain =
+        ROCK_SAMPLE_TEXTURE2D(_StainMap, sampler_BaseMap, positionWS.zy * scale, positionDx.zy * scale,
+            positionDy.zy * scale) * weights.x +
+        ROCK_SAMPLE_TEXTURE2D(_StainMap, sampler_BaseMap, positionWS.xz * scale, positionDx.xz * scale,
+            positionDy.xz * scale) * weights.y +
+        ROCK_SAMPLE_TEXTURE2D(_StainMap, sampler_BaseMap, positionWS.xy * scale, positionDx.xy * scale,
+            positionDy.xy * scale) * weights.z;
     albedo = lerp(albedo, albedo * _StainRust.rgb, stain.r * (0.45h + 0.55h * nearCrack) * _StainAmount);
     albedo = lerp(albedo, albedo * _StainOlive.rgb, stain.g * _StainAmount);
     albedo = lerp(albedo, albedo * _StainStreak.rgb, stain.b * _StainAmount);
@@ -369,26 +495,33 @@ half3 RockStain(float3 positionWS, half3 normalWS, half nearCrack, half3 albedo)
 }
 
 // One sample of a map in world space, with V along height.
-half4 RockWorldSample(TEXTURE2D_PARAM(map, mapSampler), float3 position, half3 normalWS, float size)
+half4 RockWorldSample(TEXTURE2D_PARAM(map, mapSampler), float3 position, float3 positionDx, float3 positionDy,
+    half3 normalWS, float size)
 {
     half3 weights = pow(abs(normalWS), _TriplanarSharpness);
     weights /= max(weights.x + weights.y + weights.z, 1e-4);
     float scale = 1.0 / max(size, 0.01);
-    return SAMPLE_TEXTURE2D(map, mapSampler, position.zy * scale) * weights.x +
-           SAMPLE_TEXTURE2D(map, mapSampler, position.xz * scale) * weights.y +
-           SAMPLE_TEXTURE2D(map, mapSampler, position.xy * scale) * weights.z;
+    return ROCK_SAMPLE_TEXTURE2D(map, mapSampler, position.zy * scale, positionDx.zy * scale, positionDy.zy * scale) *
+               weights.x +
+           ROCK_SAMPLE_TEXTURE2D(map, mapSampler, position.xz * scale, positionDx.xz * scale, positionDy.xz * scale) *
+               weights.y +
+           ROCK_SAMPLE_TEXTURE2D(map, mapSampler, position.xy * scale, positionDx.xy * scale, positionDy.xy * scale) *
+               weights.z;
 }
 
 // Steps along the cracks of the line map. The plates between the cracks are flat, so the normal changes only at a crack, and
 // one side of the crack catches the light. U and V of each projection are world axes, as in RockWorldSample.
-half3 RockLineSteps(float3 positionWS, half3 geometryNormal, half3 normalWS)
+half3 RockLineSteps(float3 positionWS, float3 positionDx, float3 positionDy, half3 geometryNormal, half3 normalWS)
 {
     half3 weights = pow(abs(geometryNormal), _TriplanarSharpness);
     weights /= max(weights.x + weights.y + weights.z, 1e-4);
     float scale = 1.0 / max(_LineSize, 0.01);
-    half2 stepX = UnpackNormalScale(SAMPLE_TEXTURE2D(_LineStepMap, sampler_NormalMap, positionWS.zy * scale), _LineStep).xy;
-    half2 stepY = UnpackNormalScale(SAMPLE_TEXTURE2D(_LineStepMap, sampler_NormalMap, positionWS.xz * scale), _LineStep).xy;
-    half2 stepZ = UnpackNormalScale(SAMPLE_TEXTURE2D(_LineStepMap, sampler_NormalMap, positionWS.xy * scale), _LineStep).xy;
+    half2 stepX = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_LineStepMap, sampler_NormalMap, positionWS.zy * scale,
+        positionDx.zy * scale, positionDy.zy * scale), _LineStep).xy;
+    half2 stepY = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_LineStepMap, sampler_NormalMap, positionWS.xz * scale,
+        positionDx.xz * scale, positionDy.xz * scale), _LineStep).xy;
+    half2 stepZ = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_LineStepMap, sampler_NormalMap, positionWS.xy * scale,
+        positionDx.xy * scale, positionDy.xy * scale), _LineStep).xy;
     half3 slope = half3(0.0h, stepX.y, stepX.x) * weights.x + half3(stepY.x, 0.0h, stepY.y) * weights.y +
                   half3(stepZ.x, stepZ.y, 0.0h) * weights.z;
     return normalize(normalWS + slope);
@@ -396,10 +529,11 @@ half3 RockLineSteps(float3 positionWS, half3 geometryNormal, half3 normalWS)
 
 // Thin lines that cross the faces: pale veins, and dark cracks with a stained halo. The map lies in world space, so the
 // lines do not repeat with the surface tile. The mineral grains break the border of the veins.
-void RockLines(float3 positionWS, half3 geometryNormal, half textureGrain, inout half3 albedo, inout half3 normalWS,
-    inout half smoothness, inout half occlusion)
+void RockLines(float3 positionWS, float3 positionDx, float3 positionDy, half3 geometryNormal, half textureGrain,
+    inout half3 albedo, inout half3 normalWS, inout half smoothness, inout half occlusion)
 {
-    half3 lines = RockWorldSample(TEXTURE2D_ARGS(_LineMap, sampler_BaseMap), positionWS, geometryNormal, _LineSize).rgb;
+    half3 lines = RockWorldSample(TEXTURE2D_ARGS(_LineMap, sampler_BaseMap), positionWS, positionDx, positionDy,
+        geometryNormal, _LineSize).rgb;
     albedo = lerp(albedo, albedo * _LineHaloColor.rgb, lines.b * _LineHalo);
     albedo = lerp(albedo, _LineVeinColor.rgb, saturate(lines.r * (0.55h + 0.9h * textureGrain)) * _LineVein);
     half crack = lines.g * _LineCrack;
@@ -410,7 +544,7 @@ void RockLines(float3 positionWS, half3 geometryNormal, half textureGrain, inout
     [branch]
     if (_LineStep > 0.001h)
     {
-        normalWS = RockLineSteps(positionWS, geometryNormal, normalWS);
+        normalWS = RockLineSteps(positionWS, positionDx, positionDy, geometryNormal, normalWS);
     }
 }
 
@@ -427,15 +561,18 @@ half RockPlaneTone(float3 positionWS, half3 normalWS)
 // a larger size as the pixels grow on the surface. It is color only: grain in the normals reads as sandpaper. Flecks sets the
 // share of pale grains on a dark ground. Low values give a grain that moves both lighter and darker, with no salt on the rock.
 // Zones change the strength from plane to plane and never remove the grain, so the mean brightness stays the same.
-void RockFarGrain(float3 positionWS, half3 normalWS, float footprint, inout half3 albedo)
+void RockFarGrain(float3 positionWS, float3 positionDx, float3 positionDy, half3 normalWS, float footprint,
+    inout half3 albedo)
 {
     half far = (half)saturate((footprint - _FarGrainStart) / max(_FarGrainEnd - _FarGrainStart, 1e-5));
     [branch]
     if (far > 0.001h)
     {
         // Cleavage stretches mineral grain along one direction.
-        float3 grainPosition = positionWS * float3(1.0, 1.0 / max(_FarGrainStretch, 1.0), 1.0);
-        half grain = RockWorldSample(TEXTURE2D_ARGS(_MaskMap, sampler_MaskMap), grainPosition, normalWS, _FarGrainSize).r;
+        float3 stretch = float3(1.0, 1.0 / max(_FarGrainStretch, 1.0), 1.0);
+        float3 grainPosition = positionWS * stretch;
+        half grain = RockWorldSample(TEXTURE2D_ARGS(_MaskMap, sampler_MaskMap), grainPosition, positionDx * stretch,
+            positionDy * stretch, normalWS, _FarGrainSize).r;
         half cluster = (half)(RockValueNoise(positionWS / 1.3 + 23.7) * 0.6 + RockValueNoise(positionWS / 0.47 + 5.1) * 0.4);
         half pale = smoothstep(0.62h, 0.74h, grain + (cluster - 0.5h) * 0.2h);
         half both = (grain - 0.5h) * lerp(1.5h, 0.5h, _FarGrainFlecks);
@@ -449,17 +586,20 @@ void RockFarGrain(float3 positionWS, half3 normalWS, float footprint, inout half
 
 // Detail of one rock that is thinner than its mesh: the small tiers and the cracks of each block. The side with the largest
 // normal axis holds the sample, as in FaceDisplacePass. Ledges that look up or down have no detail.
-void RockFaceDetail(float3 positionWS, float3 geometryNormal, inout half3 albedo, inout float3 normalWS, inout half smoothness,
-    inout half occlusion)
+void RockFaceDetail(float3 positionWS, float3 positionDx, float3 positionDy, float3 geometryNormal, inout half3 albedo,
+    inout float3 normalWS, inout half smoothness, inout half occlusion)
 {
     float3 reach = abs(geometryNormal);
     float weight = saturate((max(reach.x, reach.z) - 0.4) / 0.2);
     if (weight <= 0.0) return;
 
     float3 share = (positionWS - _FaceDetailCenter.xyz + _FaceDetailHalf.xyz) / (2.0 * _FaceDetailHalf.xyz);
+    float3 shareDx = positionDx / (2.0 * _FaceDetailHalf.xyz);
+    float3 shareDy = positionDy / (2.0 * _FaceDetailHalf.xyz);
     bool onZ = reach.z >= reach.x;
     float side = onZ ? (geometryNormal.z > 0.0 ? 0.0 : 1.0) : (geometryNormal.x < 0.0 ? 2.0 : 3.0);
-    half4 detail = SAMPLE_TEXTURE2D_ARRAY(_FaceDetail, sampler_FaceDetail, onZ ? share.xy : share.zy, side);
+    half4 detail = ROCK_SAMPLE_TEXTURE2D_ARRAY(_FaceDetail, sampler_FaceDetail, onZ ? share.xy : share.zy, side,
+        onZ ? shareDx.xy : shareDx.zy, onZ ? shareDy.xy : shareDy.zy);
     float2 slope = (detail.rg - 128.0 / 255.0) * 2.0 * _FaceDetailSlope * weight;
     float3 across = onZ ? float3(1.0, 0.0, 0.0) : float3(0.0, 0.0, 1.0);
     normalWS = normalize(normalWS - slope.x * across - slope.y * float3(0.0, 1.0, 0.0));
@@ -472,10 +612,14 @@ void RockFaceDetail(float3 positionWS, float3 geometryNormal, inout half3 albedo
 
 // Surface detail that follows the fractures of the rock. The world layers do not know where the joints are, and the eye reads that
 // as a pattern laid over the rock. The lines come from the signed distance, so they are thinner than the volume grid.
-void RockFractureSurface(float3 positionWS, float footprint, half textureGrain, inout half3 albedo, inout half smoothness,
-    inout half occlusion)
+void RockFractureSurface(float3 positionWS, float3 positionDx, float3 positionDy, float footprint, half textureGrain,
+    inout half3 albedo, inout half smoothness, inout half occlusion)
 {
+#if defined(LOOGA_ROCK_VG_RESOLVE)
+    float3 position = mul(RockVgDerivatives.worldToObject, float4(positionWS, 1.0)).xyz;
+#else
     float3 position = TransformWorldToObject(positionWS);
+#endif
     half4 volume = SAMPLE_TEXTURE3D_LOD(_FractureVolume, sampler_FractureVolume,
         (position - _FractureVolumeMin.xyz) * _FractureVolumeScale.xyz, 0);
     float toPlane = (volume.r - 0.5) * 2.0 * _FractureVolumeRange.x;
@@ -504,7 +648,20 @@ void RockFractureSurface(float3 positionWS, float footprint, half textureGrain, 
 
     // A plane that meets the surface at a low angle has a small slope along the surface. The distance over the slope is the
     // distance along the surface, so the line keeps its width. A plane nearly along the surface gets no line.
+#if defined(LOOGA_ROCK_VG_RESOLVE)
+    // The signed distance at the next pixel to the right and below, on the plane of the triangle: what a hardware quad
+    // gives to ddx and ddy.
+    float3x3 toObject = (float3x3)RockVgDerivatives.worldToObject;
+    float3 volumeScale = _FractureVolumeScale.xyz;
+    float3 volumePosition = (position - _FractureVolumeMin.xyz) * volumeScale;
+    float toPlaneDx = (SAMPLE_TEXTURE3D_LOD(_FractureVolume, sampler_FractureVolume,
+        volumePosition + mul(toObject, positionDx) * volumeScale, 0).r - 0.5) * 2.0 * _FractureVolumeRange.x - toPlane;
+    float toPlaneDy = (SAMPLE_TEXTURE3D_LOD(_FractureVolume, sampler_FractureVolume,
+        volumePosition + mul(toObject, positionDy) * volumeScale, 0).r - 0.5) * 2.0 * _FractureVolumeRange.x - toPlane;
+    float slope = length(float2(toPlaneDx, toPlaneDy)) / max(footprint, 1e-5);
+#else
     float slope = length(float2(ddx(toPlane), ddy(toPlane))) / max(footprint, 1e-5);
+#endif
     half steep = (half)saturate((slope - 0.15) / 0.2);
     float wander = ((RockValueNoise(position / 0.6 + 41.9) - 0.5) + (RockValueNoise(position / 0.13 + 17.1) - 0.5) * 0.4) * _FractureWander;
     float across = (toPlane + wander) / max(slope, 0.25);
@@ -535,31 +692,39 @@ void RockFractureSurface(float3 positionWS, float footprint, half textureGrain, 
 
 // One more triplanar normal layer. The layer moves the normal by its own slope, so layers add up. The return value is the
 // size of that slope: a steep part of a fracture map is a crack.
-half RockDetailLayer(TEXTURE2D_PARAM(map, mapSampler), float3 position, half3 geometryNormal, float size, half strength,
-    inout half3 normalWS)
+half RockDetailLayer(TEXTURE2D_PARAM(map, mapSampler), float3 position, float3 positionDx, float3 positionDy,
+    half3 geometryNormal, float size, half strength, inout half3 normalWS)
 {
     half3 weights = pow(abs(geometryNormal), _TriplanarSharpness);
     weights /= max(weights.x + weights.y + weights.z, 1e-4);
     half3 axisSign = geometryNormal < 0 ? -1 : 1;
     float scale = 1.0 / max(size, 0.01);
-    half3 normalX = UnpackNormalScale(SAMPLE_TEXTURE2D(map, mapSampler,
-        float2(position.z * axisSign.x, position.y) * scale), strength);
-    half3 normalY = UnpackNormalScale(SAMPLE_TEXTURE2D(map, mapSampler,
-        float2(position.x * axisSign.y, position.z) * scale), strength);
-    half3 normalZ = UnpackNormalScale(SAMPLE_TEXTURE2D(map, mapSampler,
-        float2(-position.x * axisSign.z, position.y) * scale), strength);
+    half3 normalX = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(map, mapSampler,
+        float2(position.z * axisSign.x, position.y) * scale, float2(positionDx.z * axisSign.x, positionDx.y) * scale,
+        float2(positionDy.z * axisSign.x, positionDy.y) * scale), strength);
+    half3 normalY = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(map, mapSampler,
+        float2(position.x * axisSign.y, position.z) * scale, float2(positionDx.x * axisSign.y, positionDx.z) * scale,
+        float2(positionDy.x * axisSign.y, positionDy.z) * scale), strength);
+    half3 normalZ = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(map, mapSampler,
+        float2(-position.x * axisSign.z, position.y) * scale, float2(-positionDx.x * axisSign.z, positionDx.y) * scale,
+        float2(-positionDy.x * axisSign.z, positionDy.y) * scale), strength);
     half3 slope = LoogaBlendTriplanarNormals(geometryNormal, weights, axisSign, normalX, normalY, normalZ) - geometryNormal;
     normalWS = normalize(normalWS + slope);
     return length(slope);
 }
 
 // A small round on convex edges, with no extra geometry. The edge mask acts as a height that falls toward the edge, so the
-// normal leans over the edge and the corner catches the light. The slope comes from screen derivatives (surface gradient,
-// Mikkelsen 2010). A limit stops a spike on a small triangle.
+// normal leans over the edge and the corner catches the light. The slope comes from the pixel steps of the edge mask and
+// the position (surface gradient, Mikkelsen 2010). A limit stops a spike on a small triangle.
 half3 RockEdgeRound(float3 positionDx, float3 positionDy, half3 geometryNormal, half edge, half3 normalWS)
 {
+#if defined(LOOGA_ROCK_VG_RESOLVE)
+    float edgeDx = RockVgDerivatives.edgeDx;
+    float edgeDy = RockVgDerivatives.edgeDy;
+#else
     float edgeDx = ddx((float)edge);
     float edgeDy = ddy((float)edge);
+#endif
     float3 normal = geometryNormal;
     float3 acrossX = cross(positionDy, normal);
     float3 acrossY = cross(normal, positionDx);
@@ -575,8 +740,8 @@ half3 RockEdgeRound(float3 positionDx, float3 positionDy, half3 geometryNormal, 
 // noise set the limit of the wear, so its border is sharp and irregular at the pixel scale although the masks are
 // vertex values. Crevices and hollows darken, and the rock under a ledge gets less light. A deposit fills the low parts
 // of the texture in sheltered places.
-void RockGeneratedWeathering(float3 positionWS, half3 normalWS, half4 masks, half cavity, half textureHeight,
-    half textureGrain, inout half3 albedo, inout half smoothness, inout half occlusion)
+void RockGeneratedWeathering(float3 positionWS, float3 positionDx, float3 positionDy, half3 normalWS, half4 masks,
+    half cavity, half textureHeight, half textureGrain, inout half3 albedo, inout half smoothness, inout half occlusion)
 {
     half edge = masks.x;
     half ridge = masks.y * 2.0h - 1.0h;
@@ -585,7 +750,7 @@ void RockGeneratedWeathering(float3 positionWS, half3 normalWS, half4 masks, hal
     [branch]
     if (_StainAmount > 0.001h)
     {
-        albedo = RockStain(positionWS, normalWS, saturate(crevice * 2.0h + cavity), albedo);
+        albedo = RockStain(positionWS, positionDx, positionDy, normalWS, saturate(crevice * 2.0h + cavity), albedo);
     }
     float size = max(_EdgeBreakupSize, 0.01);
     half noise = (half)(RockValueNoise(positionWS / size + 31.7) * 0.55 +
@@ -622,7 +787,7 @@ void RockGeneratedWeathering(float3 positionWS, half3 normalWS, half4 masks, hal
         half exposed = saturate(wear + saturate(ridge) * 0.6h);
         half level = 0.92h - exposed * _EdgeFlecks * 0.4h;
         half fleck = smoothstep(level - 0.04h, level + 0.04h, textureGrain);
-        float footprint = max(length(ddx(positionWS)), length(ddy(positionWS)));
+        float footprint = max(length(positionDx), length(positionDy));
         half far = (half)saturate((footprint - 0.003) / 0.008);
         fleck = lerp(fleck, saturate((0.95h - level) * 0.8h), far);
         albedo = lerp(albedo, _EdgeFleckColor.rgb, fleck * saturate(exposed * 3.0h));
@@ -683,9 +848,16 @@ Varyings RockVertex(Attributes input)
 void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half smoothness, out half occlusion)
 {
     float3 positionWS = input.positionWS;
+#if defined(LOOGA_ROCK_VG_RESOLVE)
+    // Virtual geometry content is opaque: the visibility depth is final, so a clip would leave a hole. The cut-away
+    // parts and the cave entrance clip need another route there (no clip in the resolve).
+    float3 positionDx = RockVgDerivatives.positionDx;
+    float3 positionDy = RockVgDerivatives.positionDy;
+#else
     RockClipShow(positionWS, input.show);
     float3 positionDx = ddx(positionWS);
     float3 positionDy = ddy(positionWS);
+#endif
     half3 geometryNormal = normalize(input.normalWS);
     // Facet shading: the normal of the triangle replaces part of the smooth vertex normal near the camera, so flat
     // fracture faces read as planes with crisp edges. It fades out with distance, where the triangles are small.
@@ -730,13 +902,13 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     half4 maskFar = maskNear;
     half farWeight = 0.0h;
 #else
-    RockSampleTriplanar(positionWS, geometryNormal, baseScale, float2(1, 0), float2(0, 0),
+    RockSampleTriplanar(positionWS, positionDx, positionDy, geometryNormal, baseScale, float2(1, 0), float2(0, 0),
         albedoNear, normalNear, maskNear);
     half3 albedoFar;
     half3 normalFar;
     half4 maskFar;
-    RockSampleTriplanar(positionWS, geometryNormal, baseScale / _MacroScale, float2(0.799, 0.602),
-        float2(0.37, 0.71), albedoFar, normalFar, maskFar);
+    RockSampleTriplanar(positionWS, positionDx, positionDy, geometryNormal, baseScale / _MacroScale,
+        float2(0.799, 0.602), float2(0.37, 0.71), albedoFar, normalFar, maskFar);
     float blendNoise = RockValueNoise(positionWS / max(_MacroBlendScale, 0.1)) * 0.65 +
                        RockValueNoise(positionWS / max(_MacroBlendScale * 0.37, 0.1) + 17.3) * 0.35;
     half farWeight = saturate((blendNoise - 0.5 + (maskFar.b - maskNear.b) * _HeightBlend) * 3.0 + 0.5) * _MacroAmount;
@@ -805,7 +977,7 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     [branch]
     if (_FaceDetailCenter.w > 0.5)
     {
-        RockFaceDetail(positionWS, geometryNormal, albedo, normalWS, smoothness, occlusion);
+        RockFaceDetail(positionWS, positionDx, positionDy, geometryNormal, albedo, normalWS, smoothness, occlusion);
     }
     [branch]
     if (_RockMasks > 0.5h)
@@ -814,8 +986,8 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
         [branch]
         if (_FractureStrength > 0.001h)
         {
-            half crack = RockDetailLayer(TEXTURE2D_ARGS(_FractureNormalMap, sampler_NormalMap), positionWS, geometryNormal,
-                _FractureSize, _FractureStrength, normalWS);
+            half crack = RockDetailLayer(TEXTURE2D_ARGS(_FractureNormalMap, sampler_NormalMap), positionWS, positionDx,
+                positionDy, geometryNormal, _FractureSize, _FractureStrength, normalWS);
             half dark = saturate(crack * 1.6h - 0.25h) * _FractureDarken;
             albedo *= 1.0h - dark;
             occlusion *= 1.0h - dark * 0.5h;
@@ -823,29 +995,31 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
         [branch]
         if (_GritStrength > 0.001h)
         {
-            RockDetailLayer(TEXTURE2D_ARGS(_GritNormalMap, sampler_NormalMap), positionWS, geometryNormal, _GritSize,
-                _GritStrength, normalWS);
+            RockDetailLayer(TEXTURE2D_ARGS(_GritNormalMap, sampler_NormalMap), positionWS, positionDx, positionDy,
+                geometryNormal, _GritSize, _GritStrength, normalWS);
         }
         albedo *= 1.0h + (RockPlaneTone(positionWS, geometryNormal) - 0.5h) * 2.0h * _PlaneValue;
         // The grain comes first: the veins are a mineral of their own and lie over the grain.
         [branch]
         if (_FarGrain > 0.001h)
         {
-            RockFarGrain(positionWS, geometryNormal, max(length(positionDx), length(positionDy)), albedo);
+            RockFarGrain(positionWS, positionDx, positionDy, geometryNormal, max(length(positionDx), length(positionDy)),
+                albedo);
         }
         [branch]
         if (_FractureVolumeScale.w > 0.5)
         {
-            RockFractureSurface(positionWS, max(length(positionDx), length(positionDy)), (half)mask.r, albedo, smoothness,
-                occlusion);
+            RockFractureSurface(positionWS, positionDx, positionDy, max(length(positionDx), length(positionDy)),
+                (half)mask.r, albedo, smoothness, occlusion);
         }
         [branch]
         if (_LineVein + _LineCrack + _LineHalo > 0.001h)
         {
-            RockLines(positionWS, geometryNormal, (half)mask.r, albedo, normalWS, smoothness, occlusion);
+            RockLines(positionWS, positionDx, positionDy, geometryNormal, (half)mask.r, albedo, normalWS, smoothness,
+                occlusion);
         }
-        RockGeneratedWeathering(positionWS, geometryNormal, input.masks, cavity, (half)mask.b, (half)mask.r, albedo,
-            smoothness, occlusion);
+        RockGeneratedWeathering(positionWS, positionDx, positionDy, geometryNormal, input.masks, cavity, (half)mask.b,
+            (half)mask.r, albedo, smoothness, occlusion);
         [branch]
         if (_EdgeRound > 0.0001)
         {
@@ -855,7 +1029,8 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     [branch]
     if (_MossAmount > 0.001h)
     {
-        RockMoss(positionWS, geometryNormal, cavity, (half)mask.b, albedo, normalWS, smoothness, occlusion);
+        RockMoss(positionWS, positionDx, positionDy, geometryNormal, cavity, (half)mask.b, albedo, normalWS, smoothness,
+            occlusion);
     }
 
 #if defined(_GROUND_TERRAIN)
@@ -927,7 +1102,15 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
         float crack = (float)input.caveShade.y;
         float width = _CrackLineWidth * (0.5 + RockValueNoise(positionWS * 0.9 + 3.1));
         float rough = crack + (RockValueNoise(positionWS * 30.0 + 11.3) - 0.5) * 0.7 * width;
+#if defined(LOOGA_ROCK_VG_RESOLVE)
+        float crackDx = RockVgDerivatives.crackDx;
+        float crackDy = RockVgDerivatives.crackDy;
+        float pixel = max(abs(crackDx) + abs(crackDy), 1e-5);
+#else
+        float crackDx = ddx(crack);
+        float crackDy = ddy(crack);
         float pixel = max(fwidth(crack), 1e-5);
+#endif
         float fade = saturate(2.0 * width / pixel);
         float coverage = saturate((width - abs(rough)) / pixel + 0.5) * fade;
         float across = abs(rough) / width;
@@ -936,7 +1119,7 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
         float3 sideY = cross((float3)geometryNormal, positionDx);
         float determinant = dot(positionDx, sideX);
         determinant = abs(determinant) > 1e-12 ? determinant : 1e-12;
-        float3 gradient = (ddx(crack) * sideX + ddy(crack) * sideY) / determinant;
+        float3 gradient = (crackDx * sideX + crackDy * sideY) / determinant;
         float3 outward = gradient / max(length(gradient), 1e-6) * (rough >= 0.0 ? 1.0 : -1.0);
         normalWS = normalize(normalWS - (half3)(outward * CrackWallSlope * coverage));
         half core = (half)((1.0 - smoothstep(0.0, 0.7, across)) * coverage);

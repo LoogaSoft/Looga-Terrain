@@ -33,7 +33,9 @@ namespace LoogaSoft.Terrain.Instances
         LodBias = 1 << 9,
         ShadowMode = 1 << 10,
         DensityFalloffDistance = 1 << 11,
-        FarDensity = 1 << 12
+        FarDensity = 1 << 12,
+        /// <summary>Shadow motion and its freeze distance (InstanceQualitySettings.ShadowMotion, ShadowFreezeDistance).</summary>
+        ShadowMotion = 1 << 13
     }
 
     /// <summary>Stores shared detail, tree and object policies and stable source overrides.</summary>
@@ -70,6 +72,11 @@ namespace LoogaSoft.Terrain.Instances
                 if ((_fields & VegetationQualityFields.MinimumPixels) != 0) result.MinimumPixels = _quality.MinimumPixels;
                 if ((_fields & VegetationQualityFields.DensityFalloffDistance) != 0) result.DensityFalloffDistance = _quality.DensityFalloffDistance;
                 if ((_fields & VegetationQualityFields.FarDensity) != 0) result.FarDensity = _quality.FarDensity;
+                if ((_fields & VegetationQualityFields.ShadowMotion) != 0)
+                {
+                    result.ShadowMotion = _quality.ShadowMotion;
+                    result.ShadowFreezeDistance = _quality.ShadowFreezeDistance;
+                }
                 if ((_fields & VegetationQualityFields.ShadowDistance) != 0) result.ShadowDistance = _quality.ShadowDistance;
                 if ((_fields & VegetationQualityFields.ShadowFadeDistance) != 0) result.ShadowFadeDistance = _quality.ShadowFadeDistance;
                 if ((_fields & VegetationQualityFields.MinimumShadowLod) != 0) result.MinimumShadowLod = _quality.MinimumShadowLod;
@@ -194,7 +201,8 @@ namespace LoogaSoft.Terrain.Instances
                 VegetationQualityFields.MinimumShadowLod | VegetationQualityFields.ShadowSplits |
                 VegetationQualityFields.ViewDistance | VegetationQualityFields.ViewFadeDistance |
                 VegetationQualityFields.LodBias | VegetationQualityFields.ShadowMode |
-                VegetationQualityFields.DensityFalloffDistance | VegetationQualityFields.FarDensity;
+                VegetationQualityFields.DensityFalloffDistance | VegetationQualityFields.FarDensity |
+                VegetationQualityFields.ShadowMotion;
             if ((fields & ~allFields) != 0) throw new ArgumentOutOfRangeException(nameof(fields));
             InstanceQualitySettings resolved = new OverrideEntry(kind, source, fields, quality).Apply(GetDefaults(kind));
             Validate(resolved);
@@ -269,7 +277,9 @@ namespace LoogaSoft.Terrain.Instances
                 !float.IsFinite(quality.LodBias) || quality.LodBias < 0 ||
                 quality.MinimumShadowLod < 0 || quality.MinimumShadowLod > 7 ||
                 quality.ShadowSplits < 0 || quality.ShadowSplits > 16 ||
-                !Enum.IsDefined(typeof(InstanceShadowMode), quality.ShadowMode))
+                !Enum.IsDefined(typeof(InstanceShadowMode), quality.ShadowMode) ||
+                !Enum.IsDefined(typeof(InstanceShadowMotion), quality.ShadowMotion) ||
+                !float.IsFinite(quality.ShadowFreezeDistance) || quality.ShadowFreezeDistance < 0)
             {
                 throw new ArgumentOutOfRangeException(nameof(quality));
             }

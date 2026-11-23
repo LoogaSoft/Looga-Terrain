@@ -232,10 +232,14 @@ void Flux(uint3 id : SV_DispatchThreadID)
 float Inflow(int2 cell, int side)
 {
     int2 neighbour = cell + NeighbourOffset[side];
-    if (!InGrid(neighbour)) return 0;
-    // The neighbour on the left sends to its right, and so on.
-    int opposite = side ^ 1;
-    return _FluxIn[neighbour][opposite];
+    float flux = 0;
+    if (InGrid(neighbour))
+    {
+        // The neighbour on the left sends to its right, and so on.
+        int opposite = side ^ 1;
+        flux = _FluxIn[neighbour][opposite];
+    }
+    return flux;
 }
 
 [numthreads(8, 8, 1)]
@@ -305,9 +309,13 @@ void Transport(uint3 id : SV_DispatchThreadID)
 float TalusDrop(int2 cell, int side, float ground, float talus)
 {
     int2 neighbour = cell + NeighbourOffset[side];
-    if (!InGrid(neighbour)) return 0;
-    float distance = side < 4 ? _CellSize : _CellSize * 1.41421356;
-    return max(0, ground - _GroundIn[neighbour] - distance * talus);
+    float drop = 0;
+    if (InGrid(neighbour))
+    {
+        float distance = side < 4 ? _CellSize : _CellSize * 1.41421356;
+        drop = max(0, ground - _GroundIn[neighbour] - distance * talus);
+    }
+    return drop;
 }
 
 [numthreads(8, 8, 1)]
@@ -336,9 +344,13 @@ void ThermalOut(uint3 id : SV_DispatchThreadID)
 float ThermalFrom(int2 cell, int side)
 {
     int2 neighbour = cell + NeighbourOffset[side];
-    if (!InGrid(neighbour)) return 0;
-    int opposite = OppositeSide[side];
-    return opposite < 4 ? _ThermalAIn[neighbour][opposite] : _ThermalBIn[neighbour][opposite - 4];
+    float thermal = 0;
+    if (InGrid(neighbour))
+    {
+        int opposite = OppositeSide[side];
+        thermal = opposite < 4 ? _ThermalAIn[neighbour][opposite] : _ThermalBIn[neighbour][opposite - 4];
+    }
+    return thermal;
 }
 
 [numthreads(8, 8, 1)]
@@ -411,9 +423,13 @@ void FlowWeights(uint3 id : SV_DispatchThreadID)
 float FlowFrom(int2 cell, int side)
 {
     int2 neighbour = cell + NeighbourOffset[side];
-    if (!InGrid(neighbour)) return 0;
-    int opposite = OppositeSide[side];
-    return opposite < 4 ? _FlowAIn[neighbour][opposite] : _FlowBIn[neighbour][opposite - 4];
+    float flow = 0;
+    if (InGrid(neighbour))
+    {
+        int opposite = OppositeSide[side];
+        flow = opposite < 4 ? _FlowAIn[neighbour][opposite] : _FlowBIn[neighbour][opposite - 4];
+    }
+    return flow;
 }
 
 // Drainage area and sediment load that flow into the cell.

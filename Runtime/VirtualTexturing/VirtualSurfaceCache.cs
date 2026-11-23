@@ -292,8 +292,15 @@ namespace LoogaSoft.Terrain
         {
             _pool.RemoveTile(tile.Id);
             tile.TableRevision++;
-            Array.Clear(tile.Entries, 0, tile.Entries.Length);
-            tile.Table.SetData(tile.Entries);
+            // Only resident pages have entries, so the cache clears these and does not send the whole table. All tables
+            // in one frame (a change of all terrains) overflowed the graphics upload ring buffer.
+            for (int page = 0; page < tile.Entries.Length; page++)
+            {
+                if (tile.Entries[page] != 0)
+                {
+                    Publish(tile, page, 0);
+                }
+            }
             tile.SourceVersion = -1;
             _feedbackRevision++;
         }

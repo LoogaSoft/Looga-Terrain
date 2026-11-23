@@ -31,9 +31,13 @@ float Hash(int2 cell, int seed)
     return float(HashInt(uint(cell.x) + 40503u * HashInt(uint(cell.y) + 2654435769u * uint(seed))) & 0xFFFFFF) / 16777215.0;
 }
 
+// The cell in 0 to period - 1 of any cell, also of a negative one: ((cell % period) + period) % period. Unsigned math,
+// because a signed remainder is slow (FXC warning X3556).
 int2 Wrap(int2 cell, int2 period)
 {
-    return ((cell % period) + period) % period;
+    uint2 size = (uint2)period;
+    uint2 below = size - 1u - (uint2)(-(cell + 1)) % size;
+    return (int2)(cell < 0 ? below : (uint2)cell % size);
 }
 
 float ValueNoise(float2 position, int2 period, int seed)
@@ -107,11 +111,11 @@ Plate VoronoiPlate2D(float2 uv, int2 scale, int seed)
     }
 
     float edge = 8.0;
-    for (int y = -2; y <= 2; y++)
+    for (int ringY = -2; ringY <= 2; ringY++)
     {
-        for (int x = -2; x <= 2; x++)
+        for (int ringX = -2; ringX <= 2; ringX++)
         {
-            int2 g = nearestCell + int2(x, y);
+            int2 g = nearestCell + int2(ringX, ringY);
             int2 wrapped = Wrap(cell + g, scale);
             float2 r = float2(g) + float2(Hash(wrapped, seed), Hash(wrapped, seed + 1)) - f;
             float2 between = r - nearest;
@@ -173,7 +177,7 @@ void GenerateSlate(uint3 id : SV_DispatchThreadID)
 
 float HeightAt(int2 texel)
 {
-    return _HeightIn[((texel % _Resolution) + _Resolution) % _Resolution].r;
+    return _HeightIn[Wrap(texel, int2(_Resolution, _Resolution))].r;
 }
 
 [numthreads(8, 8, 1)]

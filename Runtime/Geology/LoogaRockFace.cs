@@ -6,6 +6,7 @@ using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Splines;
+using LoogaSoft.Instancing;
 using LoogaSoft.Terrain.Surface;
 
 namespace LoogaSoft.Terrain.Geology
@@ -109,6 +110,8 @@ namespace LoogaSoft.Terrain.Geology
         [SerializeField] private Vector2 _lodTransitions = new(0.3f, 0.08f);
 
         private readonly List<Mesh> _meshes = new();
+        // The chunks on virtual geometry (LoogaGeneratedVirtualGeometry), in the order of the cache file.
+        private readonly RockFaceVirtualChunks _virtual = new();
         // The renderers of the chunks and the terrain below each, so the ground values follow a surface change.
         private readonly List<(UnityEngine.Terrain Terrain, MeshRenderer Renderer)> _groundRenderers = new();
         // The ground block of each terrain below the chunks.
@@ -181,6 +184,7 @@ namespace LoogaSoft.Terrain.Geology
         {
             LoogaTerrainSurfaceBinding.SurfaceChanged += OnTerrainSurfaceChanged;
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
+            LoogaGeneratedVirtualGeometry.Changed += OnVirtualGeometryChanged;
             WatchGround();
 #if UNITY_EDITOR
             _cacheChecked = false;
@@ -203,6 +207,7 @@ namespace LoogaSoft.Terrain.Geology
         {
             LoogaTerrainSurfaceBinding.SurfaceChanged -= OnTerrainSurfaceChanged;
             UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
+            LoogaGeneratedVirtualGeometry.Changed -= OnVirtualGeometryChanged;
             UnwatchGround();
             PendingBuilds.Remove(this);
             _buildVersion++;
@@ -507,11 +512,25 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
                 RockFaceChunks.BeginRecording();
 #endif
-                CreateOutput(job.Strips);
+                // The chunks keep their CPU copies for virtual geometry until ApplyVirtualGeometry.
+                RockFaceChunks.KeepCpuCopies = LoogaGeneratedVirtualGeometry.Enabled;
+                try
+                {
+                    CreateOutput(job.Strips);
+                }
+                finally
+                {
+                    RockFaceChunks.KeepCpuCopies = false;
+                }
                 ChunkMilliseconds = (float)chunkTimer.Elapsed.TotalMilliseconds;
                 BuildMilliseconds = buildMilliseconds + ChunkMilliseconds;
 #if UNITY_EDITOR
                 WriteCache();
+                bool cached = !Application.isPlaying && _spline;
+                ApplyVirtualGeometry(cached ? GeneratedMeshCache.PathOf(this) : null,
+                    cached ? GeneratedMeshCache.Key(this, _spline) : null);
+#else
+                ApplyVirtualGeometry(null, null);
 #endif
             }
             catch (Exception exception)
@@ -589,16 +608,27 @@ namespace LoogaSoft.Terrain.Geology
         private bool LoadMeshes(string path, Hash128? key)
         {
             UnityEngine.Terrain[] terrains = GeneratedMeshCache.Terrains();
-            if (!GeneratedMeshCache.TryRead(path, key, terrains, LoogaCaveEntrance.DetailAreas(), out string meta,
-                    out List<(RockFaceChunks.Chunk Chunk, bool Collider)> chunks))
+            string meta;
+            List<(RockFaceChunks.Chunk Chunk, bool Collider)> chunks;
+            RockFaceChunks.KeepCpuCopies = LoogaGeneratedVirtualGeometry.Enabled;
+            try
             {
-                return false;
+                if (!GeneratedMeshCache.TryRead(path, key, terrains, LoogaCaveEntrance.DetailAreas(), out meta,
+                        out chunks))
+                {
+                    return false;
+                }
+            }
+            finally
+            {
+                RockFaceChunks.KeepCpuCopies = false;
             }
             Release();
             // A file without chunks holds a build that found no rock face.
             if (chunks.Count > 0)
             {
                 CreateOutput(null, chunks, terrains);
+                ApplyVirtualGeometry(path, key);
             }
 #if UNITY_EDITOR
             _builtChunks.Clear();
@@ -639,6 +669,21 @@ namespace LoogaSoft.Terrain.Geology
             return now - _groundWaitStart >= GroundWaitLimit;
         }
 
+        /// <summary>
+        /// Keeps the heights that a ground source read for a build outside the queue (a rock formation) until no rock
+        /// face build waits or runs. A script reload and the editor exit also release them. Main thread.
+        /// </summary>
+        internal static void KeepGroundUntilIdle(RockFaceGroundSource source)
+        {
+            BuildSources.Add(source);
+        }
+
+        /// <summary>Releases the kept ground heights when no rock face build waits or runs. Main thread.</summary>
+        internal static void ReleaseGroundIfIdle()
+        {
+            EndBuildsIfIdle();
+        }
+
         // The ground sources release the heights that they kept for the builds of the queue.
         private static void EndBuildsIfIdle()
         {
@@ -654,12 +699,14 @@ namespace LoogaSoft.Terrain.Geology
         [UnityEditor.InitializeOnLoadMethod]
         private static void WatchScriptReload()
         {
-            UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += EndBuildsBeforeReload;
+            UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += EndBuildsBeforeUnload;
+            UnityEditor.EditorApplication.quitting += EndBuildsBeforeUnload;
         }
 
-        // A script reload loses the queues. The running builds finish first, then the ground sources release the
-        // heights that they keep. Rock faces with Build On Enable build again after the reload.
-        private static void EndBuildsBeforeReload()
+        // A script reload and the editor exit lose the queues. The running builds finish first, then the ground sources
+        // release the heights that they keep (native memory). Rock faces with Build On Enable build again after the
+        // reload.
+        private static void EndBuildsBeforeUnload()
         {
             foreach (LoogaRockFace face in PendingBuilds)
             {
@@ -709,7 +756,8 @@ namespace LoogaSoft.Terrain.Geology
         private bool StoreForReload()
         {
 #if UNITY_EDITOR
-            if (_staleAtReload) return false;
+            // The virtual geometry scene ends with the domain, so such a face loads again after the reload.
+            if (_staleAtReload || _virtual.Active) return false;
             var renderers = new int[_groundRenderers.Count];
             var terrains = new int[_groundRenderers.Count];
             for (int index = 0; index < _groundRenderers.Count; index++)
@@ -931,19 +979,25 @@ namespace LoogaSoft.Terrain.Geology
         {
             _material = material;
             if (!_output) return;
+            _virtual.SetMaterial(material);
             foreach (MeshRenderer meshRenderer in _output.GetComponentsInChildren<MeshRenderer>())
             {
                 meshRenderer.sharedMaterial = material;
             }
+            PublishShadowCasters();
         }
 
         /// <summary>
         /// Add the renderers of one LOD level of the generated rock face to the list: 0 is the most detailed level. The
-        /// renderers are hidden objects that the rock face replaces on each build.
+        /// renderers are hidden objects that the rock face replaces on each build. The chunks on virtual geometry give
+        /// renderers that do not draw, with their level meshes from the cache file (read at the first call for
+        /// level 0).
         /// </summary>
         public void GetGeneratedRenderers(int level, List<MeshRenderer> result)
         {
             if (!_output) return;
+            // Tools read level 0, for example contact stamps, vines and cave builds.
+            if (level == 0) _virtual.ReadToolMeshes(_meshes);
             foreach (LODGroup group in _output.GetComponentsInChildren<LODGroup>())
             {
                 LOD[] lods = group.GetLODs();
@@ -953,6 +1007,29 @@ namespace LoogaSoft.Terrain.Geology
                     if (renderer is MeshRenderer meshRenderer) result.Add(meshRenderer);
                 }
             }
+        }
+
+        /// <summary>
+        /// Adds the vertex count and the bounds of the rock meshes of one LOD level, without a read of the virtual
+        /// geometry meshes, for checks that see whether the rock changed.
+        /// </summary>
+        public void GetGeneratedMeshShapes(int level, List<(int VertexCount, Bounds Bounds)> result)
+        {
+            if (!_output) return;
+            foreach (LODGroup group in _output.GetComponentsInChildren<LODGroup>())
+            {
+                LOD[] lods = group.GetLODs();
+                if (level < 0 || level >= lods.Length) continue;
+                foreach (Renderer renderer in lods[level].renderers)
+                {
+                    if (renderer is MeshRenderer meshRenderer && !_virtual.IsTool(meshRenderer) &&
+                        meshRenderer.TryGetComponent(out MeshFilter filter) && filter.sharedMesh)
+                    {
+                        result.Add((filter.sharedMesh.vertexCount, filter.sharedMesh.bounds));
+                    }
+                }
+            }
+            _virtual.AddMeshShapes(level, result);
         }
 
         // Builds the chunks of the strips, or adds the chunks of a cache file when cachedChunks is not null. These hold
@@ -1018,6 +1095,7 @@ namespace LoogaSoft.Terrain.Geology
             {
                 _groundBlocks.Add((terrains[pair.Key], pair.Value));
             }
+            PublishShadowCasters();
 
             void AddChunk(RockFaceChunks.Chunk chunk, bool collider)
             {
@@ -1039,6 +1117,8 @@ namespace LoogaSoft.Terrain.Geology
                     MeshRenderer meshRenderer = levelObject.AddComponent<MeshRenderer>();
                     meshRenderer.sharedMaterial = _material;
                     meshRenderer.shadowCastingMode = _shadowCasting;
+                    // The rock does not move: shadow renderers that cache static casters keep it in their caches.
+                    GeneratedShadowCasters.Mark(meshRenderer);
                     meshRenderer.receiveShadows = true;
                     if (groundBlock != null)
                     {
@@ -1054,6 +1134,8 @@ namespace LoogaSoft.Terrain.Geology
                 LODGroup group = chunkObject.AddComponent<LODGroup>();
                 group.SetLODs(lods);
                 group.RecalculateBounds();
+                _virtual.Add(chunkObject, chunk.Levels, collider, chunk.Group >= 0 ? terrains[chunk.Group] : null,
+                    chunk.Bounds, _material, _shadowCasting);
                 bounds = bounds.HasValue ? Encapsulate(bounds.Value, chunk.Bounds) : chunk.Bounds;
                 ChunkCount++;
             }
@@ -1197,8 +1279,41 @@ namespace LoogaSoft.Terrain.Geology
             return result;
         }
 
+        // The generated objects are hidden, so no editor change event reports them. The cached shadows of their bounds
+        // draw again when they are built, given a new material and released.
+        private void PublishShadowCasters()
+        {
+            if (_output && ChunkCount > 0) GeneratedShadowCasters.Publish(GeneratedBounds);
+        }
+
+        // The chunks move to virtual geometry when the lever is on. The rock face does not draw the terrain cover.
+        private void ApplyVirtualGeometry(string cachePath, Hash128? key)
+        {
+            _virtual.Apply(cachePath, key, false, _meshes);
+            if (!_virtual.Active) return;
+
+            _groundRenderers.RemoveAll(entry => !entry.Renderer);
+            OutputVersion++;
+            PublishShadowCasters();
+        }
+
+        // The virtual geometry lever changed: a face with rock loads or builds it again for the other path.
+        private void OnVirtualGeometryChanged()
+        {
+            if (!_output) return;
+
+            Release();
+            if (LoadPlayerMeshes()) return;
+#if UNITY_EDITOR
+            if (LoadFromCache()) return;
+#endif
+            RequestBuild();
+        }
+
         private void Release()
         {
+            _virtual.Release();
+            PublishShadowCasters();
             if (_output) DestroyGenerated(_output);
             foreach (Mesh mesh in _meshes)
             {

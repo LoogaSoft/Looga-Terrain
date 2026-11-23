@@ -191,13 +191,17 @@ bool CameraSplits(TileParameters tile, uint nodeOffset, uint2 origin, uint size)
 
 bool ShouldSplit(TileParameters tile, uint nodeOffset, uint2 origin, uint size)
 {
-    if (size <= 1) return false;
-    bool fixedBoundary = ((_FixedEdges & 1) != 0 && origin.x == 0)
-        || ((_FixedEdges & 2) != 0 && origin.x + size == _PatchCount)
-        || ((_FixedEdges & 4) != 0 && origin.y == 0)
-        || ((_FixedEdges & 8) != 0 && origin.y + size == _PatchCount);
-    if (fixedBoundary) return true;
-    return CameraSplits(tile, nodeOffset, origin, size);
+    bool split = false;
+    if (size > 1)
+    {
+        bool fixedBoundary = ((_FixedEdges & 1) != 0 && origin.x == 0)
+            || ((_FixedEdges & 2) != 0 && origin.x + size == _PatchCount)
+            || ((_FixedEdges & 4) != 0 && origin.y == 0)
+            || ((_FixedEdges & 8) != 0 && origin.y + size == _PatchCount);
+        split = true;
+        if (!fixedBoundary) split = CameraSplits(tile, nodeOffset, origin, size);
+    }
+    return split;
 }
 
 void StitchedBounds(TileParameters tile, uint nodeOffset, uint2 origin, uint size,
@@ -445,6 +449,11 @@ float4 _SplitPlanes[10];
 uint _SplitPlaneCount;
 uint _SplitArgumentCount;
 uint _SplitSlot;
+// The patch lists of a tile lie together: _SplitCount lists for each tile. The views with merged page writes of a tile
+// share its first list and continue in the next ones. _SplitLevel: the page level of the view in such a list.
+uint _SplitCount;
+uint _SplitList;
+uint _SplitLevel;
 float _SplitTexel;
 uint _SplitFollowCamera;
 
@@ -464,6 +473,43 @@ bool InsideSplit(float3 center, float3 extent)
         if (dot(equation.xyz, center) + equation.w + dot(abs(equation.xyz), extent) < 0) return false;
     }
     return true;
+}
+
+// The page masks of a Looga Shadows view cull with a GPU-owned page table (InstanceShadowSplits.SetViewCull): the pages to
+// fill follow the pages that take dynamic casters. Per view: the rows that give the level tile texel of a world position,
+// then the global texel of tile texel (0, 0) (xy), the tile size (z) and -(level + 1) (w) for a fill view.
+StructuredBuffer<uint> _SplitPageMasks;
+StructuredBuffer<float4> _SplitPageViews;
+uint _SplitPagesEnabled;
+#define SPLIT_PAGE_ROWS 32
+#define SPLIT_PAGE_FILL_WORD 320
+// Texels around the bounds: the caster bias moves the vertices.
+#define SPLIT_PAGE_MARGIN 2.0
+
+// True when a page that the fill view of the split fills is under the bounds.
+bool TouchesFillPage(float3 center, float3 extent)
+{
+    float4 info = _SplitPageViews[_SplitSlot * 3 + 2];
+    if (info.w >= 0) return true;
+
+    float4 rowX = _SplitPageViews[_SplitSlot * 3];
+    float4 rowY = _SplitPageViews[_SplitSlot * 3 + 1];
+    float2 texel = float2(dot(rowX, float4(center, 1)), dot(rowY, float4(center, 1)));
+    float2 reach = float2(dot(abs(rowX.xyz), extent), dot(abs(rowY.xyz), extent)) + SPLIT_PAGE_MARGIN;
+    float2 lastTexel = info.z - 1;
+    if (any(texel + reach < 0) || any(texel - reach > lastTexel)) return false;
+
+    int2 firstPage = ((int2)floor(max(texel - reach, 0)) + (int2)info.xy) >> 7;
+    int2 lastPage = ((int2)floor(min(texel + reach, lastTexel)) + (int2)info.xy) >> 7;
+    uint width = (uint)min(lastPage.x - firstPage.x + 1, SPLIT_PAGE_ROWS);
+    uint bits = width >= 32u ? 0xFFFFFFFFu : (1u << width) - 1u;
+    uint shift = (uint)firstPage.x & 31u;
+    bits = shift == 0u ? bits : (bits << shift) | (bits >> (32u - shift));
+    uint word = SPLIT_PAGE_FILL_WORD + ((uint)(-info.w) - 1u) * SPLIT_PAGE_ROWS;
+    bool touches = false;
+    for (int row = firstPage.y; row <= lastPage.y && !touches; row++)
+        touches = (_SplitPageMasks[word + ((uint)row & 31u)] & bits) != 0u;
+    return touches;
 }
 
 [numthreads(8, 8, 1)]
@@ -488,8 +534,11 @@ void SelectShadowSplit(uint3 id : SV_DispatchThreadID)
     float3 minimum, maximum;
     StitchedBounds(tile, nodeOffset, origin, size, minimum, maximum);
     if (!InsideSplit((minimum + maximum) * 0.5, (maximum - minimum) * 0.5)) return;
+    if (_SplitPagesEnabled != 0 && !TouchesFillPage((minimum + maximum) * 0.5, (maximum - minimum) * 0.5)) return;
+    uint list = id.z * _SplitCount + _SplitList;
     uint index;
-    _SplitArguments.InterlockedAdd(slot * 20 + 4, 1, index);
-    // Packed patch: x 7 bits, y 7 bits, size 8 bits, split from bit 22.
-    _SplitPatches.Store((slot * capacity + index) * 4, origin.x | (origin.y << 7) | (size << 14) | (_SplitSlot << 22));
+    _SplitArguments.InterlockedAdd(list * 20 + 4, 1, index);
+    // Packed patch: x 7 bits, y 7 bits, size 8 bits, split 4 bits from bit 22, page level from bit 26.
+    _SplitPatches.Store((list * capacity + index) * 4,
+        origin.x | (origin.y << 7) | (size << 14) | (_SplitSlot << 22) | (_SplitLevel << 26));
 }

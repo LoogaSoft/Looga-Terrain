@@ -337,13 +337,13 @@ namespace LoogaSoft.Terrain.Geology
 
         private void Release()
         {
-            if (_root) Destroy(_root);
-            if (_mesh) Destroy(_mesh);
+            if (_root) DestroyOwned(_root);
+            if (_mesh) DestroyOwned(_mesh);
             _root = null;
             _mesh = null;
         }
 
-        private static void Destroy(Object target)
+        private static void DestroyOwned(Object target)
         {
             if (Application.isPlaying) Object.Destroy(target);
             else Object.DestroyImmediate(target);

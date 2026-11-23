@@ -84,17 +84,20 @@ float ImpactFoam(float2 world, out float near)
         impact = max(impact, (1 - smoothstep(ImpactFull, ImpactReach, distance)) * _ImpactStrengths[index]);
         near = max(near, 1 - smoothstep(ImpactReach, ImpactSpread, distance));
     }
-    if (impact <= 0) return 0;
-
-    // Two samples that drift against each other churn the patches in place. The surge phase changes along the line,
-    // so the full impact does not pulse at the same time.
-    float churnA = _FoamDetailMap.SampleLevel(sampler_linear_repeat,
-        Rotate(world, 0.6) / (_FoamDetailSize * 1.6) + float2(0.13, 0.07) * _SimulationTime, 2).r;
-    float churnB = _FoamDetailMap.SampleLevel(sampler_linear_repeat,
-        Rotate(world, -2.2) / (_FoamDetailSize * 2.3) - float2(0.05, 0.11) * _SimulationTime, 2).r;
-    float surge = 0.55 + 0.45 * sin(_SimulationTime * 2.1 + churnB * 6.0);
-    float patches = smoothstep(0.3, 0.75, churnA * churnB * 2.0 * surge + 0.1);
-    return impact * lerp(0.8, 1.6, patches);
+    float foam = 0;
+    if (impact > 0)
+    {
+        // Two samples that drift against each other churn the patches in place. The surge phase changes along the line,
+        // so the full impact does not pulse at the same time.
+        float churnA = _FoamDetailMap.SampleLevel(sampler_linear_repeat,
+            Rotate(world, 0.6) / (_FoamDetailSize * 1.6) + float2(0.13, 0.07) * _SimulationTime, 2).r;
+        float churnB = _FoamDetailMap.SampleLevel(sampler_linear_repeat,
+            Rotate(world, -2.2) / (_FoamDetailSize * 2.3) - float2(0.05, 0.11) * _SimulationTime, 2).r;
+        float surge = 0.55 + 0.45 * sin(_SimulationTime * 2.1 + churnB * 6.0);
+        float patches = smoothstep(0.3, 0.75, churnA * churnB * 2.0 * surge + 0.1);
+        foam = impact * lerp(0.8, 1.6, patches);
+    }
+    return foam;
 }
 
 // Cycle of the fast water spots, in seconds: they move with the flow and blend over to a new place each half cycle.
@@ -121,16 +124,19 @@ float Target(float2 world, float4 shore)
     float speed = saturate((length(shore.ba) - _FastFoamStart) / max(_FastSpeed, 0.01));
     float aeration = _RegimeMap.SampleLevel(sampler_linear_clamp, (world - _ShoreMapRect.xy) * _ShoreMapRect.zw, 0).g *
         _RegimeWhiteWater;
-    if (speed <= 0 && aeration <= 0) return band;
-
-    float phase0 = frac(_SimulationTime / SpotCycle);
-    float phase1 = frac(phase0 + 0.5);
-    float weight0 = 1 - abs(1 - 2 * phase0);
-    float moving = Spots(world - shore.ba * ((phase0 - 0.5) * SpotCycle)) * weight0 +
-        Spots(world - shore.ba * ((phase1 - 0.5) * SpotCycle)) * (1 - weight0);
-    float spots = smoothstep(0.5, 0.75, moving);
-    float whiteWater = aeration * lerp(0.3, 1.4, smoothstep(0.35, 0.8, moving));
-    return max(max(band, speed * _FastFoam * 1.6 * spots), whiteWater);
+    float foam = band;
+    if (speed > 0 || aeration > 0)
+    {
+        float phase0 = frac(_SimulationTime / SpotCycle);
+        float phase1 = frac(phase0 + 0.5);
+        float weight0 = 1 - abs(1 - 2 * phase0);
+        float moving = Spots(world - shore.ba * ((phase0 - 0.5) * SpotCycle)) * weight0 +
+            Spots(world - shore.ba * ((phase1 - 0.5) * SpotCycle)) * (1 - weight0);
+        float spots = smoothstep(0.5, 0.75, moving);
+        float whiteWater = aeration * lerp(0.3, 1.4, smoothstep(0.35, 0.8, moving));
+        foam = max(max(band, speed * _FastFoam * 1.6 * spots), whiteWater);
+    }
+    return foam;
 }
 
 // Foam of the upstream body one texel upstream of a point, so the sample stays inside its surface. False when the

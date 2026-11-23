@@ -74,7 +74,9 @@ Shader "Looga/Terrain/Surface (Mesh)"
         [HideInInspector] _LoogaControlIndex("Control Index", 2D) = "black" {}
         [HideInInspector] _LoogaControlWeight("Control Weight", 2D) = "black" {}
 
-        [HideInInspector] _GroundTile("Terrain Tile", Vector) = (0, 0, 0.001, 0.001)
+        // _GroundTile (the terrain tile, per renderer) is not a material property: it is outside UnityPerMaterial, and
+        // a BatchRendererGroup refuses a material property there (the GPU caster scene of Looga Shadows draws the
+        // ShadowCaster pass). LoogaTerrainGroundBlock sets it.
     }
 
     SubShader
@@ -187,12 +189,40 @@ Shader "Looga/Terrain/Surface (Mesh)"
             #pragma vertex LoogaTerrainShadowVertex
             #pragma fragment LoogaTerrainDepthFragment
             #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
+            // The GPU caster scene of Looga Shadows (BatchRendererGroup) draws generated meshes, such as cave
+            // entrances, with this variant.
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DOTS.hlsl"
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
             #define LOOGA_TERRAIN_MESH 1
             #define LOOGA_TERRAIN_DEPTH_PASS 1
             #define LOOGA_TERRAIN_SHADOW_PASS 1
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceNativePasses.hlsl"
+            ENDHLSL
+        }
+
+        // Looga Shadows page writes (LoogaShadowPageWrite.hlsl): the ShadowCaster pass into the shadow pages.
+        Pass
+        {
+            Name "LoogaShadowPages"
+            Tags { "LightMode" = "LoogaShadowPages" }
+            ZWrite Off
+            ZTest Always
+            ColorMask 0
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex LoogaTerrainShadowVertex
+            #pragma fragment LoogaTerrainShadowPageFragment
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DOTS.hlsl"
+
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+            #define LOOGA_TERRAIN_MESH 1
+            #define LOOGA_TERRAIN_DEPTH_PASS 1
+            #define LOOGA_TERRAIN_SHADOW_PASS 1
+            #define LOOGA_SHADOW_PAGE_WRITE 1
             #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceNativePasses.hlsl"
             ENDHLSL
         }

@@ -179,18 +179,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         /// </summary>
         internal static System.Action<LoogaStampWorld, string> ChangeCaptured;
 
-        // An update that covers more than this part of the terrains logs its causes.
-        private const float LargeUpdateShare = 0.5f;
-        // The same large update message is not logged again within this time, for example while a stamp is dragged.
-        private const double LargeUpdateRepeatSeconds = 10.0;
-        private const int LargeUpdateCauses = 6;
-
         private static readonly Dictionary<LoogaStampWorld, WorldState> _worlds = new();
-        // The changes that the tick captured for the current world, for the log of a large update.
-        private static readonly List<string> _causes = new();
         private static readonly HashSet<MonoBehaviour> _orderModifiers = new();
-        private static string _lastLargeUpdate;
-        private static double _lastLargeUpdateTime;
         private static readonly HashSet<Spline> _changedSplines = new();
         // Undo does not always raise Spline.Changed. After an undo or redo, all knots are compared.
         private static bool _compareAllSplines;
@@ -392,7 +382,6 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 bool first = !state.Captured;
                 state.Captured = true;
                 Rect? heights, textures;
-                _causes.Clear();
                 using (StampSections.Measure(StampSection.ChangeCapture))
                 {
                     try
@@ -481,7 +470,6 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     if (updated.HasValue)
                     {
                         world.NoteUpdated(updated.Value);
-                        LogLargeUpdate(world, updated.Value);
                     }
                     state.Placements.Merge(_placementChange);
                     // Placements read back from the GPU, and a readback waits for the frame that the GPU renders. They
@@ -840,45 +828,10 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             }
         }
 
-        // Notes a captured change for the large update log and the diagnostics.
+        // Reports a captured change to the diagnostics.
         private static void NoteChange(LoogaStampWorld world, string cause)
         {
-            _causes.Add(cause);
             ChangeCaptured?.Invoke(world, cause);
-        }
-
-        // Logs the causes of an update that covers most terrains, because such an update takes much longer than a local
-        // edit. The usual causes are a moved stamp, a large stamp area, a texture source that reports a large region, or
-        // two edits far apart in the same tick (the dirty region is their bounding rectangle).
-        private static void LogLargeUpdate(LoogaStampWorld world, Rect region)
-        {
-            int covered = 0, count = 0;
-            foreach (UnityEngine.Terrain terrain in world.Terrains)
-            {
-                if (!terrain || !terrain.terrainData) continue;
-                count++;
-                Vector3 position = terrain.GetPosition();
-                Vector3 size = terrain.terrainData.size;
-                if (region.Overlaps(new Rect(position.x, position.z, size.x, size.z)))
-                {
-                    covered++;
-                }
-            }
-            if (count == 0 || covered <= count * LargeUpdateShare) return;
-
-            int shown = Mathf.Min(_causes.Count, LargeUpdateCauses);
-            string causes = shown == 0 ? "no captured change" : string.Join("; ", _causes.GetRange(0, shown));
-            if (_causes.Count > shown)
-            {
-                causes += "; " + (_causes.Count - shown) + " more";
-            }
-            string message = "Looga Stamps: the update covers " + covered + " of " + count + " terrains. Causes: " +
-                causes;
-            double now = EditorApplication.timeSinceStartup;
-            if (message == _lastLargeUpdate && now - _lastLargeUpdateTime < LargeUpdateRepeatSeconds) return;
-            _lastLargeUpdate = message;
-            _lastLargeUpdateTime = now;
-            Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, world, "{0}", message);
         }
 
         // Dirty region of one modifier, or null.

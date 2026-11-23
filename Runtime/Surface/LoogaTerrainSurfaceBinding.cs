@@ -398,9 +398,20 @@ namespace LoogaSoft.Terrain.Surface
             FillTileValues(block, _terrain.terrainData.alphamapTextureCount);
         }
 
+        /// <summary>
+        /// Writes the per-tile surface values of the terrain to a block or a material, as
+        /// <see cref="FillTileValues(MaterialPropertyBlock)"/> does.
+        /// </summary>
+        internal void FillTileValues(ShaderValues target)
+        {
+            if (!_appliedMaterial || !_terrain || !_terrain.terrainData) return;
+
+            FillTileValues(target, _terrain.terrainData.alphamapTextureCount);
+        }
+
         // The per-tile surface values. The block can hold other values, for example the renderer's own, so it is not
         // cleared here.
-        private void FillTileValues(MaterialPropertyBlock block, int controlCount)
+        private void FillTileValues(ShaderValues block, int controlCount)
         {
             for (int index = 0; index < MaxControls; index++)
             {

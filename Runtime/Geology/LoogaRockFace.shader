@@ -224,6 +224,8 @@ Shader "Looga/Rock Face"
         [NoScaleOffset] _RockDetailAreaMap("Tiled Rock Area (A, Asset UV)", 2D) = "white" {}
         _RockDetailUV("Tiled Rock UV Scale (XY) And Offset (ZW)", Vector) = (8, 8, 0, 0)
         _RockDetailColor("Tiled Rock Tint", Color) = (1, 1, 1, 1)
+        // Virtual geometry clips this material in its rasters (VgScene.IsMasked), for chunks with cut-aways.
+        [ToggleUI] _VgMasked("Virtual Geometry Masked", Float) = 0
     }
 
     SubShader
@@ -269,6 +271,89 @@ Shader "Looga/Rock Face"
             ENDHLSL
         }
 
+        // Virtual geometry resolve (Looga Graphics Pro): writes this material into the G-buffer for the pixels of
+        // virtual geometry instances, with the Looga Lite G-buffer contract (stencil 96). LoogaRockFaceVgResolve.hlsl.
+        Pass
+        {
+            Name "VgResolve"
+            Tags { "LightMode"="VgResolve" }
+            ZWrite Off
+            ZTest Equal
+            Cull Off
+            Stencil
+            {
+                Ref 96
+                Comp Always
+                Pass Replace
+                WriteMask 96
+            }
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex VgResolveVertex
+            #pragma fragment RockVgResolveFragment
+            #pragma shader_feature_local_fragment _ _GROUND_TERRAIN
+            #pragma shader_feature_local_fragment _ _ROCK_UV
+            #pragma multi_compile_fragment _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile_fragment _ EVALUATE_SH_MIXED EVALUATE_SH_VERTEX
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
+            #pragma multi_compile_fragment _ SHADOWS_SHADOWMASK
+            #pragma multi_compile_fragment _ _RENDER_PASS_ENABLED
+            #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
+            #pragma multi_compile_fragment _ _DBUFFER_MRT1 _DBUFFER_MRT2 _DBUFFER_MRT3
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl"
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ProbeVolumeVariants.hlsl"
+            #pragma require cubearray
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #define LOOGA_DISABLE_MODEL_REFLECTIONS 1
+            #define LOOGA_LITE_MATERIAL 1
+            #include "Packages/com.loogasoft.loogagraphicspro/Includes/LoogaLightingHelpers.hlsl"
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Geology/LoogaRockFaceVgResolve.hlsl"
+            ENDHLSL
+        }
+
+        // Virtual geometry masked passes (_VgMasked = 1): the cut-away chunks clip the pixels of RockClipShow in the
+        // visibility raster and in the Looga Shadows views.
+        Pass
+        {
+            Name "VgVisibilityMasked"
+            Tags { "LightMode"="VgVisibilityMasked" }
+            ZWrite On
+            ZTest LEqual
+            Cull Back
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex RockMaskedVertex
+            #pragma fragment RockMaskedFragment
+            #include "Packages/com.loogasoft.loogagraphicspro/VirtualGeometry/Rendering/ShaderLibrary/LoogaVgData.hlsl"
+            ByteAddressBuffer _VgVisible;
+            #include "Packages/com.loogasoft.loogagraphicspro/VirtualGeometry/Rendering/ShaderLibrary/LoogaVgVisibility.hlsl"
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Geology/LoogaRockFaceVgMasked.hlsl"
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "VgShadowCasterMasked"
+            Tags { "LightMode"="VgShadowCasterMasked" }
+            ZWrite On
+            ZTest LEqual
+            ColorMask 0
+            Cull Back
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex RockMaskedVertex
+            #pragma fragment RockMaskedFragment
+            #define LOOGA_ROCK_VG_SHADOW 1
+            #include "Packages/com.loogasoft.loogagraphicspro/VirtualGeometry/Rendering/ShaderLibrary/LoogaVgData.hlsl"
+            ByteAddressBuffer _VgVisible;
+            #include "Packages/com.loogasoft.loogagraphicspro/VirtualGeometry/Rendering/ShaderLibrary/LoogaVgShadowCaster.hlsl"
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Geology/LoogaRockFaceVgMasked.hlsl"
+            ENDHLSL
+        }
+
         Pass
         {
             Name "ShadowCaster"
@@ -287,6 +372,28 @@ Shader "Looga/Rock Face"
             #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
             #define LOOGA_ROCK_SHADOW_PASS 1
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Geology/LoogaRockFaceDepth.hlsl"
+            ENDHLSL
+        }
+
+        // Looga Shadows page writes (LoogaShadowPageWrite.hlsl): the ShadowCaster pass into the shadow pages.
+        Pass
+        {
+            Name "LoogaShadowPages"
+            Tags { "LightMode"="LoogaShadowPages" }
+            ZWrite Off
+            ZTest Always
+            ColorMask 0
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex ShadowVertex
+            #pragma fragment ShadowPageFragment
+            #pragma multi_compile_instancing
+            #pragma multi_compile _ DOTS_INSTANCING_ON
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+            #define LOOGA_ROCK_SHADOW_PASS 1
+            #define LOOGA_SHADOW_PAGE_WRITE 1
             #include "Packages/com.loogasoft.loogaterrain/Runtime/Geology/LoogaRockFaceDepth.hlsl"
             ENDHLSL
         }

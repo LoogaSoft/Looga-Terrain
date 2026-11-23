@@ -6,6 +6,7 @@ using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
 using Unity.Profiling;
+using LoogaSoft.Instancing;
 using LoogaSoft.Terrain.Surface;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -147,6 +148,7 @@ namespace LoogaSoft.Terrain.Geology
         private readonly List<ChunkCopy> _copies = new();
         private readonly HashSet<long> _rockCells = new();
         private readonly List<MeshRenderer> _rockRenderers = new();
+        private readonly List<(int VertexCount, Bounds Bounds)> _rockShapes = new();
         private int _rockSignature;
         private float _nextRockCheck;
         // The terrain copies stay in the last domain after a script reload. A changed rock mesh then builds the cave.
@@ -600,6 +602,7 @@ namespace LoogaSoft.Terrain.Geology
                 renderer.sharedMaterials = new[] { SurfaceMaterial(), SurfaceMaterial() };
             }
             chunk.AddComponent<MeshCollider>().sharedMesh = mesh;
+            AddStaticCaster(renderer);
         }
 
         // Returns false when an enabled entrance has no output of the last domain.
@@ -1419,6 +1422,7 @@ namespace LoogaSoft.Terrain.Geology
                 }
             }
             chunk.AddComponent<MeshCollider>().sharedMesh = mesh;
+            AddStaticCaster(renderer);
         }
 
         // The terrain surface material and the ground block of a terrain for submesh 1. Without a Looga terrain
@@ -1704,27 +1708,45 @@ namespace LoogaSoft.Terrain.Geology
             return ((long)(cell.x & 0x1FFFFF) << 42) | ((long)(cell.y & 0x1FFFFF) << 21) | (long)(cell.z & 0x1FFFFF);
         }
 
-        // Changes when a rock mesh near the cave is built again: a build makes new meshes. About once a second.
+        // Changes when a rock mesh near the cave is built again: a build makes new meshes. About once a second. The
+        // mesh shapes need no mesh read, so rock on virtual geometry gives the same value without its meshes.
         private int RockSignature()
         {
             Bounds area = _segmentBounds;
             area.Expand(4f * RockCellSize);
-            GatherRockRenderers(area);
+            _rockShapes.Clear();
+            foreach (LoogaCliffWall wall in FindObjectsByType<LoogaCliffWall>(FindObjectsSortMode.None))
+            {
+                if (wall.isActiveAndEnabled && wall.GeneratedBounds.Intersects(area))
+                {
+                    wall.GetGeneratedMeshShapes(0, _rockShapes);
+                }
+            }
+            foreach (LoogaRockFace face in FindObjectsByType<LoogaRockFace>(FindObjectsSortMode.None))
+            {
+                if (face.isActiveAndEnabled && face.GeneratedBounds.Intersects(area))
+                {
+                    face.GetGeneratedMeshShapes(0, _rockShapes);
+                }
+            }
+            foreach (LoogaRockFormation formation in FindObjectsByType<LoogaRockFormation>(FindObjectsSortMode.None))
+            {
+                if (formation.isActiveAndEnabled && formation.GeneratedBounds.Intersects(area))
+                {
+                    formation.GetGeneratedMeshShapes(0, _rockShapes);
+                }
+            }
             int hash = 17;
             unchecked
             {
-                foreach (MeshRenderer renderer in _rockRenderers)
+                // Not the instance ID: a mesh from the cache of an earlier session has the same content. A sum, because
+                // the order of the meshes changes between sessions.
+                foreach ((int vertexCount, Bounds bounds) in _rockShapes)
                 {
-                    if (renderer && renderer.TryGetComponent(out MeshFilter filter) && filter.sharedMesh)
-                    {
-                        // Not the instance ID: a mesh from the cache of an earlier session has the same content. A
-                        // sum, because the order of the renderers changes between sessions.
-                        Mesh mesh = filter.sharedMesh;
-                        hash += mesh.vertexCount * 31 + mesh.bounds.GetHashCode();
-                    }
+                    hash += vertexCount * 31 + bounds.GetHashCode();
                 }
             }
-            _rockRenderers.Clear();
+            _rockShapes.Clear();
             return hash;
         }
 
@@ -1868,12 +1890,22 @@ namespace LoogaSoft.Terrain.Geology
         }
         #endregion
 
+        // The cave rock does not move: shadow renderers that cache static casters keep it in their caches. The chunks
+        // are hidden, so no editor change event reports them: the cached shadows of their bounds draw again when a
+        // chunk is added and when the cave is released. Call it after the chunk has its materials.
+        private static void AddStaticCaster(MeshRenderer renderer)
+        {
+            GeneratedShadowCasters.Mark(renderer);
+            GeneratedShadowCasters.Publish(renderer.bounds);
+        }
+
         private void Release()
         {
             foreach (LoogaCaveEntrance entrance in _entrances)
             {
                 if (entrance) entrance.Release();
             }
+            GeneratedShadowCasters.PublishRenderers(_root);
             if (_root) DestroyGenerated(_root);
             _root = null;
             foreach (Mesh mesh in _meshes)

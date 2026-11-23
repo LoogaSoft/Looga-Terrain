@@ -74,10 +74,11 @@ float4 _WaterBedDropNoiseParams;
 
 float CombineHeight(float oldHeight, float newHeight)
 {
-    if (_CombineMode == COMBINE_OVERRIDE) return newHeight;
-    if (_CombineMode == COMBINE_MAX) return max(oldHeight, newHeight);
-    if (_CombineMode == COMBINE_MIN) return min(oldHeight, newHeight);
-    return oldHeight + newHeight;
+    float height = oldHeight + newHeight;
+    if (_CombineMode == COMBINE_OVERRIDE) height = newHeight;
+    else if (_CombineMode == COMBINE_MAX) height = max(oldHeight, newHeight);
+    else if (_CombineMode == COMBINE_MIN) height = min(oldHeight, newHeight);
+    return height;
 }
 
 float2 NoiseUv(float2 tileUv)
@@ -116,68 +117,72 @@ float WaterBedHeight(float oldHeight, FalloffInput input)
     float2 tileUv = input.tileUv;
     float2 water = LOOGA_SAMPLE(_WaterBedField, tileUv * _WaterBedFieldScale).xy;
     float distance = water.x;
-    // Outside the beach band, or no water in reach.
-    if (distance >= _WaterBedParams.z) return oldHeight;
     float level = water.y;
-    if (level < -0.5 * _WaterBedNotFound) return oldHeight;
+    float height = oldHeight;
+    // Outside the beach band, or no water in reach: the ground keeps its height.
+    if (distance < _WaterBedParams.z && !(level < -0.5 * _WaterBedNotFound))
+    {
 
-    float oldWorld = oldHeight * _RealHeight + _TerrainHeight;
-    float maxDepth = _WaterBedParams.x;
-    float newWorld;
-    if (distance <= 0)
-    {
-        float fraction = 1 - exp(distance * _WaterBedParams.y);
-        float depth = maxDepth * fraction;
-        if (IsFbmNoise(_WaterBedNoiseType))
+        float oldWorld = oldHeight * _RealHeight + _TerrainHeight;
+        float maxDepth = _WaterBedParams.x;
+        float newWorld;
+        if (distance <= 0)
         {
-            depth += TypedNoiseValue(_WaterBedNoiseType, NoiseUv(tileUv), _WaterBedNoiseParams) * fraction;
+            float fraction = 1 - exp(distance * _WaterBedParams.y);
+            float depth = maxDepth * fraction;
+            if (IsFbmNoise(_WaterBedNoiseType))
+            {
+                depth += TypedNoiseValue(_WaterBedNoiseType, NoiseUv(tileUv), _WaterBedNoiseParams) * fraction;
+            }
+            if (_WaterBedDrop.x > 0)
+            {
+                // A smooth step from the drop-off start, so the slope has no crease at either end.
+                float start = _WaterBedDrop.y;
+                if (IsFbmNoise(_WaterBedDropNoiseType))
+                {
+                    start += TypedNoiseValue(_WaterBedDropNoiseType, NoiseUv(tileUv), _WaterBedDropNoiseParams);
+                }
+                float inside = distance < -0.5 * _WaterBedNotFound ? _WaterBedNotFound : -distance;
+                float drop = smoothstep(0, 1, saturate((inside - start) / max(_WaterBedDrop.z, 1)));
+                if (_WaterBedUseDropArea)
+                {
+                    float areaDistance = LOOGA_SAMPLE(_WaterBedDropArea, tileUv).r;
+                    drop *= smoothstep(0, 1, saturate(-areaDistance / max(_WaterBedDropAreaFade, 1)));
+                }
+                depth += _WaterBedDrop.x * drop;
+            }
+            float bed = level - max(depth, 0);
+            // Ground well above the water (a cliff or a rock) or far below the bed (a gorge) keeps its height.
+            float keep = smoothstep(0.75 * _WaterBedParams.w, _WaterBedParams.w, oldWorld - level);
+            keep = max(keep, smoothstep(0.75 * _WaterBedKeepDepth, _WaterBedKeepDepth, bed - oldWorld));
+            newWorld = lerp(bed, oldWorld, keep);
         }
-        if (_WaterBedDrop.x > 0)
+        else
         {
-            // A smooth step from the drop-off start, so the slope has no crease at either end.
-            float start = _WaterBedDrop.y;
-            if (IsFbmNoise(_WaterBedDropNoiseType))
-            {
-                start += TypedNoiseValue(_WaterBedDropNoiseType, NoiseUv(tileUv), _WaterBedDropNoiseParams);
-            }
-            float inside = distance < -0.5 * _WaterBedNotFound ? _WaterBedNotFound : -distance;
-            float drop = smoothstep(0, 1, saturate((inside - start) / max(_WaterBedDrop.z, 1)));
-            if (_WaterBedUseDropArea)
-            {
-                float areaDistance = LOOGA_SAMPLE(_WaterBedDropArea, tileUv).r;
-                drop *= smoothstep(0, 1, saturate(-areaDistance / max(_WaterBedDropAreaFade, 1)));
-            }
-            depth += _WaterBedDrop.x * drop;
+            // The beach continues the slope of the bed at the edge, up to the band width.
+            float beach = level + distance * maxDepth * _WaterBedParams.y;
+            float band = 1 - smoothstep(0, _WaterBedParams.z, distance);
+            // Ground well above the beach slope, such as a cliff, keeps its height.
+            float low = 1 - smoothstep(0.75 * _WaterBedParams.w, _WaterBedParams.w, oldWorld - beach);
+            newWorld = lerp(oldWorld, min(oldWorld, beach), band * low);
         }
-        float bed = level - max(depth, 0);
-        // Ground well above the water (a cliff or a rock) or far below the bed (a gorge) keeps its height.
-        float keep = smoothstep(0.75 * _WaterBedParams.w, _WaterBedParams.w, oldWorld - level);
-        keep = max(keep, smoothstep(0.75 * _WaterBedKeepDepth, _WaterBedKeepDepth, bed - oldWorld));
-        newWorld = lerp(bed, oldWorld, keep);
+        newWorld = lerp(oldWorld, newWorld, _WaterBedStrength * StampFalloff(input, _RealHeight));
+        height = clamp((newWorld - _TerrainHeight) / _RealHeight, 0, MAXIMUM_HEIGHT);
     }
-    else
-    {
-        // The beach continues the slope of the bed at the edge, up to the band width.
-        float beach = level + distance * maxDepth * _WaterBedParams.y;
-        float band = 1 - smoothstep(0, _WaterBedParams.z, distance);
-        // Ground well above the beach slope, such as a cliff, keeps its height.
-        float low = 1 - smoothstep(0.75 * _WaterBedParams.w, _WaterBedParams.w, oldWorld - beach);
-        newWorld = lerp(oldWorld, min(oldWorld, beach), band * low);
-    }
-    newWorld = lerp(oldWorld, newWorld, _WaterBedStrength * StampFalloff(input, _RealHeight));
-    return clamp((newWorld - _TerrainHeight) / _RealHeight, 0, MAXIMUM_HEIGHT);
+    return height;
 }
 
 float EasePath(float weight)
 {
-    if (_PathEasing == LOOGA_EASING_SMOOTHSTEP) return smoothstep(0, 1, weight);
-    if (_PathEasing == LOOGA_EASING_EASE_IN) return weight * weight;
-    if (_PathEasing == LOOGA_EASING_EASE_OUT) return 1 - (1 - weight) * (1 - weight);
-    if (_PathEasing == LOOGA_EASING_EASE_IN_OUT)
+    float eased = weight;
+    if (_PathEasing == LOOGA_EASING_SMOOTHSTEP) eased = smoothstep(0, 1, weight);
+    else if (_PathEasing == LOOGA_EASING_EASE_IN) eased = weight * weight;
+    else if (_PathEasing == LOOGA_EASING_EASE_OUT) eased = 1 - (1 - weight) * (1 - weight);
+    else if (_PathEasing == LOOGA_EASING_EASE_IN_OUT)
     {
-        return weight < 0.5 ? 2 * weight * weight : 1 - pow(-2 * weight + 2, 2) / 2;
+        eased = weight < 0.5 ? 2 * weight * weight : 1 - pow(-2 * weight + 2, 2) / 2;
     }
-    return weight;
+    return eased;
 }
 
 // New height of a sample for a spline path. The resolution is the heightmap resolution of the tile.

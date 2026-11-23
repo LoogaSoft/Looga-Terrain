@@ -94,26 +94,32 @@ bool GrassGroundAt(float2 positionXZ, float2 terrainUV, out float height, out fl
     offset = 0.0;
     density = 1.0;
     int2 texel;
-    if (!GrassGroundTexel(positionXZ, texel)) return false;
-    height = GrassGroundHeightAt(texel);
-    if (height < GRASS_NO_GROUND * 0.5 || height < GrassHeight(terrainUV) - GRASS_GROUND_UNDER_TERRAIN) return false;
-    float4 ground = _GrassGroundOffset.Load(int3(texel, 0));
-    offset = ground.xy;
-    density = ground.z;
-    float2 cell = (positionXZ - _GrassGroundArea.xy) / _GrassGroundArea.z - 0.5;
-    int2 corner = (int2)floor(cell);
-    float2 blend = cell - (float2)corner;
-    float h00 = GrassGroundHeightAt(corner);
-    float h10 = GrassGroundHeightAt(corner + int2(1, 0));
-    float h01 = GrassGroundHeightAt(corner + int2(0, 1));
-    float h11 = GrassGroundHeightAt(corner + int2(1, 1));
-    float lowest = min(min(h00, h10), min(h01, h11));
-    float highest = max(max(h00, h10), max(h01, h11));
-    if (lowest > GRASS_NO_GROUND * 0.5 && highest - lowest < GRASS_GROUND_BLEND_STEP)
+    bool found = false;
+    if (GrassGroundTexel(positionXZ, texel))
     {
-        height = lerp(lerp(h00, h10, blend.x), lerp(h01, h11, blend.x), blend.y);
+        height = GrassGroundHeightAt(texel);
+        if (!(height < GRASS_NO_GROUND * 0.5 || height < GrassHeight(terrainUV) - GRASS_GROUND_UNDER_TERRAIN))
+        {
+            float4 ground = _GrassGroundOffset.Load(int3(texel, 0));
+            offset = ground.xy;
+            density = ground.z;
+            float2 cell = (positionXZ - _GrassGroundArea.xy) / _GrassGroundArea.z - 0.5;
+            int2 corner = (int2)floor(cell);
+            float2 blend = cell - (float2)corner;
+            float h00 = GrassGroundHeightAt(corner);
+            float h10 = GrassGroundHeightAt(corner + int2(1, 0));
+            float h01 = GrassGroundHeightAt(corner + int2(0, 1));
+            float h11 = GrassGroundHeightAt(corner + int2(1, 1));
+            float lowest = min(min(h00, h10), min(h01, h11));
+            float highest = max(max(h00, h10), max(h01, h11));
+            if (lowest > GRASS_NO_GROUND * 0.5 && highest - lowest < GRASS_GROUND_BLEND_STEP)
+            {
+                height = lerp(lerp(h00, h10, blend.x), lerp(h01, h11, blend.x), blend.y);
+            }
+            found = true;
+        }
     }
-    return true;
+    return found;
 }
 
 // Normal of the mesh ground from the next texels. A side without ground uses the texel itself.
@@ -135,13 +141,20 @@ float3 GrassGroundNormal(float2 positionXZ, float height)
 // The world color map at a position, packed. 0 where no map covers it.
 uint GrassWorldColor(float2 positionXZ)
 {
-    if (_LoogaWorldColorState.x < 0.5) return 0;
-    float4 coord = LoogaWorldColorCoord(positionXZ);
-    if (coord.w < 0.5) return 0;
-    float3 color = _LoogaWorldColorState.x > 1.5
-        ? SAMPLE_TEXTURE2D_ARRAY_LOD(_LoogaWorldColorTiles, sampler_LoogaWorldColorTiles, coord.xy, coord.z, 0).rgb
-        : SAMPLE_TEXTURE2D_LOD(_LoogaWorldColorMap, sampler_LoogaWorldColorMap, coord.xy, 0).rgb;
-    return GrassPackColor(color * _LoogaWorldColorState.y);
+    uint packed = 0;
+    if (_LoogaWorldColorState.x >= 0.5)
+    {
+        float4 coord = LoogaWorldColorCoord(positionXZ);
+        if (coord.w >= 0.5)
+        {
+            float3 color = _LoogaWorldColorState.x > 1.5
+                ? SAMPLE_TEXTURE2D_ARRAY_LOD(
+                    _LoogaWorldColorTiles, sampler_LoogaWorldColorTiles, coord.xy, coord.z, 0).rgb
+                : SAMPLE_TEXTURE2D_LOD(_LoogaWorldColorMap, sampler_LoogaWorldColorMap, coord.xy, 0).rgb;
+            packed = GrassPackColor(color * _LoogaWorldColorState.y);
+        }
+    }
+    return packed;
 }
 
 uint GrassCellHash(int2 cell, uint salt)
@@ -167,11 +180,15 @@ float GrassValueNoise(float2 position, uint salt)
 // to 1.5 x the strength; low patches shrink only by 0.35 x, because short grass let the ground show as bald spots.
 float GrassPatchFactor(float2 position, GrassType type)
 {
-    if (type.patches.x <= 0.0) return 1.0;
-    float2 p = position * type.patches.y;
-    float noise = 0.65 * GrassValueNoise(p, 0x68E31DA4u) + 0.35 * GrassValueNoise(p * 2.7 + 17.3, 0xB5297A4Du);
-    float level = clamp((noise - 0.5) * 3.0, -1.0, 1.0);
-    return 1.0 + type.patches.x * level * (level > 0.0 ? 1.5 : 0.35);
+    float factor = 1.0;
+    if (type.patches.x > 0.0)
+    {
+        float2 p = position * type.patches.y;
+        float noise = 0.65 * GrassValueNoise(p, 0x68E31DA4u) + 0.35 * GrassValueNoise(p * 2.7 + 17.3, 0xB5297A4Du);
+        float level = clamp((noise - 0.5) * 3.0, -1.0, 1.0);
+        factor = 1.0 + type.patches.x * level * (level > 0.0 ? 1.5 : 0.35);
+    }
+    return factor;
 }
 
 [numthreads(8, 8, 1)]

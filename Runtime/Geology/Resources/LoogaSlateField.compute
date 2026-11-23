@@ -158,9 +158,13 @@ float Joint(float3 p, int index, float wander)
 
 bool MergesDown(int layerIndex, int x, int z)
 {
-    if (layerIndex <= 0) return false;
-    uint value = Hash(uint3(uint(layerIndex + 13), uint(x + 29), uint(z + 47 + _Seed * 71)));
-    return float(value & 0xFFFFu) / 65535.0 < MERGE_CHANCE;
+    bool merges = false;
+    if (layerIndex > 0)
+    {
+        uint value = Hash(uint3(uint(layerIndex + 13), uint(x + 29), uint(z + 47 + _Seed * 71)));
+        merges = float(value & 0xFFFFu) / 65535.0 < MERGE_CHANCE;
+    }
+    return merges;
 }
 
 float2 BlockTilt(int root, int x, int z)
@@ -175,14 +179,19 @@ float2 BlockTilt(int root, int x, int z)
 float LedgeCut(float3 p, float layerHeight, float variation)
 {
     float t = saturate((-layerHeight - _UndercutTop) / max(_Half.y - _UndercutTop, 0.15));
-    if (t <= 0.0) return -1e6;
-    float side = _HullLean.x < 0.0 ? -1.0 : 1.0;
-    float ledge = pow(t, 1.45) * (0.82 + 0.18 * variation);
-    float2 local = p.xz - p.y * _HullLean;
-    float wallX = local.x * side - (_Half.x * 1.02 - ledge * _Undercut.x);
-    // The corner wall starts at the corner of the hull, so the top of the overhang has no sudden step.
-    float wallCorner = (local.x * side * 0.78 + local.y * 0.62) - (_Half.x * 0.78 + _Half.z * 0.62 - ledge * _Undercut.y);
-    return max(wallX, wallCorner);
+    float cut = -1e6;
+    if (t > 0.0)
+    {
+        float side = _HullLean.x < 0.0 ? -1.0 : 1.0;
+        float ledge = pow(t, 1.45) * (0.82 + 0.18 * variation);
+        float2 local = p.xz - p.y * _HullLean;
+        float wallX = local.x * side - (_Half.x * 1.02 - ledge * _Undercut.x);
+        // The corner wall starts at the corner of the hull, so the top of the overhang has no sudden step.
+        float wallCorner = (local.x * side * 0.78 + local.y * 0.62) -
+            (_Half.x * 0.78 + _Half.z * 0.62 - ledge * _Undercut.y);
+        cut = max(wallX, wallCorner);
+    }
+    return cut;
 }
 
 // One column of merged blocks: the hull, moved and turned with the column, inside the walls of its first layer. Only the two
@@ -264,25 +273,33 @@ float ChipField(float3 p, float surface, SlateChip chip, float bedWander, float 
     float3 offset = p - chip.center;
     float3 axisC = cross(chip.axisA, chip.axisB);
     float3 local = float3(dot(offset, chip.axisA), dot(offset, chip.axisB), dot(offset, axisC));
-    if (dot(local / (chip.halfSize + 0.02), local / (chip.halfSize + 0.02)) > 4.0) return 1e6;
+    float chipField = 1e6;
+    if (dot(local / (chip.halfSize + 0.02), local / (chip.halfSize + 0.02)) <= 4.0)
+    {
+        // A slow bend only. Fine noise here makes teeth in the mesh.
+        local.xy += float2(Noise3(p * 18.0, _Seed + 11), Noise3(p * 18.0, _Seed + 29)) * 0.004;
+        // The walls of this wedge meet at shallow angles, so a chip leaves no square wall.
+        float3 q = abs(local) / chip.halfSize;
+        float mask = (q.x * 0.65 + q.y * 0.85 + q.z * 0.45 - 1.0) * min(chip.halfSize.x, chip.halfSize.y);
 
-    // A slow bend only. Fine noise here makes teeth in the mesh.
-    local.xy += float2(Noise3(p * 18.0, _Seed + 11), Noise3(p * 18.0, _Seed + 29)) * 0.004;
-    // The walls of this wedge meet at shallow angles, so a chip leaves no square wall.
-    float3 q = abs(local) / chip.halfSize;
-    float mask = (q.x * 0.65 + q.y * 0.85 + q.z * 0.45 - 1.0) * min(chip.halfSize.x, chip.halfSize.y);
+        // A block is a mask: the chip stays in the block of its center, and its border stops on the seam or joint.
+        SlateLayer home = _Layers[chip.layer];
+        bool homeX = JointIndex(p, home.firstJointX, home.jointCountX, jointWander) ==
+            JointIndex(chip.center, home.firstJointX, home.jointCountX, 0.0);
+        if (homeX && JointIndex(p, home.firstJointZ, home.jointCountZ, jointWander) ==
+            JointIndex(chip.center, home.firstJointZ, home.jointCountZ, 0.0))
+        {
+            mask = max(mask, max(-Bed(p, chip.layer, bedWander), Bed(p, chip.layer + 1, bedWander)));
 
-    // A block is a mask: the chip stays in the block of its center, and its border stops on the seam or joint.
-    SlateLayer home = _Layers[chip.layer];
-    if (JointIndex(p, home.firstJointX, home.jointCountX, jointWander) != JointIndex(chip.center, home.firstJointX, home.jointCountX, 0.0)) return 1e6;
-    if (JointIndex(p, home.firstJointZ, home.jointCountZ, jointWander) != JointIndex(chip.center, home.firstJointZ, home.jointCountZ, 0.0)) return 1e6;
-    mask = max(mask, max(-Bed(p, chip.layer, bedWander), Bed(p, chip.layer + 1, bedWander)));
-
-    // Rock leaves where all three hold: above the plane, inside the mask, and less than the limit below the surface. So the
-    // kept rock is the union of the three opposite sets, and the cut can never go deeper than the limit.
-    float keep = dot(p, chip.plane.xyz) - chip.plane.w;
-    keep = min(keep, surface + chip.depth);
-    return min(keep, -mask);
+            // Rock leaves where all three hold: above the plane, inside the mask, and less than the limit below the
+            // surface. So the kept rock is the union of the three opposite sets, and the cut can never go deeper than
+            // the limit.
+            float keep = dot(p, chip.plane.xyz) - chip.plane.w;
+            keep = min(keep, surface + chip.depth);
+            chipField = min(keep, -mask);
+        }
+    }
+    return chipField;
 }
 
 [numthreads(4, 4, 4)]
@@ -309,9 +326,9 @@ void SlateField(uint3 id : SV_DispatchThreadID)
     _stepBend = Noise3(p * 9.0, _Seed + 43) * 0.007 + Noise3(p * 27.0, _Seed + 47) * 0.0012;
 
     int layerIndex = 0;
-    for (int layer = 0; layer < _LayerCount; layer++)
+    for (int bed = 0; bed < _LayerCount; bed++)
     {
-        if (Bed(p, layer, bedWander) > 0.0) layerIndex = layer;
+        if (Bed(p, bed, bedWander) > 0.0) layerIndex = bed;
     }
 
     float rock = 1e6;
@@ -360,13 +377,13 @@ void SlateField(uint3 id : SV_DispatchThreadID)
     float crease = max(Crease(below, gateBelow), Crease(above, gateAbove));
     // Joints fade too, so a track is not a groove of one depth through all layers.
     float jointGate = smoothstep(-0.20, 0.35, Noise3(p * 6.0, _Seed + 19) + 0.15);
-    for (int joint = 0; joint < active.jointCountX; joint++)
+    for (int jointX = 0; jointX < active.jointCountX; jointX++)
     {
-        crease = max(crease, Crease(Joint(p, active.firstJointX + joint, jointWander), jointGate));
+        crease = max(crease, Crease(Joint(p, active.firstJointX + jointX, jointWander), jointGate));
     }
-    for (int joint = 0; joint < active.jointCountZ; joint++)
+    for (int jointZ = 0; jointZ < active.jointCountZ; jointZ++)
     {
-        crease = max(crease, Crease(Joint(p, active.firstJointZ + joint, jointWander), jointGate));
+        crease = max(crease, Crease(Joint(p, active.firstJointZ + jointZ, jointWander), jointGate));
     }
     rock += crease;
 

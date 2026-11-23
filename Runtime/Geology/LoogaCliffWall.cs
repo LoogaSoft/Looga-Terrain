@@ -100,6 +100,7 @@ namespace LoogaSoft.Terrain.Geology
         {
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
             LoogaCaveSystem.ShapeChanged += OnCaveShapeChanged;
+            LoogaGeneratedVirtualGeometry.Changed += OnVirtualGeometryChanged;
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.update += EditorTick;
 #endif
@@ -111,6 +112,7 @@ namespace LoogaSoft.Terrain.Geology
         {
             UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
             LoogaCaveSystem.ShapeChanged -= OnCaveShapeChanged;
+            LoogaGeneratedVirtualGeometry.Changed -= OnVirtualGeometryChanged;
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.update -= EditorTick;
 #endif
@@ -143,6 +145,15 @@ namespace LoogaSoft.Terrain.Geology
         public void GetGeneratedRenderers(int level, List<MeshRenderer> result)
         {
             _output?.GetRenderers(level, result);
+        }
+
+        /// <summary>
+        /// Adds the vertex count and the bounds of the generated meshes of one LOD level, without a read of the virtual
+        /// geometry meshes, for checks that see whether the rock changed.
+        /// </summary>
+        public void GetGeneratedMeshShapes(int level, List<(int VertexCount, Bounds Bounds)> result)
+        {
+            _output?.GetMeshShapes(level, result);
         }
 
         /// <summary>The ground-covered top of the finest level of detail, for the procedural grass.</summary>
@@ -219,6 +230,8 @@ namespace LoogaSoft.Terrain.Geology
                     RockFaceChunks.EndRecording();
                 }
 #endif
+                // The output of a build without a cache file, for example in a player or with fracture meshes.
+                _output?.ApplyVirtualGeometry(null, null);
             }
         }
 
@@ -326,8 +339,7 @@ namespace LoogaSoft.Terrain.Geology
         {
 #if UNITY_EDITOR
             if (_buildQueued || _output == null || _kitRoot) return false;
-            _output.StoreForReload(ReloadKey);
-            return true;
+            return _output.StoreForReload(ReloadKey);
 #else
             return false;
 #endif
@@ -449,6 +461,16 @@ namespace LoogaSoft.Terrain.Geology
                 max = Vector2.Max(max, new Vector2(point.x, point.z));
             }
             return Rect.MinMaxRect(min.x - margin, min.y - margin, max.x + margin, max.y + margin);
+        }
+
+        // The virtual geometry lever changed: the rock loads again for the other path.
+        private void OnVirtualGeometryChanged()
+        {
+            if (_style == CliffWallStyle.Kit) return;
+
+            Release();
+            if (LoadPlayerMeshes() || LoadFromCache()) return;
+            Rebuild();
         }
 
         private void Release()

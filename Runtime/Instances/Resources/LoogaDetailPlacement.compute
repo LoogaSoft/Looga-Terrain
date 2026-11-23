@@ -66,9 +66,17 @@ float4 MultiplyQuaternion(float4 a, float4 b)
 float4 SlerpFromIdentity(float4 rotation, float amount)
 {
     float angle = acos(saturate(rotation.w));
-    if (angle < 0.0001) return normalize(lerp(float4(0, 0, 0, 1), rotation, amount));
-    float scale = 1.0 / sin(angle);
-    return float4(0, 0, 0, sin((1 - amount) * angle) * scale) + rotation * (sin(amount * angle) * scale);
+    float4 result;
+    if (angle < 0.0001)
+    {
+        result = normalize(lerp(float4(0, 0, 0, 1), rotation, amount));
+    }
+    else
+    {
+        float scale = 1.0 / sin(angle);
+        result = float4(0, 0, 0, sin((1 - amount) * angle) * scale) + rotation * (sin(amount * angle) * scale);
+    }
+    return result;
 }
 
 SourceTransform PlaceInstance(uint cell, uint ordinal, PlacementLayer layer)

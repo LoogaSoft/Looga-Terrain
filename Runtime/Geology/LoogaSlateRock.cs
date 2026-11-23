@@ -364,16 +364,16 @@ namespace LoogaSoft.Terrain.Geology
             {
                 Material material = item.sharedMaterial;
                 if (material == null || !seen.Add(material)) continue;
-                DestroyObject(material.GetTexture("_AlbedoMap"));
-                DestroyObject(material.GetTexture("_NormalMap"));
-                DestroyObject(material.GetTexture("_DetailMap"));
-                DestroyObject(material);
+                DestroyOwned(material.GetTexture("_AlbedoMap"));
+                DestroyOwned(material.GetTexture("_NormalMap"));
+                DestroyOwned(material.GetTexture("_DetailMap"));
+                DestroyOwned(material);
             }
-            foreach (MeshFilter filter in output.GetComponentsInChildren<MeshFilter>()) DestroyObject(filter.sharedMesh);
-            DestroyObject(output.gameObject);
+            foreach (MeshFilter filter in output.GetComponentsInChildren<MeshFilter>()) DestroyOwned(filter.sharedMesh);
+            DestroyOwned(output.gameObject);
         }
 
-        private static void DestroyObject(UnityEngine.Object item)
+        private static void DestroyOwned(UnityEngine.Object item)
         {
             if (item == null) return;
             if (Application.isPlaying) Destroy(item);

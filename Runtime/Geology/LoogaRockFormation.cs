@@ -114,6 +114,7 @@ namespace LoogaSoft.Terrain.Geology
         private void OnEnable()
         {
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
+            LoogaGeneratedVirtualGeometry.Changed += OnVirtualGeometryChanged;
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.update += EditorTick;
 #endif
@@ -127,6 +128,7 @@ namespace LoogaSoft.Terrain.Geology
         private void OnDisable()
         {
             UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
+            LoogaGeneratedVirtualGeometry.Changed -= OnVirtualGeometryChanged;
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.update -= EditorTick;
 #endif
@@ -163,6 +165,15 @@ namespace LoogaSoft.Terrain.Geology
         public void GetGeneratedRenderers(int level, List<MeshRenderer> result)
         {
             _output?.GetRenderers(level, result);
+        }
+
+        /// <summary>
+        /// Adds the vertex count and the bounds of the generated meshes of one LOD level, without a read of the virtual
+        /// geometry meshes, for checks that see whether the rock changed.
+        /// </summary>
+        public void GetGeneratedMeshShapes(int level, List<(int VertexCount, Bounds Bounds)> result)
+        {
+            _output?.GetMeshShapes(level, result);
         }
 
         /// <summary>Builds the formation now. Main thread.</summary>
@@ -228,6 +239,8 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
                 WriteCache();
 #endif
+                // The output of a build without a cache file, for example in a player.
+                _output?.ApplyVirtualGeometry(null, null);
             }
         }
 
@@ -325,21 +338,20 @@ namespace LoogaSoft.Terrain.Geology
 
         // A ground source keeps the heights that it read for the next builds. The formations that build in the same editor
         // update share them, and they are released after it. While rock faces build, the release does not run, because
-        // it also releases the heights that their worker threads read. The rock face queue releases them when it is
-        // empty.
+        // it also releases the heights that their worker threads read. The rock face queue keeps the source, so it
+        // releases the heights when it is empty, before a script reload and at the editor exit (a reload can come
+        // before the delayed call).
         private static void ReleaseGroundLater(RockFaceGroundSource source)
         {
+            LoogaRockFace.KeepGroundUntilIdle(source);
 #if UNITY_EDITOR
             if (!Application.isPlaying)
             {
-                UnityEditor.EditorApplication.delayCall += () =>
-                {
-                    if (source && LoogaRockFace.PendingCount == 0) source.EndBuilds();
-                };
+                UnityEditor.EditorApplication.delayCall += LoogaRockFace.ReleaseGroundIfIdle;
                 return;
             }
 #endif
-            if (LoogaRockFace.PendingCount == 0) source.EndBuilds();
+            LoogaRockFace.ReleaseGroundIfIdle();
         }
 
         // FNV-1a hash of the vertex positions and the drawn vertices. The ground blend values are not part of the shape.
@@ -369,8 +381,7 @@ namespace LoogaSoft.Terrain.Geology
         {
 #if UNITY_EDITOR
             if (_buildQueued || _groundPending || _output == null) return false;
-            _output.StoreForReload(ReloadKey, _shapeHash);
-            return true;
+            return _output.StoreForReload(ReloadKey, _shapeHash);
 #else
             return false;
 #endif
@@ -501,6 +512,14 @@ namespace LoogaSoft.Terrain.Geology
         {
             _output?.Release();
             _output = null;
+        }
+
+        // The virtual geometry lever changed: the rock loads again for the other path.
+        private void OnVirtualGeometryChanged()
+        {
+            Release();
+            if (LoadPlayerMeshes() || LoadFromCache()) return;
+            Rebuild();
         }
     }
 }

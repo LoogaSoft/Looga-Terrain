@@ -92,7 +92,9 @@ namespace LoogaSoft.Terrain
         /// <summary>
         /// One BatchRendererGroup for the shadows of all tiles. Its culling callback selects light-space patches per
         /// culling split on the GPU, and draws them as static shadow casters with indirect draw commands, one per
-        /// split and tile.
+        /// split and tile. It also draws into the views of a Looga Shadows view cull (a camera cull of the GPU caster
+        /// scene, <see cref="InstanceShadowSplits.SetViewCull"/>): each view is a split with its own batch layer. Shadow
+        /// levels without an engine split get the terrain only there.
         /// </summary>
         private sealed class ShadowGroup : IDisposable
         {
@@ -114,7 +116,7 @@ namespace LoogaSoft.Terrain
                 _mesh = PatchMesh.Create(PatchResolution);
                 _mesh.hideFlags = HideFlags.HideAndDontSave;
                 Group = new BatchRendererGroup(Cull, IntPtr.Zero);
-                Group.SetEnabledViewTypes(new[] { BatchCullingViewType.Light });
+                Group.SetEnabledViewTypes(new[] { BatchCullingViewType.Light, BatchCullingViewType.Camera });
                 Group.SetGlobalBounds(new Bounds(Vector3.zero, Vector3.one * 100000f));
                 Mesh = Group.RegisterMesh(_mesh);
                 // The first 64 bytes stay zero, as BatchRendererGroup expects. Then two constant identity float3x4
@@ -146,6 +148,7 @@ namespace LoogaSoft.Terrain
             private unsafe JobHandle Cull(BatchRendererGroup group, BatchCullingContext context, BatchCullingOutput output,
                 IntPtr userContext)
             {
+                if (context.viewType == BatchCullingViewType.Camera) return CullViews(context, output);
                 if (context.viewType != BatchCullingViewType.Light) return default;
                 int light = context.viewID.GetInstanceID();
                 // Looga Shadows draws the main light itself and ignores URP's cull of it.
@@ -173,6 +176,14 @@ namespace LoogaSoft.Terrain
                     && context.projectionType == BatchCullingProjectionType.Orthographic
                     && InstanceShadowSplits.TryGetSplitTexelSizes(light, texels, out skippedSplits,
                         out persistentSplits);
+                // A split that draws the static casters of a cached level (its cache still owes them) selects them as
+                // the cache does: without the camera.
+                if (published)
+                {
+                    persistentSplits |= InstanceShadowSplits.GetCameraFreeSplits(light);
+                    // The views of a view cull draw the terrain of these splits (CullViews).
+                    skippedSplits |= InstanceShadowSplits.GetViewCullSplits(light);
+                }
                 if (!published)
                 {
                     skippedSplits = 0;
@@ -188,7 +199,37 @@ namespace LoogaSoft.Terrain
                 *commands = default;
                 using (ShadowGroupMarker.Auto())
                 {
-                    selection.CullShadowGroup(this, context, commands, texels, skippedSplits, persistentSplits);
+                    selection.CullShadowGroup(this, context, null, commands, texels, skippedSplits, persistentSplits);
+                }
+                return default;
+            }
+
+            // A camera cull with a view cull description: each view is a shadow split with the rules of its flags. The
+            // terrain is a static caster, so a dynamic-only view (its cache holds the static casters) skips it.
+            private unsafe JobHandle CullViews(BatchCullingContext context, BatchCullingOutput output)
+            {
+                if (!InstanceShadowSplits.TryGetViewCull(context.viewID.GetInstanceID(),
+                    out InstanceShadowSplits.ViewCull viewCull)) return default;
+                Camera camera = _shadowGroupCamera;
+                if (!camera || !_cameraCommands.TryGetValue(camera, out SelectionCommands selection)) return default;
+                int viewCount = Mathf.Min(viewCull.ViewCount, InstanceShadowSplits.MaximumSplits);
+                Span<float> texels = stackalloc float[viewCount];
+                int skippedViews = 0;
+                int persistentViews = 0;
+                for (int view = 0; view < viewCount; view++)
+                {
+                    InstanceShadowView described = viewCull.GetView(view);
+                    texels[view] = described.TexelSize;
+                    if ((described.Flags & InstanceShadowViewFlags.DynamicOnly) != 0) skippedViews |= 1 << view;
+                    if ((described.Flags & (InstanceShadowViewFlags.Persistent | InstanceShadowViewFlags.CameraFree)) != 0)
+                        persistentViews |= 1 << view;
+                }
+
+                var commands = (BatchCullingOutputDrawCommands*)output.drawCommands.GetUnsafePtr();
+                *commands = default;
+                using (ShadowGroupMarker.Auto())
+                {
+                    selection.CullShadowGroup(this, context, viewCull, commands, texels, skippedViews, persistentViews);
                 }
                 return default;
             }
@@ -207,9 +248,10 @@ namespace LoogaSoft.Terrain
 
         private sealed partial class SelectionCommands
         {
+            // viewCull: null for a light cull, or the views of a camera cull (one draw range per view and tile).
             public unsafe void CullShadowGroup(ShadowGroup group, in BatchCullingContext context,
-                BatchCullingOutputDrawCommands* output, ReadOnlySpan<float> texels, int skippedSplits,
-                int persistentSplits)
+                InstanceShadowSplits.ViewCull viewCull, BatchCullingOutputDrawCommands* output, ReadOnlySpan<float> texels,
+                int skippedSplits, int persistentSplits)
             {
                 int tiles = 0;
                 foreach (SelectionBatch batch in _batches)
@@ -218,10 +260,10 @@ namespace LoogaSoft.Terrain
                 }
                 if (tiles == 0) return;
                 output->indirectDrawCommands = Allocate<BatchDrawCommandIndirect>(tiles * texels.Length);
-                output->drawRanges = Allocate<BatchDrawRange>(tiles);
+                output->drawRanges = Allocate<BatchDrawRange>(viewCull != null ? tiles * texels.Length : tiles);
                 foreach (SelectionBatch batch in _batches)
                 {
-                    batch.CullShadowGroup(group, context, output, texels, skippedSplits, persistentSplits);
+                    batch.CullShadowGroup(group, context, viewCull, output, texels, skippedSplits, persistentSplits);
                 }
             }
 
@@ -253,10 +295,16 @@ namespace LoogaSoft.Terrain
             private static readonly int SplitArgumentCountId = Shader.PropertyToID("_SplitArgumentCount");
             private static readonly int SplitErrorsId = Shader.PropertyToID("_SplitErrors");
             private static readonly int SplitSlotId = Shader.PropertyToID("_SplitSlot");
+            private static readonly int SplitCountId = Shader.PropertyToID("_SplitCount");
+            private static readonly int SplitListId = Shader.PropertyToID("_SplitList");
+            private static readonly int SplitLevelId = Shader.PropertyToID("_SplitLevel");
             private static readonly int SplitTexelId = Shader.PropertyToID("_SplitTexel");
             private static readonly int SplitFollowCameraId = Shader.PropertyToID("_SplitFollowCamera");
             private static readonly int SplitPlanesId = Shader.PropertyToID("_SplitPlanes");
             private static readonly int SplitPlaneCountId = Shader.PropertyToID("_SplitPlaneCount");
+            private static readonly int SplitPagesEnabledId = Shader.PropertyToID("_SplitPagesEnabled");
+            private static readonly int SplitPageMasksId = Shader.PropertyToID("_SplitPageMasks");
+            private static readonly int SplitPageViewsId = Shader.PropertyToID("_SplitPageViews");
             private static readonly int BatchNodeDataId = Shader.PropertyToID("_BatchNodeData");
             private static readonly int BatchTilesId = Shader.PropertyToID("_BatchTiles");
             private readonly List<ShadowViewSet> _viewSets = new();
@@ -333,16 +381,25 @@ namespace LoogaSoft.Terrain
 
             // A shadow patch is never finer than the camera patch at its place, except in a persistent split. A finer
             // caster lies above a coarse visible patch on convex ground, so the ground shadows itself in round spots.
-            // A persistent split, such as a Looga Shadows cache strip, keeps its casters when the camera moves.
+            // A persistent split, such as a Looga Shadows cache strip, keeps its casters when the camera moves. The
+            // camera-free splits of Looga Shadows (a cached level drawing what its cache owes) count as persistent.
             public unsafe void CullShadowGroup(ShadowGroup group, in BatchCullingContext context,
-                BatchCullingOutputDrawCommands* output, ReadOnlySpan<float> texels, int skippedSplits,
-                int persistentSplits)
+                InstanceShadowSplits.ViewCull viewCull, BatchCullingOutputDrawCommands* output, ReadOnlySpan<float> texels,
+                int skippedSplits, int persistentSplits)
             {
                 if (group.Generation != _groupGeneration || !AnyViewUsesShadowGroup()) return;
                 ShadowViewSet set = TakeViewSet(texels.Length);
                 if (set == null)
                 {
                     _missingViews.Add(texels.Length);
+                    if (viewCull != null)
+                    {
+                        // The views fill pages that stay: the shadow renderer redraws them in a later frame.
+                        CommandBuffer dropped = CommandBufferPool.Get("Looga Terrain Shadow Group Dropped Views");
+                        viewCull.DropAllViews(dropped);
+                        Graphics.ExecuteCommandBuffer(dropped);
+                        CommandBufferPool.Release(dropped);
+                    }
                     return;
                 }
                 int members = _members.Count;
@@ -363,12 +420,33 @@ namespace LoogaSoft.Terrain
                 commands.SetComputeBufferParam(_compute, _selectKernel, SplitPatchesId, set.Patches);
                 commands.SetComputeBufferParam(_compute, _selectKernel, SplitArgumentsId, set.Arguments);
                 commands.SetComputeBufferParam(_compute, _selectKernel, SplitErrorsId, _tileErrors);
+                // The fill views of a GPU-owned shadow page table: only patches above pages to fill. The masks exist when
+                // the shadow renderer executes the deferred culls.
+                GraphicsBuffer pageMasks = viewCull?.PageMasks;
+                commands.SetComputeIntParam(_compute, SplitPagesEnabledId, pageMasks != null ? 1 : 0);
+                commands.SetComputeBufferParam(_compute, _selectKernel, SplitPageMasksId, pageMasks ?? _tileErrors);
+                commands.SetComputeBufferParam(_compute, _selectKernel, SplitPageViewsId,
+                    pageMasks != null ? viewCull.PageViews : _tileNeighbors);
                 Array.Clear(_tileSplitMasks, 0, members);
+                // The views with merged page writes share the first lists of each tile, the others follow.
+                uint mergedViews = viewCull != null && viewCull.MergesPages ?
+                    viewCull.PageWriteViewMask & ~(uint)skippedSplits : 0;
+                int mergedCount = Unity.Mathematics.math.countbits(mergedViews);
+                Span<int> lists = stackalloc int[texels.Length];
+                int nextList = mergedCount;
+                for (int split = 0; split < texels.Length; split++)
+                {
+                    lists[split] = (mergedViews >> split & 1) != 0 ? 0 : nextList++;
+                }
+                commands.SetComputeIntParam(_compute, SplitCountId, texels.Length);
                 for (int split = 0; split < texels.Length; split++)
                 {
                     if ((skippedSplits & (1 << split)) != 0) continue;
+                    commands.SetComputeIntParam(_compute, SplitListId, lists[split]);
+                    commands.SetComputeIntParam(_compute, SplitLevelId,
+                        (mergedViews >> split & 1) != 0 ? viewCull.GetView(split).Level : 0);
                     // The planes stay in _splitPlaneValues for the dispatch below.
-                    ReadOnlySpan<Vector4> planes = GetSplitPlanes(context, split);
+                    ReadOnlySpan<Vector4> planes = GetSplitPlanes(context, viewCull, split);
                     if (!MarkSplitTiles(planes, split)) continue;
                     commands.SetComputeIntParam(_compute, SplitSlotId, split);
                     commands.SetComputeIntParam(_compute, SplitPlaneCountId, planes.Length);
@@ -380,53 +458,107 @@ namespace LoogaSoft.Terrain
                 }
                 commands.EndSample(GroupSelectionSample);
                 // Culling callbacks run before the frame's shadow draws.
-                Graphics.ExecuteCommandBuffer(commands);
-                CommandBufferPool.Release(commands);
+                if (viewCull == null || !viewCull.TryDefer(commands))
+                {
+                    Graphics.ExecuteCommandBuffer(commands);
+                    CommandBufferPool.Release(commands);
+                }
 
-                // One indirect command per split and tile, one draw range per tile.
+                // One indirect command per split and tile, one draw range per tile. A view cull has one draw range per
+                // view and tile: the view's batch layer selects the view (its camera cull has one split).
                 for (int index = 0; index < members; index++)
                 {
                     TerrainRenderer renderer = _members[index];
+                    if (viewCull != null)
+                    {
+                        if ((viewCull.RenderingCullingMask & (1u << renderer.gameObject.layer)) == 0) continue;
+                        uint merged = (uint)_tileSplitMasks[index] & mergedViews;
+                        if (merged != 0)
+                        {
+                            // The terrain is a static caster, so its views with page writes are fill views.
+                            viewCull.AddMergedPageDraw(merged, false);
+                            int command = output->indirectDrawCommandCount;
+                            AddDraw(group, set, output, index * texels.Length, index, capacity, 0xff);
+                            AddDrawRange(output, command, 1, viewCull.DrawLayer,
+                                InstanceShadowSplits.GetMergedPageBatchLayer(true, false),
+                                InstanceShadowSplits.MergedPageRenderingLayer, false);
+                        }
+                        for (int view = 0; view < texels.Length; view++)
+                        {
+                            if ((_tileSplitMasks[index] & ~(int)mergedViews & (1 << view)) == 0) continue;
+                            InstanceShadowView described = viewCull.GetView(view);
+                            int batchLayer = described.BatchLayer;
+                            // The batched shadow shader writes Looga Shadows pages (its LoogaShadowPages pass).
+                            bool pages = (described.Flags & InstanceShadowViewFlags.PageWrites) != 0;
+                            if (pages) viewCull.AddDrawnPageBatchLayer(batchLayer);
+                            else viewCull.AddDrawnBatchLayer(batchLayer);
+                            int command = output->indirectDrawCommandCount;
+                            AddDraw(group, set, output, index * texels.Length + lists[view], index, capacity, 0xff);
+                            AddDrawRange(output, command, 1, viewCull.DrawLayer, batchLayer, pages
+                                ? InstanceShadowSplits.PageWriteRenderingLayer
+                                : ~(InstanceShadowSplits.PageWriteRenderingLayer |
+                                    InstanceShadowSplits.MergedPageRenderingLayer), false);
+                        }
+                        continue;
+                    }
+
                     int begin = output->indirectDrawCommandCount;
                     for (int split = 0; split < texels.Length; split++)
                     {
                         if ((_tileSplitMasks[index] & (1 << split)) == 0) continue;
-                        int slot = split * members + index;
-                        output->indirectDrawCommands[output->indirectDrawCommandCount++] = new BatchDrawCommandIndirect
-                        {
-                            batchID = group.Batch,
-                            meshID = group.Mesh,
-                            materialID = set.MaterialIds[index],
-                            flags = BatchDrawCommandFlags.None,
-                            splitVisibilityMask = (ushort)(1 << split),
-                            lightmapIndex = ushort.MaxValue,
-                            topology = MeshTopology.Triangles,
-                            visibleOffset = (uint)(slot * capacity),
-                            visibleInstancesBufferHandle = set.Patches.bufferHandle,
-                            visibleInstancesBufferWindowSizeBytes = 0,
-                            indirectArgsBufferHandle = set.Arguments.bufferHandle,
-                            indirectArgsBufferOffset = (uint)(slot * GraphicsBuffer.IndirectDrawIndexedArgs.size)
-                        };
+                        AddDraw(group, set, output, index * texels.Length + lists[split], index, capacity,
+                            (ushort)(1 << split));
                     }
                     int count = output->indirectDrawCommandCount - begin;
                     if (count == 0) continue;
-                    output->drawRanges[output->drawRangeCount++] = new BatchDrawRange
-                    {
-                        drawCommandsType = BatchDrawCommandType.Indirect,
-                        drawCommandsBegin = (uint)begin,
-                        drawCommandsCount = (uint)count,
-                        filterSettings = new BatchFilterSettings
-                        {
-                            layer = (byte)renderer.gameObject.layer,
-                            renderingLayerMask = renderer.Source.renderingLayerMask,
-                            sceneCullingMask = ulong.MaxValue,
-                            shadowCastingMode = ShadowCastingMode.On,
-                            receiveShadows = false,
-                            staticShadowCaster = true,
-                            motionMode = MotionVectorGenerationMode.Camera
-                        }
-                    };
+                    AddDrawRange(output, begin, count, renderer.gameObject.layer, 0, renderer.Source.renderingLayerMask,
+                        true);
                 }
+            }
+
+            // The indirect command of a patch list of a tile.
+            private static unsafe void AddDraw(ShadowGroup group, ShadowViewSet set, BatchCullingOutputDrawCommands* output,
+                int slot, int index, int capacity, ushort splitVisibilityMask)
+            {
+                output->indirectDrawCommands[output->indirectDrawCommandCount++] = new BatchDrawCommandIndirect
+                {
+                    batchID = group.Batch,
+                    meshID = group.Mesh,
+                    materialID = set.MaterialIds[index],
+                    flags = BatchDrawCommandFlags.None,
+                    splitVisibilityMask = splitVisibilityMask,
+                    lightmapIndex = ushort.MaxValue,
+                    topology = MeshTopology.Triangles,
+                    visibleOffset = (uint)(slot * capacity),
+                    visibleInstancesBufferHandle = set.Patches.bufferHandle,
+                    visibleInstancesBufferWindowSizeBytes = 0,
+                    indirectArgsBufferHandle = set.Arguments.bufferHandle,
+                    indirectArgsBufferOffset = (uint)(slot * GraphicsBuffer.IndirectDrawIndexedArgs.size)
+                };
+            }
+
+            // A draw range of a tile. A view cull's draws are not static shadow casters for the engine: the shadow
+            // renderer draws them through renderer lists of their batch layer.
+            private static unsafe void AddDrawRange(BatchCullingOutputDrawCommands* output, int begin, int count, int layer,
+                int batchLayer, uint renderingLayerMask, bool staticShadowCaster)
+            {
+                output->drawRanges[output->drawRangeCount++] = new BatchDrawRange
+                {
+                    drawCommandsType = BatchDrawCommandType.Indirect,
+                    drawCommandsBegin = (uint)begin,
+                    drawCommandsCount = (uint)count,
+                    filterSettings = new BatchFilterSettings
+                    {
+                        layer = (byte)layer,
+                        batchLayer = (byte)batchLayer,
+                        renderingLayerMask = renderingLayerMask,
+                        sceneCullingMask = ulong.MaxValue,
+                        shadowCastingMode = ShadowCastingMode.On,
+                        receiveShadows = false,
+                        staticShadowCaster = staticShadowCaster,
+                        motionMode = MotionVectorGenerationMode.Camera
+                    }
+                };
             }
 
             public void ReleaseShadowGroup()
@@ -601,8 +733,17 @@ namespace LoogaSoft.Terrain
                 _tileNeighbors.SetData(_tileNeighborValues);
             }
 
-            private ReadOnlySpan<Vector4> GetSplitPlanes(in BatchCullingContext context, int split)
+            private ReadOnlySpan<Vector4> GetSplitPlanes(in BatchCullingContext context,
+                InstanceShadowSplits.ViewCull viewCull, int split)
             {
+                if (viewCull != null)
+                {
+                    ReadOnlySpan<Vector4> viewPlanes = viewCull.GetPlanes(split);
+                    int viewCount = Mathf.Min(viewPlanes.Length, _splitPlaneValues.Length);
+                    viewPlanes.Slice(0, viewCount).CopyTo(_splitPlaneValues);
+                    return new ReadOnlySpan<Vector4>(_splitPlaneValues, 0, viewCount);
+                }
+
                 CullingSplit cullingSplit = context.cullingSplits[split];
                 int count = Mathf.Min(cullingSplit.cullingPlaneCount, _splitPlaneValues.Length);
                 for (int index = 0; index < count; index++)

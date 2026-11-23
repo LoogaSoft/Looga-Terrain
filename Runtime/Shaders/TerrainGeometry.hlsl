@@ -50,24 +50,29 @@ uint LoogaNeighborSize(float2 cell)
 #else
     uint alongY = (uint)clamp(floor(cell.y), 0, _LoogaPatchCount - 1);
     uint alongX = (uint)clamp(floor(cell.x), 0, _LoogaPatchCount - 1);
+    uint size;
     if (cell.x < 0 && (_LoogaNeighborMask & 1) != 0)
     {
-        return _LoogaLodLeft[(uint)_LoogaNeighborOffsets.x + alongY * _LoogaPatchCount + _LoogaPatchCount - 1];
+        size = _LoogaLodLeft[(uint)_LoogaNeighborOffsets.x + alongY * _LoogaPatchCount + _LoogaPatchCount - 1];
     }
-    if (cell.x >= (float)_LoogaPatchCount && (_LoogaNeighborMask & 2) != 0)
+    else if (cell.x >= (float)_LoogaPatchCount && (_LoogaNeighborMask & 2) != 0)
     {
-        return _LoogaLodRight[(uint)_LoogaNeighborOffsets.y + alongY * _LoogaPatchCount];
+        size = _LoogaLodRight[(uint)_LoogaNeighborOffsets.y + alongY * _LoogaPatchCount];
     }
-    if (cell.y < 0 && (_LoogaNeighborMask & 4) != 0)
+    else if (cell.y < 0 && (_LoogaNeighborMask & 4) != 0)
     {
-        return _LoogaLodBottom[(uint)_LoogaNeighborOffsets.z + (_LoogaPatchCount - 1) * _LoogaPatchCount + alongX];
+        size = _LoogaLodBottom[(uint)_LoogaNeighborOffsets.z + (_LoogaPatchCount - 1) * _LoogaPatchCount + alongX];
     }
-    if (cell.y >= (float)_LoogaPatchCount && (_LoogaNeighborMask & 8) != 0)
+    else if (cell.y >= (float)_LoogaPatchCount && (_LoogaNeighborMask & 8) != 0)
     {
-        return _LoogaLodTop[(uint)_LoogaNeighborOffsets.w + alongX];
+        size = _LoogaLodTop[(uint)_LoogaNeighborOffsets.w + alongX];
     }
-    uint2 index = (uint2)clamp(floor(cell), 0, _LoogaPatchCount - 1);
-    return _LoogaLodMap[_LoogaLodOffset + index.y * _LoogaPatchCount + index.x];
+    else
+    {
+        uint2 index = (uint2)clamp(floor(cell), 0, _LoogaPatchCount - 1);
+        size = _LoogaLodMap[_LoogaLodOffset + index.y * _LoogaPatchCount + index.x];
+    }
+    return size;
 #endif
 }
 

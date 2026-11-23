@@ -44,24 +44,28 @@ bool WaterBandEnabled(int band)
 // band gives 0. The heightmap value is the terrain height in heightmap texture units.
 float WaterFilterWeight(float2 tileUv, float2 noiseUv, float heightmapValue)
 {
-    if (!_UseWaterFilter) return 1;
-    float2 water = _WaterField.SampleLevel(looga_linear_clamp_sampler, tileUv * _WaterFieldScale, 0).xy;
-    float edge = WaterBandEnabled(LOOGA_WATER_EDGE_BAND) ? WaterBand(LOOGA_WATER_EDGE_BAND, water.x, noiseUv) : 0;
-    float low = 0;
-    if (WaterBandEnabled(LOOGA_WATER_LOW_DISTANCE) || WaterBandEnabled(LOOGA_WATER_LOW_HEIGHT))
+    float weight = 1;
+    if (_UseWaterFilter)
     {
-        low = 1;
-        if (WaterBandEnabled(LOOGA_WATER_LOW_DISTANCE))
+        float2 water = _WaterField.SampleLevel(looga_linear_clamp_sampler, tileUv * _WaterFieldScale, 0).xy;
+        float edge = WaterBandEnabled(LOOGA_WATER_EDGE_BAND) ? WaterBand(LOOGA_WATER_EDGE_BAND, water.x, noiseUv) : 0;
+        float low = 0;
+        if (WaterBandEnabled(LOOGA_WATER_LOW_DISTANCE) || WaterBandEnabled(LOOGA_WATER_LOW_HEIGHT))
         {
-            low *= WaterBand(LOOGA_WATER_LOW_DISTANCE, water.x, noiseUv);
+            low = 1;
+            if (WaterBandEnabled(LOOGA_WATER_LOW_DISTANCE))
+            {
+                low *= WaterBand(LOOGA_WATER_LOW_DISTANCE, water.x, noiseUv);
+            }
+            if (WaterBandEnabled(LOOGA_WATER_LOW_HEIGHT))
+            {
+                float height = heightmapValue * _WaterRealHeight + _WaterTerrainHeight - water.y;
+                low *= WaterBand(LOOGA_WATER_LOW_HEIGHT, height, noiseUv);
+            }
         }
-        if (WaterBandEnabled(LOOGA_WATER_LOW_HEIGHT))
-        {
-            float height = heightmapValue * _WaterRealHeight + _WaterTerrainHeight - water.y;
-            low *= WaterBand(LOOGA_WATER_LOW_HEIGHT, height, noiseUv);
-        }
+        weight = max(edge, low);
     }
-    return max(edge, low);
+    return weight;
 }
 
 #endif

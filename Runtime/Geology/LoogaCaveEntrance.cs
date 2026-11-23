@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using LoogaSoft.Instancing;
 using LoogaSoft.Terrain.Surface;
 using Unity.Burst;
 using Unity.Collections;
@@ -251,6 +252,7 @@ namespace LoogaSoft.Terrain.Geology
             _groundBlock.SetFloat(CaveShadeId, 1f);
             meshRenderer.SetPropertyBlock(_groundBlock);
             _root.AddComponent<MeshCollider>().sharedMesh = entry.LoadedCollider;
+            AddStaticCaster(meshRenderer);
             Built.Add(this);
             UploadBoxes();
         }
@@ -882,6 +884,16 @@ namespace LoogaSoft.Terrain.Geology
             colliderMesh.SetVertices(System.Array.ConvertAll(vertices, vertex => vertex.Position));
             colliderMesh.SetIndices(rockIndices, MeshTopology.Triangles, 0);
             _root.AddComponent<MeshCollider>().sharedMesh = colliderMesh;
+            AddStaticCaster(meshRenderer);
+        }
+
+        // The entrance rock does not move: shadow renderers that cache static casters keep it in their caches. The
+        // root is hidden, so no editor change event reports it: its bounds are published when it is built, gets a new
+        // cover material and is released. Call it after the renderer has its materials.
+        private static void AddStaticCaster(MeshRenderer meshRenderer)
+        {
+            GeneratedShadowCasters.Mark(meshRenderer);
+            GeneratedShadowCasters.Publish(meshRenderer.bounds);
         }
 
         // The cave shade of the nearest cave chunk vertex, so the entrance mesh darkens into the cave as the cave does.
@@ -1029,6 +1041,7 @@ namespace LoogaSoft.Terrain.Geology
             if (!cover) return;
             MaterialBuffer[1] = cover;
             meshRenderer.SetSharedMaterials(MaterialBuffer);
+            GeneratedShadowCasters.Publish(meshRenderer.bounds);
         }
 
         /// <summary>Removes the built mesh. The other meshes draw in the box again. Main thread.</summary>
@@ -1036,6 +1049,7 @@ namespace LoogaSoft.Terrain.Geology
         {
             if (_root)
             {
+                GeneratedShadowCasters.PublishRenderers(_root);
                 if (_root.TryGetComponent(out MeshCollider meshCollider) && meshCollider.sharedMesh)
                 {
                     DestroyGenerated(meshCollider.sharedMesh);

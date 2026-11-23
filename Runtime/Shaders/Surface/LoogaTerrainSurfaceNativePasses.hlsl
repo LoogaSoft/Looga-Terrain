@@ -10,6 +10,9 @@
 
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurface.hlsl"
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Water/Shaders/LoogaShoreSwash.hlsl"
+#if defined(LOOGA_SHADOW_PAGE_WRITE)
+#include "Packages/com.loogasoft.loogagraphicspro/Shadows/Runtime/Shaders/LoogaShadowPageWrite.hlsl"
+#endif
 
 #if defined(LOOGA_TERRAIN_PATCHES)
 
@@ -91,17 +94,30 @@ struct LoogaTerrainAttributes
     // xy: world XZ offset from the vertex to the terrain point whose layers the vertex shows. z: cover weight. w: 1
     // where the mesh casts a shadow.
     float4 cover : TEXCOORD2;
+    UNITY_VERTEX_INPUT_INSTANCE_ID
 };
 
 // The mesh vertex in world space. The control UV is the UV of the terrain point that the vertex shows.
 void GetLoogaTerrainVertex(LoogaTerrainAttributes input, out float3 positionWS, out float3 normalWS, out float2 uv)
 {
+    UNITY_SETUP_INSTANCE_ID(input);
     positionWS = TransformObjectToWorld(input.positionOS.xyz);
     normalWS = TransformObjectToWorldNormal(input.normalOS.xyz);
-    uv = (positionWS.xz + input.cover.xy - _GroundTile.xy) * _GroundTile.zw;
+    #if defined(LOOGA_TERRAIN_SHADOW_PASS)
+        // The shadow pass clips by the cover only. It does not read the per-renderer _GroundTile (outside
+        // UnityPerMaterial), so a BatchRendererGroup (the GPU caster scene of Looga Shadows) can draw it.
+        uv = 0.0;
+    #else
+        uv = (positionWS.xz + input.cover.xy - _GroundTile.xy) * _GroundTile.zw;
+    #endif
     // The mesh lies on the surface that it covers, for example rock. It moves out a little, more at a distance, so
-    // the depth test keeps it in front.
-    positionWS += normalWS * max(0.02, 0.0005 * distance(GetCameraPositionWS(), positionWS));
+    // the depth test keeps it in front. A shadow caster moves by the fixed part only: the shadow caches keep its
+    // shape when the camera moves.
+    #if defined(LOOGA_TERRAIN_SHADOW_PASS)
+        positionWS += normalWS * 0.02;
+    #else
+        positionWS += normalWS * max(0.02, 0.0005 * distance(GetCameraPositionWS(), positionWS));
+    #endif
 }
 
 // Clip position of the mesh with its depth moved toward the camera. The screen position and the shading stay the same.
@@ -622,6 +638,9 @@ struct LoogaTerrainDepthVaryings
         half cover : TEXCOORD3;
         half cast : TEXCOORD4;
     #endif
+    #if defined(LOOGA_SHADOW_PAGE_WRITE)
+        nointerpolation uint pageLevel : TEXCOORD5;
+    #endif
     UNITY_VERTEX_OUTPUT_STEREO
 };
 
@@ -671,6 +690,9 @@ LoogaTerrainDepthVaryings LoogaTerrainShadowVertex(LoogaTerrainAttributes input)
     #else
         output.positionCS = TransformWorldToHClip(ApplyShadowBias(positionWS, normalWS, lightDirectionWS));
     #endif
+    #if defined(LOOGA_SHADOW_PAGE_WRITE)
+        output.pageLevel = LoogaPageWriteLevel;
+    #endif
     // Clamp casters behind the near plane onto it, so terrain outside the shadow volume still casts.
     #if UNITY_REVERSED_Z
         output.positionCS.z = min(output.positionCS.z, output.positionCS.w * UNITY_NEAR_CLIP_VALUE);
@@ -698,6 +720,18 @@ half4 LoogaTerrainDepthFragment(LoogaTerrainDepthVaryings input) : SV_Target
     #endif
     return input.positionCS.z;
 }
+
+#if defined(LOOGA_SHADOW_PAGE_WRITE)
+// The LoogaShadowPages pass: the shadow caster's depth straight into the Looga Shadows pages.
+half4 LoogaTerrainShadowPageFragment(LoogaTerrainDepthVaryings input) : SV_Target
+{
+    LoogaPageWriteSetLevel(input.pageLevel);
+    float bias = LoogaShadowPageWriteBias(input.positionCS.z);
+    LoogaTerrainDepthFragment(input);
+    LoogaShadowPageWrite(input.positionCS, bias);
+    return 0;
+}
+#endif
 
 // The depth-normals pass writes the terrain normal without the layer normal maps. The deferred path reads the
 // full normal from the GBuffer instead.

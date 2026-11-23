@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using LoogaSoft.Instancing;
 using LoogaSoft.Terrain.Surface;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -8,12 +9,19 @@ namespace LoogaSoft.Terrain.Geology
 {
     // The scene objects of built rock strips: chunks with three levels of detail, the terrain ground values of the
     // terrain below each chunk, and optional colliders. The objects are not saved with the scene.
+    // The rock does not move, so its renderers are static shadow casters: shadow renderers that cache static casters
+    // (Looga Shadows) keep them in their caches. The objects are hidden, so no editor change event reports them. The
+    // output therefore publishes its bounds when it is built, loaded, given a new material and released.
+    // With LoogaGeneratedVirtualGeometry on, ApplyVirtualGeometry moves the rock of the chunks to virtual geometry
+    // instances. A chunk then keeps its collider (positions of level 1) and renderers for its terrain cover only.
     internal sealed class RockFaceOutput
     {
         private readonly List<Mesh> _meshes = new();
         private readonly List<(UnityEngine.Terrain Terrain, MeshRenderer Renderer)> _groundRenderers = new();
         // The ground block of each terrain, so a check can find blocks whose splat maps the terrain destroyed.
         private readonly Dictionary<UnityEngine.Terrain, MaterialPropertyBlock> _groundBlocks = new();
+        // The chunks of AddChunk on virtual geometry (LoogaGeneratedVirtualGeometry), in the order of the cache file.
+        private readonly RockFaceVirtualChunks _virtual = new();
 
 #if UNITY_EDITOR
         // The chunks of the build that the cache file will hold.
@@ -23,6 +31,8 @@ namespace LoogaSoft.Terrain.Geology
         public GameObject Root { get; private set; }
         public int ChunkCount { get; private set; }
         public Bounds Bounds { get; private set; }
+        /// <summary>True when chunks of the output draw as virtual geometry.</summary>
+        public bool UsesVirtualGeometry => _virtual.Active;
 
         // The output as the next domain reads it after a script reload.
         [Serializable]
@@ -45,16 +55,25 @@ namespace LoogaSoft.Terrain.Geology
             UnityEngine.Terrain[] terrains = UnityEngine.Terrain.activeTerrains;
             var blocks = new Dictionary<int, MaterialPropertyBlock>();
             List<Bounds> entranceAreas = LoogaCaveEntrance.DetailAreas();
-            foreach (RockFaceStrip strip in strips)
+            RockFaceChunks.KeepCpuCopies = LoogaGeneratedVirtualGeometry.Enabled;
+            try
             {
-                bool collider = collides(strip);
-                int[] groups = ColumnTerrains(strip, terrains);
-                foreach (RockFaceChunks.Chunk chunk in RockFaceChunks.Create(strip, chunkColumns, groups, name,
-                             collider ? 1 : -1, entranceAreas))
+                foreach (RockFaceStrip strip in strips)
                 {
-                    output.AddChunk(chunk, collider, material, shadowCasting, lodTransitions, terrains, blocks);
+                    bool collider = collides(strip);
+                    int[] groups = ColumnTerrains(strip, terrains);
+                    foreach (RockFaceChunks.Chunk chunk in RockFaceChunks.Create(strip, chunkColumns, groups, name,
+                                 collider ? 1 : -1, entranceAreas))
+                    {
+                        output.AddChunk(chunk, collider, material, shadowCasting, lodTransitions, terrains, blocks);
+                    }
                 }
             }
+            finally
+            {
+                RockFaceChunks.KeepCpuCopies = false;
+            }
+            output.PublishShadowCasters();
             return output;
         }
 
@@ -96,15 +115,24 @@ namespace LoogaSoft.Terrain.Geology
                 }
                 cell.Add(strip);
             }
-            foreach (KeyValuePair<(int, int, int, int), List<RockFaceStrip>> cell in cells)
+            RockFaceChunks.KeepCpuCopies = LoogaGeneratedVirtualGeometry.Enabled;
+            try
             {
-                RockFaceChunks.Chunk? chunk = RockFaceChunks.CreateCombined(cell.Value, cell.Key.Item4, name,
-                    colliders ? 1 : -1);
-                if (chunk.HasValue)
+                foreach (KeyValuePair<(int, int, int, int), List<RockFaceStrip>> cell in cells)
                 {
-                    output.AddChunk(chunk.Value, colliders, material, shadowCasting, lodTransitions, terrains, blocks);
+                    RockFaceChunks.Chunk? chunk = RockFaceChunks.CreateCombined(cell.Value, cell.Key.Item4, name,
+                        colliders ? 1 : -1);
+                    if (chunk.HasValue)
+                    {
+                        output.AddChunk(chunk.Value, colliders, material, shadowCasting, lodTransitions, terrains, blocks);
+                    }
                 }
             }
+            finally
+            {
+                RockFaceChunks.KeepCpuCopies = false;
+            }
+            output.PublishShadowCasters();
             return output;
         }
 
@@ -125,11 +153,15 @@ namespace LoogaSoft.Terrain.Geology
 
 #if UNITY_EDITOR
         /// <summary>
-        /// Stores the output for the next domain. Do not release it: the objects stay over the script reload.
+        /// Stores the output for the next domain. Do not release it then: the objects stay over the script reload.
+        /// Returns false for an output with virtual geometry: the scene of the instances ends with the domain, so the
+        /// owner releases the output and loads it again after the reload.
         /// </summary>
         /// <param name="shapeHash">A value of the owner that the next domain gets back.</param>
-        public void StoreForReload(string key, ulong shapeHash = 0)
+        public bool StoreForReload(string key, ulong shapeHash = 0)
         {
+            if (UsesVirtualGeometry) return false;
+
             var meshes = new int[_meshes.Count];
             for (int index = 0; index < meshes.Length; index++)
             {
@@ -153,6 +185,7 @@ namespace LoogaSoft.Terrain.Geology
                 Terrains = terrains,
                 ShapeHash = unchecked((long)shapeHash)
             });
+            return true;
         }
 
         /// <summary>
@@ -228,6 +261,7 @@ namespace LoogaSoft.Terrain.Geology
             }
             _chunks.Clear();
             GeneratedMeshCache.Write(path, key, meta, chunks);
+            ApplyVirtualGeometry(path, key);
         }
 #endif
 
@@ -239,10 +273,19 @@ namespace LoogaSoft.Terrain.Geology
             ShadowCastingMode shadowCasting, Vector2 lodTransitions, out string meta)
         {
             UnityEngine.Terrain[] terrains = GeneratedMeshCache.Terrains();
-            if (!GeneratedMeshCache.TryRead(path, key, terrains, LoogaCaveEntrance.DetailAreas(), out meta,
-                    out List<(RockFaceChunks.Chunk Chunk, bool Collider)> chunks))
+            List<(RockFaceChunks.Chunk Chunk, bool Collider)> chunks;
+            RockFaceChunks.KeepCpuCopies = LoogaGeneratedVirtualGeometry.Enabled;
+            try
             {
-                return null;
+                if (!GeneratedMeshCache.TryRead(path, key, terrains, LoogaCaveEntrance.DetailAreas(), out meta,
+                        out chunks))
+                {
+                    return null;
+                }
+            }
+            finally
+            {
+                RockFaceChunks.KeepCpuCopies = false;
             }
             var output = new RockFaceOutput(name, layer);
             var blocks = new Dictionary<int, MaterialPropertyBlock>();
@@ -253,6 +296,8 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
             output._chunks.Clear();
 #endif
+            output.PublishShadowCasters();
+            output.ApplyVirtualGeometry(path, key);
             return output;
         }
 
@@ -289,6 +334,7 @@ namespace LoogaSoft.Terrain.Geology
                 var renderer = levelObject.AddComponent<MeshRenderer>();
                 renderer.sharedMaterials = Materials(mesh, material, cover);
                 renderer.shadowCastingMode = shadowCasting;
+                GeneratedShadowCasters.Mark(renderer);
                 renderer.receiveShadows = true;
                 if (block != null)
                 {
@@ -304,6 +350,8 @@ namespace LoogaSoft.Terrain.Geology
             LODGroup group = chunkObject.AddComponent<LODGroup>();
             group.SetLODs(lods);
             group.RecalculateBounds();
+            _virtual.Add(chunkObject, chunk.Levels, collider, chunk.Group >= 0 ? terrains[chunk.Group] : null, chunk.Bounds,
+                material, shadowCasting);
             if (ChunkCount == 0)
             {
                 Bounds = chunk.Bounds;
@@ -348,6 +396,7 @@ namespace LoogaSoft.Terrain.Geology
                 var renderer = levelObject.AddComponent<MeshRenderer>();
                 renderer.sharedMaterial = material;
                 renderer.shadowCastingMode = shadowCasting;
+                GeneratedShadowCasters.Mark(renderer);
                 renderer.receiveShadows = true;
                 if (block != null)
                 {
@@ -372,6 +421,7 @@ namespace LoogaSoft.Terrain.Geology
                 Bounds = total;
             }
             ChunkCount++;
+            GeneratedShadowCasters.Publish(bounds);
         }
 
         // Submesh 1 holds the terrain cover. Without a cover material the cover is not drawn.
@@ -394,7 +444,12 @@ namespace LoogaSoft.Terrain.Geology
                     cover = LoogaTerrainGroundBlock.SurfaceMeshMaterial(terrain);
                 }
                 renderer.SetPropertyBlock(block);
-                if (renderer.TryGetComponent(out MeshFilter filter) && filter.sharedMesh)
+                if (_virtual.IsCover(renderer))
+                {
+                    if (cover) renderer.sharedMaterial = cover;
+                    renderer.enabled = cover;
+                }
+                else if (renderer.TryGetComponent(out MeshFilter filter) && filter.sharedMesh)
                 {
                     renderer.sharedMaterials = Materials(filter.sharedMesh, renderer.sharedMaterial, cover);
                 }
@@ -419,8 +474,35 @@ namespace LoogaSoft.Terrain.Geology
             if (stale) RefreshGround(stale);
         }
 
-        /// <summary>Adds the renderers of one LOD level to the list: 0 is the most detailed level.</summary>
+        /// <summary>
+        /// Adds the renderers of one LOD level to the list: 0 is the most detailed level. The renderers of the terrain
+        /// cover of virtual geometry chunks are not in it. The virtual geometry chunks give renderers that do not draw,
+        /// with their level meshes from the cache file (read at the first call for level 0).
+        /// </summary>
         public void GetRenderers(int level, List<MeshRenderer> result)
+        {
+            if (!Root) return;
+            // Tools read level 0, for example contact stamps, vines and cave builds.
+            if (level == 0) _virtual.ReadToolMeshes(_meshes);
+            foreach (LODGroup group in Root.GetComponentsInChildren<LODGroup>())
+            {
+                LOD[] lods = group.GetLODs();
+                if (level < 0 || level >= lods.Length) continue;
+                foreach (Renderer renderer in lods[level].renderers)
+                {
+                    if (renderer is MeshRenderer meshRenderer && !_virtual.IsCover(meshRenderer))
+                    {
+                        result.Add(meshRenderer);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Adds the vertex count and the bounds of the rock meshes of one LOD level, without a read of the virtual
+        /// geometry meshes, for checks that see whether the rock changed.
+        /// </summary>
+        public void GetMeshShapes(int level, List<(int VertexCount, Bounds Bounds)> result)
         {
             if (!Root) return;
             foreach (LODGroup group in Root.GetComponentsInChildren<LODGroup>())
@@ -429,9 +511,15 @@ namespace LoogaSoft.Terrain.Geology
                 if (level < 0 || level >= lods.Length) continue;
                 foreach (Renderer renderer in lods[level].renderers)
                 {
-                    if (renderer is MeshRenderer meshRenderer) result.Add(meshRenderer);
+                    if (renderer is MeshRenderer meshRenderer && !_virtual.IsCover(meshRenderer) &&
+                        !_virtual.IsTool(meshRenderer) && meshRenderer.TryGetComponent(out MeshFilter filter) &&
+                        filter.sharedMesh)
+                    {
+                        result.Add((filter.sharedMesh.vertexCount, filter.sharedMesh.bounds));
+                    }
                 }
             }
+            _virtual.AddMeshShapes(level, result);
         }
 
         public void SetMaterial(Material material)
@@ -439,16 +527,22 @@ namespace LoogaSoft.Terrain.Geology
             if (!Root) return;
             foreach (MeshRenderer renderer in Root.GetComponentsInChildren<MeshRenderer>())
             {
+                if (_virtual.IsCover(renderer)) continue;
+
                 // The terrain cover keeps its material.
                 Material[] materials = renderer.sharedMaterials;
                 materials[0] = material;
                 renderer.sharedMaterials = materials;
             }
+            _virtual.SetMaterial(material);
+            PublishShadowCasters();
         }
 
         public void Release()
         {
             LoogaTerrainSurfaceBinding.SurfaceChanged -= RefreshGround;
+            _virtual.Release();
+            if (Root) PublishShadowCasters();
             if (Root) Destroy(Root);
             foreach (Mesh mesh in _meshes)
             {
@@ -459,6 +553,28 @@ namespace LoogaSoft.Terrain.Geology
             _groundBlocks.Clear();
             Root = null;
             ChunkCount = 0;
+        }
+
+        /// <summary>
+        /// Moves the chunks to virtual geometry when <see cref="LoogaGeneratedVirtualGeometry.Enabled"/> is on. Only the
+        /// first call after the build or the load acts (<see cref="RockFaceVirtualChunks.Apply"/>).
+        /// </summary>
+        /// <param name="cachePath">The cache file of the meshes, or null for an output without one.</param>
+        /// <param name="key">The key of the cache file, or null in a player (the file of the build).</param>
+        public void ApplyVirtualGeometry(string cachePath, Hash128? key)
+        {
+            if (!Root) return;
+
+            _virtual.Apply(cachePath, key, true, _meshes);
+            _groundRenderers.RemoveAll(entry => !entry.Renderer);
+            if (UsesVirtualGeometry) PublishShadowCasters();
+        }
+
+        // The cached shadows of the output's bounds draw again. One region for the whole output: the list of published
+        // regions is short, and a full list redraws every cache.
+        private void PublishShadowCasters()
+        {
+            if (ChunkCount > 0) GeneratedShadowCasters.Publish(Bounds);
         }
 
         private static void Destroy(UnityEngine.Object target)

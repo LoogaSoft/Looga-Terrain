@@ -82,10 +82,14 @@ struct FalloffInput
 // Box edge weight. Inner 1 gives no edge. Smaller values widen the edge up to 3 % of the stamp size.
 float BoxFalloff(float2 stampUv, float inner)
 {
-    if (inner == 1) return 1;
-    float2 edgeDistance = 0.5 - abs(saturate(stampUv) - 0.5);
-    float2 weight = smoothstep(edgeDistance, 0, 0.03 * (1 - inner));
-    return min(weight.x, weight.y);
+    float falloff = 1;
+    if (inner != 1)
+    {
+        float2 edgeDistance = 0.5 - abs(saturate(stampUv) - 0.5);
+        float2 weight = smoothstep(edgeDistance, 0, 0.03 * (1 - inner));
+        falloff = min(weight.x, weight.y);
+    }
+    return falloff;
 }
 
 // Radial weight. The range gives the inner and outer diameter as a fraction of the stamp size.
@@ -129,14 +133,15 @@ float TextureFalloff(float2 stampUv, float2 stampUvDx, float2 stampUvDy, float n
 
 float EaseFalloff(float falloff)
 {
-    if (_FalloffEasing == LOOGA_EASING_SMOOTHSTEP) return smoothstep(0, 1, falloff);
-    if (_FalloffEasing == LOOGA_EASING_EASE_IN) return falloff * falloff;
-    if (_FalloffEasing == LOOGA_EASING_EASE_OUT) return 1 - (1 - falloff) * (1 - falloff);
-    if (_FalloffEasing == LOOGA_EASING_EASE_IN_OUT)
+    float eased = falloff;
+    if (_FalloffEasing == LOOGA_EASING_SMOOTHSTEP) eased = smoothstep(0, 1, falloff);
+    else if (_FalloffEasing == LOOGA_EASING_EASE_IN) eased = falloff * falloff;
+    else if (_FalloffEasing == LOOGA_EASING_EASE_OUT) eased = 1 - (1 - falloff) * (1 - falloff);
+    else if (_FalloffEasing == LOOGA_EASING_EASE_IN_OUT)
     {
-        return falloff < 0.5 ? 2 * falloff * falloff : 1 - pow(-2 * falloff + 2, 2) / 2;
+        eased = falloff < 0.5 ? 2 * falloff * falloff : 1 - pow(-2 * falloff + 2, 2) / 2;
     }
-    return falloff;
+    return eased;
 }
 
 // Area weight before easing. The field is the signed distance in metres (negative inside). The weight is 0 at the

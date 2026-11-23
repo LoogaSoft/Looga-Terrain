@@ -475,14 +475,14 @@ namespace LoogaSoft.Terrain.Geology
             CoverTriangleCount = 0;
             _coverRenderer = null;
             _block = null;
-            if (_coverObject) DestroyObject(_coverObject);
-            if (_mesh) DestroyObject(_mesh);
+            if (_coverObject) DestroyOwned(_coverObject);
+            if (_mesh) DestroyOwned(_mesh);
             _coverObject = null;
             _mesh = null;
             _grassMasks.Clear();
         }
 
-        private static void DestroyObject(Object target)
+        private static void DestroyOwned(Object target)
         {
             if (Application.isPlaying) Destroy(target);
             else DestroyImmediate(target);

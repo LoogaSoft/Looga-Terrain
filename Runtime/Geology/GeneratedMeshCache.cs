@@ -442,6 +442,30 @@ namespace LoogaSoft.Terrain.Geology
             return null;
         }
 
+        /// <summary>
+        /// Reads the key text and the chunk count of a rock cache file. Returns false when there is no file or when it
+        /// cannot be read.
+        /// </summary>
+        public static bool ReadHeader(string path, out string key, out int chunkCount)
+        {
+            key = null;
+            chunkCount = 0;
+            if (path == null || !File.Exists(path)) return false;
+            try
+            {
+                using var reader = new BinaryReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read));
+                key = reader.ReadString();
+                reader.ReadString();
+                chunkCount = reader.ReadInt32();
+                return true;
+            }
+            catch (IOException)
+            {
+                key = null;
+                return false;
+            }
+        }
+
         /// <summary>All terrains of the open scenes in a stable order. Some are not enabled yet during a scene load.</summary>
         public static UnityEngine.Terrain[] Terrains()
         {

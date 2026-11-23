@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using LoogaSoft.Instancing;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Splines;
@@ -352,7 +353,7 @@ namespace LoogaSoft.Terrain.Geology
             {
                 foreach (MeshCollider collider in contact)
                 {
-                    Destroy(collider);
+                    DestroyOwned(collider);
                 }
             }
             var leaves = new List<Leaf>();
@@ -413,7 +414,7 @@ namespace LoogaSoft.Terrain.Geology
         {
             foreach (Mesh mesh in _meshes)
             {
-                Destroy(mesh);
+                DestroyOwned(mesh);
             }
             _meshes.Clear();
         }
@@ -437,6 +438,8 @@ namespace LoogaSoft.Terrain.Geology
                 var meshRenderer = chunk.AddComponent<MeshRenderer>();
                 meshRenderer.sharedMaterials = materials;
                 meshRenderer.shadowCastingMode = _shadowCasting;
+                // Static shadow caster unless a material moves vertices (the leaves of a wind material do).
+                if (GeneratedShadowCasters.Mark(meshRenderer)) GeneratedShadowCasters.Publish(meshRenderer.bounds);
             }
         }
 
@@ -818,11 +821,12 @@ namespace LoogaSoft.Terrain.Geology
         // Removes the shown objects. The meshes stay, so a later enable shows them again.
         private void Release()
         {
-            Destroy(_root);
+            GeneratedShadowCasters.PublishRenderers(_root);
+            DestroyOwned(_root);
             _root = null;
         }
 
-        private static void Destroy(UnityEngine.Object target)
+        private static void DestroyOwned(UnityEngine.Object target)
         {
             if (!target) return;
             if (Application.isPlaying) UnityEngine.Object.Destroy(target);

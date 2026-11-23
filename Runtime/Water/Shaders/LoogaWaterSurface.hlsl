@@ -6,6 +6,7 @@
 
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+#include "Packages/com.loogasoft.loogagraphicspro/Shadows/Runtime/Shaders/LoogaTransparentShadowPages.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Water/Shaders/LoogaWaterWaves.hlsl"
@@ -1781,6 +1782,10 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
     // Light.
     float4 shadowCoord = TransformWorldToShadowCoord(positionWS);
     Light light = GetMainLight(shadowCoord);
+    #if defined(_LOOGA_TRANSPARENT_SHADOW_PAGES)
+    // With Looga Shadows pages, the static casters are in the pages, not in the atlas.
+    light.shadowAttenuation = LoogaTransparentMainLightShadow(positionWS);
+    #endif
     half3 sun = light.color * (light.shadowAttenuation * light.distanceAttenuation);
     half3 ambient = SampleSH(litNormal);
 
@@ -2453,6 +2458,9 @@ FallSurface EvaluateFall(Varyings input)
 half3 ShadeFall(Varyings input, FallSurface fall)
 {
     Light light = GetMainLight(TransformWorldToShadowCoord(input.positionWS));
+    #if defined(_LOOGA_TRANSPARENT_SHADOW_PAGES)
+    light.shadowAttenuation = LoogaTransparentMainLightShadow(input.positionWS);
+    #endif
     half3 sun = light.color * (light.shadowAttenuation * light.distanceAttenuation);
     half3 normal = fall.normal;
     half3 view = fall.view;

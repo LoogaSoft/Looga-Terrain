@@ -21,7 +21,9 @@ namespace LoogaSoft.Terrain.Editor
     /// snapshot waits stops the build: the editor builds it in the next seconds, so the next build can ship it. A
     /// generator without a current file, or in a scene that was not open, builds at the scene load, as before. A
     /// generator that cannot build in a player (<see cref="IGeneratedMeshSource.PlayerCanBuild"/>), for example a rock
-    /// formation on a stamp snapshot, stops the build when it has no current file.
+    /// formation on a stamp snapshot, stops the build when it has no current file. With
+    /// <see cref="LoogaGeneratedVirtualGeometry.Enabled"/> on, the step also ships the virtual geometry file (".vg") of each
+    /// rock cache file, and makes it first when it is missing.
     /// </remarks>
     internal sealed class GeneratedMeshPlayerBuild : IPreprocessBuildWithReport, IPostprocessBuildWithReport
     {
@@ -114,6 +116,28 @@ namespace LoogaSoft.Terrain.Editor
             }
             if (checks.Count == 0) return;
 
+            if (LoogaGeneratedVirtualGeometry.Enabled && !RockFaceVirtualGeometry.CanBuild)
+            {
+                Debug.LogWarning("[Looga Terrain] The rock generators ship no virtual geometry files, so their rock " +
+                    "stays meshes in the player. " + RockFaceVirtualGeometry.CannotBuildMessage);
+            }
+            else if (LoogaGeneratedVirtualGeometry.Enabled)
+            {
+                int rock = 0;
+                foreach ((IGeneratedMeshSource source, string path, bool _) in checks)
+                {
+                    if (!(source is LoogaRockFace || source is LoogaRockFormation || source is LoogaCliffWall) ||
+                        !Files.ContainsValue(path))
+                    {
+                        continue;
+                    }
+
+                    if (RockFaceVirtualGeometry.EnsureFile(path)) rock++;
+                }
+                GeneratedMeshCache.WaitForWrites();
+                Debug.Log("[Looga Terrain] " + rock + " rock generators ship their virtual geometry files.");
+            }
+
             Debug.Log("[Looga Terrain] " + Files.Count + " generators of the open scenes have current mesh files (" + built +
                 " built again for the player build).");
             if (old.Count > 0)
@@ -152,6 +176,13 @@ namespace LoogaSoft.Terrain.Editor
                 string target = Path.Combine(folder, file.Key);
                 File.Copy(file.Value, target, true);
                 bytes += new FileInfo(target).Length;
+                // The player checks that the key of the ".vg" file is the key of the mesh file.
+                string geometry = RockFaceVirtualGeometry.FilePath(file.Value);
+                if (!LoogaGeneratedVirtualGeometry.Enabled || !File.Exists(geometry)) continue;
+
+                string geometryTarget = RockFaceVirtualGeometry.FilePath(target);
+                File.Copy(geometry, geometryTarget, true);
+                bytes += new FileInfo(geometryTarget).Length;
             }
             Debug.Log("[Looga Terrain] Shipped " + Files.Count + " generated mesh files (" +
                 (bytes / (1024.0 * 1024.0)).ToString("F0") + " MB).");

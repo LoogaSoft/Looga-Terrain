@@ -43,6 +43,19 @@ namespace LoogaSoft.Terrain.Editor
             BeginRow(VegetationQualityFields.ShadowSplits, ref fields, overrides);
             quality.ShadowSplits = EditorGUILayout.IntSlider(new GUIContent("Shadow cascades", "Zero permits every directional cascade."), quality.ShadowSplits, 0, 16);
             EndRow();
+            BeginRow(VegetationQualityFields.ShadowMotion, ref fields, overrides);
+            quality.ShadowMotion = (InstanceShadowMotion)EditorGUILayout.EnumPopup(new GUIContent("Shadow motion",
+                "How wind shows in cached shadows. Automatic: the shadow renderer's wind distance. Animated: never cached. " +
+                "FreezeBeyond: wind only within the freeze distance. Static: always cached with frozen wind."), quality.ShadowMotion);
+            EndRow();
+            if (quality.ShadowMotion == InstanceShadowMotion.FreezeBeyond)
+            {
+                BeginRow(VegetationQualityFields.ShadowMotion, ref fields, overrides);
+                quality.ShadowFreezeDistance = EditorGUILayout.FloatField(new GUIContent("Shadow freeze distance (m)",
+                    "The shadow follows the wind within this camera distance; beyond it the cached levels freeze it."),
+                    Mathf.Max(0, quality.ShadowFreezeDistance));
+                EndRow();
+            }
             return EditorGUI.EndChangeCheck();
         }
 

@@ -292,14 +292,20 @@ float LayeredNoise(float3 position, float detailScale)
 
 float3 Warp(float3 position)
 {
-    if (_WarpAmount <= 0.0) return position;
-    float3 location = position * _WarpFrequency;
-    float3 offset = float3(
-        GradientNoise(location, _Seed + 401), GradientNoise(location, _Seed + 577), GradientNoise(location, _Seed + 733));
-    location = location * 2.3 + 7.1;
-    offset += 0.5 * float3(
-        GradientNoise(location, _Seed + 811), GradientNoise(location, _Seed + 977), GradientNoise(location, _Seed + 1103));
-    return position + offset * 1.5 * _WarpAmount;
+    float3 warped = position;
+    if (_WarpAmount > 0.0)
+    {
+        float3 location = position * _WarpFrequency;
+        float3 offset = float3(
+            GradientNoise(location, _Seed + 401), GradientNoise(location, _Seed + 577),
+            GradientNoise(location, _Seed + 733));
+        location = location * 2.3 + 7.1;
+        offset += 0.5 * float3(
+            GradientNoise(location, _Seed + 811), GradientNoise(location, _Seed + 977),
+            GradientNoise(location, _Seed + 1103));
+        warped = position + offset * 1.5 * _WarpAmount;
+    }
+    return warped;
 }
 
 // 1 where the pass acts at full strength. The blurred field passes the field at convex edges and on thin parts, so this
@@ -307,9 +313,13 @@ float3 Warp(float3 position)
 // pass from tearing thin parts while flat faces keep the full strength.
 float EdgeShare(int index, float field)
 {
-    if (_EdgeFocus == 0.0) return 1.0;
-    float exposed = saturate((_Blurred[index] - field) / _EdgeRange);
-    return _EdgeFocus > 0.0 ? lerp(1.0, exposed, _EdgeFocus) : 1.0 + _EdgeFocus * exposed;
+    float share = 1.0;
+    if (_EdgeFocus != 0.0)
+    {
+        float exposed = saturate((_Blurred[index] - field) / _EdgeRange);
+        share = _EdgeFocus > 0.0 ? lerp(1.0, exposed, _EdgeFocus) : 1.0 + _EdgeFocus * exposed;
+    }
+    return share;
 }
 
 // Trilinear sample of the source field at a world position.
@@ -328,10 +338,14 @@ float SampleSource(float3 position)
 // EdgeShare at a world position.
 float EdgeShareAt(float3 position, float field)
 {
-    if (_EdgeFocus == 0.0) return 1.0;
-    float3 grid = clamp((position - _Origin) / _CellSize, 0.0, float3(_Size - 1));
-    float exposed = saturate((_Blurred[FieldIndex(int3(grid + 0.5))] - field) / _EdgeRange);
-    return _EdgeFocus > 0.0 ? lerp(1.0, exposed, _EdgeFocus) : 1.0 + _EdgeFocus * exposed;
+    float share = 1.0;
+    if (_EdgeFocus != 0.0)
+    {
+        float3 grid = clamp((position - _Origin) / _CellSize, 0.0, float3(_Size - 1));
+        float exposed = saturate((_Blurred[FieldIndex(int3(grid + 0.5))] - field) / _EdgeRange);
+        share = _EdgeFocus > 0.0 ? lerp(1.0, exposed, _EdgeFocus) : 1.0 + _EdgeFocus * exposed;
+    }
+    return share;
 }
 
 [numthreads(4, 4, 4)]
@@ -420,9 +434,10 @@ float JointAt(int joint, int3 salt)
 int FindSpan(float coordinate, int3 salt)
 {
     int cell = int(floor(coordinate));
-    if (coordinate < JointAt(cell, salt)) return cell - 1;
-    if (coordinate >= JointAt(cell + 1, salt)) return cell + 1;
-    return cell;
+    int span = cell;
+    if (coordinate < JointAt(cell, salt)) span = cell - 1;
+    else if (coordinate >= JointAt(cell + 1, salt)) span = cell + 1;
+    return span;
 }
 
 // Field of one block. The block is a rounded box between its joints, with a small turn and a move of its faces. The
@@ -431,60 +446,70 @@ int FindSpan(float coordinate, int3 salt)
 float BlockField(float3 frame, float3 center, float3 halfSize, int3 id, float field, float gapShare, float rowSize)
 {
     float3 chance = Chance(id + _Seed + 61);
-    if (chance.x < _Missing) return 1e9;
-    float3 spin = (Chance(id.zxy + _Seed + 7919) - 0.5) * 2.0 * _Tilt;
+    float block = 1e9;
+    if (chance.x >= _Missing)
+    {
+        float3 spin = (Chance(id.zxy + _Seed + 7919) - 0.5) * 2.0 * _Tilt;
 
-    float3 local = frame - center;
-    local += cross(spin, local);
-    float3 faces;
-    if (_FaceTilt > 0.0)
-    {
-        // Each of the six faces is a plane with its own slope.
-        float3 slopeX = (Chance(id + _Seed + 401) - 0.5) * 2.0 * _FaceTilt;
-        float3 slopeY = (Chance(id + _Seed + 409) - 0.5) * 2.0 * _FaceTilt;
-        float3 slopeZ = (Chance(id + _Seed + 419) - 0.5) * 2.0 * _FaceTilt;
-        float3 upper = local + float3(dot(local.yz, slopeX.xy), dot(local.xz, slopeY.xy), dot(local.xy, slopeZ.xy));
-        float3 lower = -local + float3(dot(local.yz, slopeX.yz), dot(local.xz, slopeY.yz), dot(local.xy, slopeZ.yz));
-        faces = max(upper, lower);
-    }
-    else
-    {
-        faces = abs(local);
-    }
-    float3 inner = faces - halfSize + 0.5 * _Gap * gapShare;
-    float radius = _Rounding * gapShare;
-    float3 rounded = inner + radius;
-    float box = length(max(rounded, 0.0)) + min(max(rounded.x, max(rounded.y, rounded.z)), 0.0) - radius;
-    // Blocks deep in the rock get no relief: smaller blocks there leave air between them, and the rock is a loose stack that
-    // later passes break open. One share for the whole block keeps its faces flat. A share of each sample bows them. A small
-    // overlap closes the gaps of the turned blocks.
-    float3 scaledCenter = center;
-    scaledCenter.xz /= rowSize;
-    float centerField = SampleSource(mul(transpose((float3x3)_Frame), scaledCenter));
-    box -= (chance.y - 0.5) * 2.0 * _Relief * saturate((centerField + 2.0 * _Core) / max(_Core, 1e-4));
-    box -= saturate(1.0 - 2.0 * gapShare) * _Overlap;
+        float3 local = frame - center;
+        local += cross(spin, local);
+        float3 faces;
+        if (_FaceTilt > 0.0)
+        {
+            // Each of the six faces is a plane with its own slope.
+            float3 slopeX = (Chance(id + _Seed + 401) - 0.5) * 2.0 * _FaceTilt;
+            float3 slopeY = (Chance(id + _Seed + 409) - 0.5) * 2.0 * _FaceTilt;
+            float3 slopeZ = (Chance(id + _Seed + 419) - 0.5) * 2.0 * _FaceTilt;
+            float3 upper = local +
+                float3(dot(local.yz, slopeX.xy), dot(local.xz, slopeY.xy), dot(local.xy, slopeZ.xy));
+            float3 lower = -local +
+                float3(dot(local.yz, slopeX.yz), dot(local.xz, slopeY.yz), dot(local.xy, slopeZ.yz));
+            faces = max(upper, lower);
+        }
+        else
+        {
+            faces = abs(local);
+        }
+        float3 inner = faces - halfSize + 0.5 * _Gap * gapShare;
+        float radius = _Rounding * gapShare;
+        float3 rounded = inner + radius;
+        float box = length(max(rounded, 0.0)) + min(max(rounded.x, max(rounded.y, rounded.z)), 0.0) - radius;
+        // Blocks deep in the rock get no relief: smaller blocks there leave air between them, and the rock is a loose
+        // stack that later passes break open. One share for the whole block keeps its faces flat. A share of each sample
+        // bows them. A small overlap closes the gaps of the turned blocks.
+        float3 scaledCenter = center;
+        scaledCenter.xz /= rowSize;
+        float centerField = SampleSource(mul(transpose((float3x3)_Frame), scaledCenter));
+        box -= (chance.y - 0.5) * 2.0 * _Relief * saturate((centerField + 2.0 * _Core) / max(_Core, 1e-4));
+        box -= saturate(1.0 - 2.0 * gapShare) * _Overlap;
 
-    // A row of another size reads the field at a point nearer to or farther from the axis of the rock. This is a local
-    // transform of the row, so its edges stay sharp.
-    float hereField = field;
-    if (_RowScale > 0.0 && _Follow > 0.0)
-    {
-        float3 scaledHere = frame;
-        scaledHere.xz /= rowSize;
-        hereField = SampleSource(mul(transpose((float3x3)_Frame), scaledHere));
+        // A row of another size reads the field at a point nearer to or farther from the axis of the rock. This is a
+        // local transform of the row, so its edges stay sharp.
+        float hereField = field;
+        if (_RowScale > 0.0 && _Follow > 0.0)
+        {
+            float3 scaledHere = frame;
+            scaledHere.xz /= rowSize;
+            hereField = SampleSource(mul(transpose((float3x3)_Frame), scaledHere));
+        }
+        float jitter = (chance.z - 0.5) * 2.0 * _KeepJitter;
+        if (all(_Spacing > 0.0))
+        {
+            // A whole block stays or goes. A value of the earlier field in the block would put all its rock just
+            // below the surface, and its sign there would be noise. The kept block is its own distance, and the
+            // earlier surface cuts it only as far as Follow asks.
+            if (!(_Follow < 1.0 && centerField + jitter > _KeepMargin))
+                block = max(box, hereField - (1.0 - _Follow) * length(halfSize) + _Follow * jitter);
+        }
+        else
+        {
+            // A set that is off gives rows or columns with no end, so the level changes along them. It is a distance
+            // there.
+            float level = lerp(centerField, hereField, _Follow) + jitter;
+            block = max(box, lerp(level, box, saturate(-level / (4.0 * _CellSize))));
+        }
     }
-    float jitter = (chance.z - 0.5) * 2.0 * _KeepJitter;
-    if (all(_Spacing > 0.0))
-    {
-        // A whole block stays or goes. A value of the earlier field in the block would put all its rock just below the
-        // surface, and its sign there would be noise. The kept block is its own distance, and the earlier surface cuts
-        // it only as far as Follow asks.
-        if (_Follow < 1.0 && centerField + jitter > _KeepMargin) return 1e9;
-        return max(box, hereField - (1.0 - _Follow) * length(halfSize) + _Follow * jitter);
-    }
-    // A set that is off gives rows or columns with no end, so the level changes along them. It is a distance there.
-    float level = lerp(centerField, hereField, _Follow) + jitter;
-    return max(box, lerp(level, box, saturate(-level / (4.0 * _CellSize))));
+    return block;
 }
 
 [numthreads(4, 4, 4)]
@@ -691,21 +716,25 @@ void CellPass(uint3 id : SV_DispatchThreadID)
 float PlaneField(float3 position, float3 warped, float3 offset, int3 cell, float field)
 {
     float3 chance = Chance(cell + _Seed + 97);
-    if (chance.y >= _CutShare) return field;
-    // The cell point lies in warped space, and the plane must lie in real space. One step of the inverse warp is enough
-    // for a slow warp. Without it, a large warp moves each plane by the size of the warp.
-    float3 warpedAnchor = warped + offset / _CellScale;
-    float3 anchor = warpedAnchor - (Warp(warpedAnchor) - warpedAnchor);
-    float3 normal = SourceNormal(anchor);
-    float3 onSurface = anchor - normal * SampleSource(anchor);
-    float3 slope = (Chance(cell.yzx + _Seed + 211) - 0.5) * 2.0;
-    float3 planeNormal = normalize(normal + slope * _Facet);
-    float depthShare = pow(chance.x, _CutDepthPower);
-    if (_CutLevels > 0) depthShare = ceil(depthShare * _CutLevels) / _CutLevels;
-    float plane = dot(position - onSurface, planeNormal) + depthShare * _CutDepth;
-    // One limit for the whole cell: a limit that changes at each sample bends the plane into a lump.
-    float limit = _CutLimit * EdgeShareAt(onSurface, SampleSource(onSurface));
-    return max(field, min(plane, field + limit));
+    float result = field;
+    if (chance.y < _CutShare)
+    {
+        // The cell point lies in warped space, and the plane must lie in real space. One step of the inverse warp is
+        // enough for a slow warp. Without it, a large warp moves each plane by the size of the warp.
+        float3 warpedAnchor = warped + offset / _CellScale;
+        float3 anchor = warpedAnchor - (Warp(warpedAnchor) - warpedAnchor);
+        float3 normal = SourceNormal(anchor);
+        float3 onSurface = anchor - normal * SampleSource(anchor);
+        float3 slope = (Chance(cell.yzx + _Seed + 211) - 0.5) * 2.0;
+        float3 planeNormal = normalize(normal + slope * _Facet);
+        float depthShare = pow(chance.x, _CutDepthPower);
+        if (_CutLevels > 0) depthShare = ceil(depthShare * _CutLevels) / _CutLevels;
+        float plane = dot(position - onSurface, planeNormal) + depthShare * _CutDepth;
+        // One limit for the whole cell: a limit that changes at each sample bends the plane into a lump.
+        float limit = _CutLimit * EdgeShareAt(onSurface, SampleSource(onSurface));
+        result = max(field, min(plane, field + limit));
+    }
+    return result;
 }
 
 // Removes rock with one flat plane in each cell, and never adds rock. The plane starts on the surface at the point of the
@@ -1302,14 +1331,16 @@ void RedistanceFinish(uint3 id : SV_DispatchThreadID)
 float CrackFaceDistance(CrackNode node, float3 position)
 {
     float distance = dot(position - node.position, node.normal);
-    if (_CrackRough <= 0.0) return distance;
-    float3 location = position * _CrackRoughFrequency;
-    float height = _CrackRough;
-    for (int octave = 0; octave < 5; octave++)
+    if (_CrackRough > 0.0)
     {
-        distance += height * 2.0 * GradientNoise(location, node.seed + octave * 131);
-        location = location * 2.03 + 7.1;
-        height *= 0.574;
+        float3 location = position * _CrackRoughFrequency;
+        float height = _CrackRough;
+        for (int octave = 0; octave < 5; octave++)
+        {
+            distance += height * 2.0 * GradientNoise(location, node.seed + octave * 131);
+            location = location * 2.03 + 7.1;
+            height *= 0.574;
+        }
     }
     return distance;
 }

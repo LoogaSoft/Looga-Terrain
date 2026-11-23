@@ -1623,9 +1623,15 @@ namespace LoogaSoft.Terrain.Surface
         /// </summary>
         public void ApplyCoverTo(MaterialPropertyBlock block)
         {
+            ApplyCoverValues(block);
+        }
+
+        /// <summary>Writes the world colour and ground cover values of the surface to a block or a material.</summary>
+        internal void ApplyCoverValues(ShaderValues target)
+        {
             foreach ((int id, Vector4 value) in CoverValues())
             {
-                block.SetVector(id, value);
+                target.SetVector(id, value);
             }
         }
 

@@ -38,9 +38,25 @@ namespace LoogaSoft.Terrain.Surface
         /// </summary>
         public static MaterialPropertyBlock Create(UnityEngine.Terrain terrain)
         {
+            var block = new MaterialPropertyBlock();
+            Fill(block, terrain);
+            return block;
+        }
+
+        /// <summary>
+        /// Writes the ground values of one terrain (as <see cref="Create"/>) to a material, for a renderer that cannot
+        /// hold a property block, for example a virtual geometry instance. Call it again when the terrain changes its
+        /// surface or its splat maps (<see cref="LoogaTerrainSurfaceBinding.SurfaceChanged"/>).
+        /// </summary>
+        public static void Apply(Material material, UnityEngine.Terrain terrain)
+        {
+            Fill(material, terrain);
+        }
+
+        private static void Fill(ShaderValues block, UnityEngine.Terrain terrain)
+        {
             TerrainData terrainData = terrain.terrainData;
             Texture2D[] controls = terrainData.alphamapTextures;
-            var block = new MaterialPropertyBlock();
             for (int index = 0; index < GroundControlIds.Length; index++)
             {
                 Texture2D control = index < controls.Length ? controls[index] : Texture2D.blackTexture;
@@ -71,7 +87,7 @@ namespace LoogaSoft.Terrain.Surface
                 block.SetVector(GroundLuminanceId, surface.SaturationLuminance);
                 block.SetVector(GroundStochasticId, new Vector4(surface.Stochastic ? 1f : 0f,
                     surface.StochasticCellScale, surface.StochasticContrast, 0f));
-                surface.ApplyCoverTo(block);
+                surface.ApplyCoverValues(block);
                 // The tile values of the surface mesh target, the same as the binding sets for the terrain.
                 binding.FillTileValues(block);
                 LoogaPackedControls packed = binding.PackedControls;
@@ -83,7 +99,6 @@ namespace LoogaSoft.Terrain.Surface
                     block.SetTexture(GroundControlWeightId, packed.Weight);
                 }
             }
-            return block;
         }
 
         /// <summary>
