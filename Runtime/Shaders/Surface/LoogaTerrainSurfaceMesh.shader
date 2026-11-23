@@ -85,7 +85,7 @@ Shader "Looga/Terrain/Surface (Mesh)"
         // drew it, and the terrain behind its clipped pixels was missing.
         Tags
         {
-            "RenderType" = "TransparentCutout" "RenderPipeline" = "UniversalPipeline" "UniversalMaterialType" = "Lit"
+            "RenderType" = "TransparentCutout" "RenderPipeline" = "UniversalPipeline" "UniversalMaterialType" = "Lit" "LoogaForwardPass" = "TransparentOnly"
             "Queue" = "AlphaTest" "IgnoreProjector" = "False"
         }
 

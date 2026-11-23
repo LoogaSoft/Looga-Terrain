@@ -84,7 +84,7 @@ Shader "Looga/Terrain/Surface"
         // The queue matches the MicroSplat terrain, so A/B captures keep the same draw order.
         Tags
         {
-            "RenderType" = "Opaque" "RenderPipeline" = "UniversalPipeline" "UniversalMaterialType" = "Lit"
+            "RenderType" = "Opaque" "RenderPipeline" = "UniversalPipeline" "UniversalMaterialType" = "Lit" "LoogaForwardPass" = "TransparentOnly"
             "Queue" = "Geometry+100" "IgnoreProjector" = "False" "TerrainCompatible" = "True"
         }
 

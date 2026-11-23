@@ -90,7 +90,7 @@ Shader "Looga/Terrain/Surface (Patches)"
         // depth tag: the depth comes from the terrain heights and holes only. Cache pages store world normals.
         Tags
         {
-            "RenderType" = "Opaque" "RenderPipeline" = "UniversalPipeline" "UniversalMaterialType" = "Lit"
+            "RenderType" = "Opaque" "RenderPipeline" = "UniversalPipeline" "UniversalMaterialType" = "Lit" "LoogaForwardPass" = "TransparentOnly"
             "Queue" = "Geometry+100" "LoogaTerrainDepth" = "NativeHeightsAndHoles" "LoogaVTNormalSpace" = "World"
         }
 

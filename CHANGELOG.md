@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Player builds: the terrain surface shaders have the SubShader tag "LoogaForwardPass" = "TransparentOnly", so Looga Graphics Pro
+  removes their UniversalForward variants in a deferred build.
+
 - Terrain shadows in a Looga Shadows view cull with merged page writes (Looga Graphics Pro `SinglePassPages`): one draw for each tile
   and all fill views. The patch lists of a tile lie together, the packed patch holds the split in 4 bits and the page level from
   bit 26. The rock face, terrain surface mesh and batched shadow page passes take the page level as a flat varying.
