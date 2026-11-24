@@ -410,7 +410,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
 
         // Packs one slice, builds its mips on the CPU and compresses it.
         private static Texture2D PackSlice(Material material, CommandBuffer commands, ArraySpec spec, int resolution,
-            TextureCompressionQuality quality, ref Timings timings)
+            TextureCompressionQuality quality, float mipContrast, ref Timings timings)
         {
             var stopwatch = Stopwatch.StartNew();
             var target = RenderTexture.GetTemporary(resolution, resolution, 0, RenderTextureFormat.ARGB32,
@@ -428,11 +428,85 @@ namespace LoogaSoft.Terrain.Surface.Editor
             {
                 RenderTexture.ReleaseTemporary(target);
             }
+            if (mipContrast > 0f && spec.Pass != PackPass.MaskQuality)
+            {
+                KeepMipContrast(packed, mipContrast, spec.Pass == PackPass.AlbedoHeight);
+            }
             timings.Pack += stopwatch.Elapsed.TotalSeconds;
             stopwatch.Restart();
             EditorUtility.CompressTexture(packed, spec.Format, quality);
             timings.Compress += stopwatch.Elapsed.TotalSeconds;
             return packed;
+        }
+
+        // Smallest mip that keeps contrast, and the largest gain. A smaller mip has too few texels for a pattern.
+        private const int SmallestContrastMip = 16;
+        private const float LargestMipGain = 2f;
+
+        // A box filter averages the contrast away. This scales the difference of each texel of a mip from the mean, so the
+        // mip keeps a part of the contrast of the full texture. The mean does not change. The height in the alpha of the
+        // albedo stays as it is, because it decides the layer blend.
+        private static void KeepMipContrast(Texture2D texture, float amount, bool keepAlpha)
+        {
+            Vector4 full = default;
+            for (int mip = 0; mip < texture.mipmapCount; mip++)
+            {
+                if (Mathf.Max(texture.width >> mip, 1) < SmallestContrastMip) break;
+                Unity.Collections.NativeArray<Color32> pixels = texture.GetPixelData<Color32>(mip);
+                Measure(pixels, out Vector4 mean, out Vector4 deviation);
+                if (mip == 0)
+                {
+                    full = deviation;
+                    continue;
+                }
+                Vector4 gain = Vector4.one;
+                for (int channel = 0; channel < 4; channel++)
+                {
+                    if (deviation[channel] < 0.25f) continue;
+                    gain[channel] = Mathf.Clamp(Mathf.Pow(full[channel] / deviation[channel], amount), 1f, LargestMipGain);
+                }
+                if (keepAlpha)
+                {
+                    // One gain for the colour channels, so the hue of a texel does not change.
+                    float color = Mathf.Min(gain.x, Mathf.Min(gain.y, gain.z));
+                    gain = new Vector4(color, color, color, 1f);
+                }
+                for (int index = 0; index < pixels.Length; index++)
+                {
+                    Color32 pixel = pixels[index];
+                    pixels[index] = new Color32(Scale(pixel.r, mean.x, gain.x), Scale(pixel.g, mean.y, gain.y),
+                        Scale(pixel.b, mean.z, gain.z), Scale(pixel.a, mean.w, gain.w));
+                }
+            }
+            texture.Apply(false, false);
+        }
+
+        private static byte Scale(byte value, float mean, float gain) =>
+            (byte)Mathf.Clamp(Mathf.RoundToInt(mean + (value - mean) * gain), 0, 255);
+
+        private static void Measure(Unity.Collections.NativeArray<Color32> pixels, out Vector4 mean, out Vector4 deviation)
+        {
+            var sum = new double[4];
+            var squares = new double[4];
+            foreach (Color32 pixel in pixels)
+            {
+                sum[0] += pixel.r;
+                sum[1] += pixel.g;
+                sum[2] += pixel.b;
+                sum[3] += pixel.a;
+                squares[0] += pixel.r * pixel.r;
+                squares[1] += pixel.g * pixel.g;
+                squares[2] += pixel.b * pixel.b;
+                squares[3] += pixel.a * pixel.a;
+            }
+            mean = default;
+            deviation = default;
+            for (int channel = 0; channel < 4; channel++)
+            {
+                double average = sum[channel] / pixels.Length;
+                mean[channel] = (float)average;
+                deviation[channel] = (float)Math.Sqrt(Math.Max(0.0, squares[channel] / pixels.Length - average * average));
+            }
         }
 
         // Reads a render texture into a texture with a full mip chain. The mips are box-filtered on the CPU.
@@ -498,6 +572,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 Layout = layout;
                 Folder = folder ?? DefaultFolder(surface);
                 Resolution = surface.ArrayResolution;
+                MipContrast = surface.MipContrast;
                 Compression = surface.Compression switch
                 {
                     LoogaTerrainSurface.CompressionQuality.Fast => TextureCompressionQuality.Fast,
@@ -520,7 +595,8 @@ namespace LoogaSoft.Terrain.Surface.Editor
                     var keys = new Hash128[Specs.Length];
                     for (int index = 0; index < Specs.Length; index++)
                     {
-                        keys[index] = SliceKey(layerHash, Specs[index], Resolution, Compression, shaderHash);
+                        keys[index] = SliceKey(layerHash, Specs[index], Resolution, Compression, MipContrast,
+                            shaderHash);
                         inputHash.Append(keys[index].ToString());
                     }
                     Layers[layer] = new LayerPlan(sources, keys);
@@ -532,6 +608,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
             public PackingLayout Layout { get; }
             public string Folder { get; }
             public int Resolution { get; }
+            public float MipContrast { get; }
             public TextureCompressionQuality Compression { get; }
             public ArraySpec[] Specs { get; }
             public string ContainerPath { get; }
@@ -551,7 +628,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
             }
 
             private static Hash128 SliceKey(Hash128 layerHash, ArraySpec spec, int resolution,
-                TextureCompressionQuality compression, Hash128 shaderHash)
+                TextureCompressionQuality compression, float mipContrast, Hash128 shaderHash)
             {
                 var key = new Hash128();
                 key.Append(BuilderVersion);
@@ -566,6 +643,8 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 {
                     key.Append((int)compression);
                 }
+                // Slices without mip contrast keep their earlier cache files.
+                if (mipContrast > 0f && spec.Pass != PackPass.MaskQuality) key.Append(mipContrast);
                 return key;
             }
 
@@ -817,7 +896,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 foreach (int index in specIndices)
                 {
                     Texture2D packed = PackSlice(_material, _commands, _plan.Specs[index], _plan.Resolution,
-                        _plan.Compression, ref _timings);
+                        _plan.Compression, _plan.MipContrast, ref _timings);
                     try
                     {
                         stopwatch.Restart();

@@ -22,8 +22,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             if (stamp && stamp.FieldSource != PlacementFieldSource.None &&
                 TerrainFieldMaps.UsesPlacements(stamp.FieldFilter, stamp.FieldFilter2))
             {
-                EditorGUILayout.HelpBox("This stamp is a placement field source, so its Canopy and Object Foot Distance " +
-                    "filters have no effect.", MessageType.Warning);
+                EditorGUILayout.HelpBox("This stamp is a placement field source, so its Canopy, Object Foot Distance " +
+                    "and Undergrowth filters have no effect.", MessageType.Warning);
             }
             ObjectStampOpenings.FindExposedPrefabs(stamp, _exposed);
             if (_exposed.Count == 0) return;

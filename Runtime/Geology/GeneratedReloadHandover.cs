@@ -19,12 +19,14 @@ namespace LoogaSoft.Terrain.Geology
     internal static class GeneratedReloadHandover
     {
         private const string VersionKey = "LoogaSoft.Terrain.Geology.CodeVersion";
+        private const string StampVersionKey = "LoogaSoft.Terrain.Geology.StampCodeVersion";
         // The package folders with the code and shaders that make the generated objects. The other code of the assembly,
         // for example the grass and the terrain renderer, does not change them.
         private static readonly string[] GeneratorFolders = { "Geology", "Surface", "Water" };
         // The package folder with the code and shaders of the stamp evaluation.
         private static readonly string[] StampFolders = { "Stamps" };
         private static bool? _canAdopt;
+        private static bool? _sameStampCode;
         private static string _codeVersion;
         private static string _stampCodeVersion;
 
@@ -44,6 +46,23 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
                 _canAdopt ??= UnityEditor.SessionState.GetString(VersionKey, string.Empty) == CodeVersion;
                 return _canAdopt.Value;
+#else
+                return false;
+#endif
+            }
+        }
+
+        /// <summary>
+        /// True after a script reload when the stamp evaluation code is the code of the last domain. Results of the stamp
+        /// evaluation that the last domain kept are valid then.
+        /// </summary>
+        public static bool SameStampCode
+        {
+            get
+            {
+#if UNITY_EDITOR
+                _sameStampCode ??= UnityEditor.SessionState.GetString(StampVersionKey, string.Empty) == StampCodeVersion;
+                return _sameStampCode.Value;
 #else
                 return false;
 #endif
@@ -144,6 +163,29 @@ namespace LoogaSoft.Terrain.Geology
         {
             Unloading = true;
             UnityEditor.SessionState.SetString(VersionKey, CodeVersion);
+            UnityEditor.SessionState.SetString(StampVersionKey, StampCodeVersion);
+        }
+
+        [Serializable]
+        private sealed class CheckedGround
+        {
+            public string Hash;
+        }
+
+        /// <summary>
+        /// Stores the hash of the ground that an output stands on, when the last domain checked it and no check waits. The
+        /// ground does not change during a reload, and each later change reports its area.
+        /// </summary>
+        public static void StoreCheckedGround(string key, Hash128 ground)
+        {
+            Store(key + ".Ground", new CheckedGround { Hash = ground.ToString() });
+        }
+
+        /// <summary>True when the last domain checked this ground with the same code.</summary>
+        public static bool TakeCheckedGround(string key, Hash128 ground)
+        {
+            return TryTake(key + ".Ground", out CheckedGround kept) && CanAdopt && SameStampCode &&
+                kept.Hash == ground.ToString();
         }
 
         /// <summary>

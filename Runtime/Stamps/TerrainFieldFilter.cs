@@ -84,7 +84,15 @@ namespace LoogaSoft.Terrain.Stamps
         /// without one within 12 m. Object stamps that are field sources ignore placement fields.
         /// </summary>
         [InspectorName("Placements: Object Foot Distance (metres)")]
-        ObjectFootDistance
+        ObjectFootDistance,
+
+        /// <summary>
+        /// Cover of the Undergrowth field sources, from 0 (no plant near) to 1 (inside a plant). It ends 1.5 m past the
+        /// plant. A clear stamp that reads it thins the grass around plants. Object stamps that are field sources ignore
+        /// placement fields.
+        /// </summary>
+        [InspectorName("Placements: Undergrowth (0 to 1)")]
+        Undergrowth
     }
 
     /// <summary>

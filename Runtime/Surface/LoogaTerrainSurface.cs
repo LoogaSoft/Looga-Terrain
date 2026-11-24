@@ -500,7 +500,12 @@ namespace LoogaSoft.Terrain.Surface
             /// <summary>Cross-fade in irregular patches.</summary>
             Noise = 1,
             /// <summary>At every distance.</summary>
-            Constant = 2
+            Constant = 2,
+            /// <summary>
+            /// Detail blend only: each larger copy fades in when the mips remove the detail of the smaller copy, so near
+            /// ground does not change.
+            /// </summary>
+            Mip = 3
         }
 
         /// <summary>How the far albedo sample combines with the near sample.</summary>
@@ -510,7 +515,12 @@ namespace LoogaSoft.Terrain.Surface
             /// <summary>Keeps the near colour and adds the light and dark variation of the far sample.</summary>
             Overlay = 1,
             /// <summary>The lighter of the two colours.</summary>
-            LighterColor = 2
+            LighterColor = 2,
+            /// <summary>
+            /// Larger copies of the texture change its light, dark and normal and keep its mean colour. With the Constant
+            /// fade, the ground shows the same detail at every distance.
+            /// </summary>
+            Detail = 3
         }
 
         /// <summary>A small tiling texture close to the camera: luminance and normal detail.</summary>
@@ -642,6 +652,11 @@ namespace LoogaSoft.Terrain.Surface
             [SerializeField] private float _albedoStrength = 1f;
             [Range(0f, 1f)]
             [SerializeField] private float _normalStrength = 1f;
+            [Tooltip("Mip fade: mip level of the texture at which a larger copy starts to show and shows fully.")]
+            [SerializeField] private Vector2 _mipFade = new(3.5f, 6.5f);
+            [Tooltip("Detail blend: number of larger copies. The second copy is larger by the UV scale again.")]
+            [Range(1, 2)]
+            [SerializeField] private int _octaves = 1;
             [Tooltip("Noise fade: size of the patches in meters.")]
             [Min(0.01f)]
             [SerializeField] private float _noiseSize = 50f;
@@ -658,6 +673,8 @@ namespace LoogaSoft.Terrain.Surface
             public ResampleAlbedoBlend AlbedoBlend { get => _albedoBlend; set => _albedoBlend = value; }
             public float AlbedoStrength { get => _albedoStrength; set => _albedoStrength = Mathf.Clamp01(value); }
             public float NormalStrength { get => _normalStrength; set => _normalStrength = Mathf.Clamp01(value); }
+            public Vector2 MipFade { get => _mipFade; set => _mipFade = value; }
+            public int Octaves { get => _octaves; set => _octaves = Mathf.Clamp(value, 1, 2); }
             public float NoiseSize { get => _noiseSize; set => _noiseSize = Mathf.Max(0.01f, value); }
             public float NoiseStrength { get => _noiseStrength; set => _noiseStrength = Mathf.Clamp(value, 0f, 2f); }
         }
@@ -979,6 +996,14 @@ namespace LoogaSoft.Terrain.Surface
         [Tooltip("Anisotropic filtering level of the built arrays. Higher values keep the ground sharp at low view angles.")]
         [Range(1, 16)]
         [SerializeField] private int _arrayAnisoLevel = 4;
+        [Tooltip("How much contrast the mips of the built albedo and normal arrays keep. 0 = plain average, 1 = the contrast " +
+                 "of the full texture. Far ground keeps the pattern of its texture longer. A change builds the arrays again.")]
+        [Range(0f, 1f)]
+        [SerializeField] private float _mipContrast;
+        [Tooltip("Mip bias of all layer textures. Negative values are sharper and shimmer more. Temporal anti-aliasing can " +
+                 "hold about -0.5.")]
+        [Range(-1f, 0f)]
+        [SerializeField] private float _mipBias;
         [Tooltip("Encoder effort for the BC7 arrays of the quality layout. Measured on a 1024 slice: Fast 5 ms, " +
                  "Normal 22 ms, Best 44 ms, with a mean error of 0.25, 0.21 and 0.19 of a 255 step. The compact layout " +
                  "and the BC5 normal array do not use this setting.")]
@@ -1106,6 +1131,10 @@ namespace LoogaSoft.Terrain.Surface
         public IReadOnlyList<Color> AlbedoMeans => _albedoMeans;
         public int ArrayResolution => _arrayResolution;
         public int ArrayAnisoLevel => _arrayAnisoLevel;
+        public float MipContrast => _mipContrast;
+        public float MipBias => _mipBias;
+        // Size of the arrays in use.
+        private float ArraySize => _albedoArray ? _albedoArray.width : _arrayResolution;
         public CompressionQuality Compression => _compressionQuality;
         public bool GenerateMissingFromNormal => _generateMissingFromNormal;
         public Vector2 WorldUVScale => _worldUVScale;
@@ -1758,11 +1787,15 @@ namespace LoogaSoft.Terrain.Surface
             DistanceResampleSettings resample = settings.DistanceResample;
             bool albedo = resample.Enabled && resample.Maps != ResampleMaps.Normal;
             bool normal = resample.Enabled && resample.Maps != ResampleMaps.Albedo;
-            material.SetVector(ResampleId, new Vector4(resample.UVScale, resample.FadeStart,
-                Mathf.Max(resample.FadeEnd, resample.FadeStart + 0.01f), (float)resample.Fade));
+            Vector2 resampleFade = resample.Fade == ResampleFade.Mip
+                ? resample.MipFade
+                : new Vector2(resample.FadeStart, resample.FadeEnd);
+            material.SetVector(ResampleId, new Vector4(resample.UVScale, resampleFade.x,
+                Mathf.Max(resampleFade.y, resampleFade.x + 0.01f), (float)resample.Fade));
             material.SetVector(ResampleBlendId, new Vector4(albedo ? resample.AlbedoStrength : 0f,
                 normal ? resample.NormalStrength : 0f, (float)resample.AlbedoBlend, 1f / resample.NoiseSize));
-            material.SetVector(ResampleNoiseId, new Vector4(resample.NoiseStrength, 0f, 0f, 0f));
+            material.SetVector(ResampleNoiseId, new Vector4(resample.NoiseStrength, resample.Octaves,
+                Mathf.Log(ArraySize, 2f), Mathf.Pow(2f, _mipBias)));
         }
 
         private static void ApplyNormalNoise(Material material, NormalNoiseSettings noise, int textureId, int valuesId)

@@ -336,8 +336,10 @@ LoogaTriplanar PrepareLoogaTriplanar(float3 positionWS, float3 positionDx, float
 {
     LoogaTriplanar triplanar;
     triplanar.positionWS = positionWS;
-    triplanar.positionDx = positionDx;
-    triplanar.positionDy = positionDy;
+    // The mip bias makes the texture footprint smaller, also in a cache page.
+    float footprintScale = _LoogaResampleNoise.w > 0 ? _LoogaResampleNoise.w : 1.0;
+    triplanar.positionDx = positionDx * footprintScale;
+    triplanar.positionDy = positionDy * footprintScale;
     #if defined(LOOGA_SURFACE_TRIPLANAR)
         float3 weightNormal = LoogaWeightNormal(normalWS, positionDx, positionDy);
         triplanar.weights = LoogaTriplanarWeights(weightNormal);
@@ -507,7 +509,7 @@ float LoogaResampleFade(float cameraDistance, float2 positionXZ)
 {
     if (_LoogaResampleBlend.x <= 0 && _LoogaResampleBlend.y <= 0) return 0;
     int mode = (int)_LoogaResample.w;
-    if (mode == 2) return 1;
+    if (mode == 2 || mode == 3) return 1;
     float fade = saturate((cameraDistance - _LoogaResample.y) / max(_LoogaResample.z - _LoogaResample.y, 0.001));
     UNITY_BRANCH
     if (mode == 1 && fade > 0)
@@ -577,6 +579,112 @@ LoogaLayerSetup GetLoogaLayerSetup(int layer, float resampleFade)
     return setup;
 }
 
+// Detail resample (blend mode 3): larger copies of the layer texture change the light, the dark and the normal of the
+// layer and keep its mean colour. It does not depend on the distance, so near and far ground show the same pattern.
+bool IsLoogaDetailResample()
+{
+    return (int)_LoogaResampleBlend.z == 3;
+}
+
+int LoogaResampleOctaves()
+{
+    return clamp((int)_LoogaResampleNoise.y, 1, 2);
+}
+
+// How much of the detail of a copy the mips removed, 0 to 1. A copy that still shows its detail needs no larger copy, so
+// near ground keeps its own look. The footprint of a cache page gives the same value as the screen.
+half LoogaDetailFade(LoogaProjection projection, float scale)
+{
+    if ((int)_LoogaResample.w != 3) return 1.0h;
+    float2 dx = projection.dx * scale;
+    float2 dy = projection.dy * scale;
+    float smaller = min(dot(dx, dx), dot(dy, dy));
+    float larger = max(dot(dx, dx), dot(dy, dy));
+    // The anisotropic filter of the arrays keeps the detail across a low view angle up to four times.
+    float mip = 0.5 * log2(max(max(smaller, larger / 16.0), 1e-12)) + _LoogaResampleNoise.z;
+    return (half)smoothstep(_LoogaResample.y, _LoogaResample.z, mip);
+}
+
+// The UVs of a larger copy. The stochastic cells hide the repetition of the copy.
+void PrepareLoogaDetail(LoogaLayerSetup setup, float2 uv, out float2 uvs[3], out half3 weights)
+{
+    weights = half3(1.0h, 0.0h, 0.0h);
+    uvs[0] = uv;
+    uvs[1] = uv;
+    uvs[2] = uv;
+    UNITY_BRANCH
+    if (setup.stochastic)
+    {
+        PrepareLoogaStochastic(uv, uvs[0], uvs[1], uvs[2], weights);
+    }
+}
+
+half LoogaDetailLuminance(LoogaLayerSetup setup, LoogaProjection projection, float scale, half mean,
+    inout uint sampleCount)
+{
+    float2 uvs[3];
+    half3 weights;
+    PrepareLoogaDetail(setup, projection.uv * scale, uvs, weights);
+    half3 luminance = 0;
+    half3 heights = 0;
+    [unroll]
+    for (int index = 0; index < 3; index++)
+    {
+        UNITY_BRANCH
+        if (weights[index] > 0.001h)
+        {
+            half4 texel = SampleLoogaAlbedo(uvs[index], setup.layer, projection.dx * scale, projection.dy * scale);
+            luminance[index] = dot(texel.rgb, half3(0.2126h, 0.7152h, 0.0722h));
+            heights[index] = texel.a;
+            sampleCount++;
+        }
+    }
+    half3 blend = LoogaStochasticBlendWeights(weights, heights, (half)_LoogaSurfaceStochastic.z);
+    return clamp(dot(luminance, blend) / mean, 0.4h, 1.8h);
+}
+
+half LoogaResampleDetail(LoogaLayerSetup setup, LoogaProjection projection, inout uint sampleCount)
+{
+    half fade = LoogaDetailFade(projection, 1.0);
+    UNITY_BRANCH
+    if (fade <= 0.0h) return 1.0h;
+    // The smallest mip holds the mean colour of the layer.
+    half4 smallest = SAMPLE_TEXTURE2D_ARRAY_LOD(_LoogaAlbedoArray, sampler_LoogaAlbedoArray, float2(0.5, 0.5), setup.layer,
+        16.0);
+    half mean = max(dot(smallest.rgb, half3(0.2126h, 0.7152h, 0.0722h)), 0.004h);
+    sampleCount++;
+    half blend = setup.resampleAlbedoBlend * fade;
+    half detail = lerp(1.0h, LoogaDetailLuminance(setup, projection, setup.resampleScale, mean, sampleCount), blend);
+    half secondFade = LoogaResampleOctaves() > 1 ? LoogaDetailFade(projection, setup.resampleScale) : 0.0h;
+    UNITY_BRANCH
+    if (secondFade > 0.0h)
+    {
+        half second = LoogaDetailLuminance(setup, projection, setup.resampleScale * setup.resampleScale, mean, sampleCount);
+        detail *= lerp(1.0h, second, setup.resampleAlbedoBlend * secondFade);
+    }
+    return detail;
+}
+
+half2 LoogaDetailNormal(LoogaLayerSetup setup, LoogaProjection projection, float scale, inout uint sampleCount)
+{
+    float2 uvs[3];
+    half3 weights;
+    PrepareLoogaDetail(setup, projection.uv * scale, uvs, weights);
+    half2 normal = 0;
+    half total = max(dot(weights, 1.0h), 1e-3h);
+    [unroll]
+    for (int index = 0; index < 3; index++)
+    {
+        UNITY_BRANCH
+        if (weights[index] > 0.001h)
+        {
+            normal += SampleLoogaMaterial(uvs[index], setup.layer, projection.dx * scale, projection.dy * scale,
+                sampleCount).normalXY * weights[index];
+        }
+    }
+    return normal / total;
+}
+
 // Samples the albedo of one layer on one projection, with stochastic sampling when the layer uses it, and the
 // distance resample. The final stochastic weights are an output, so the material samples use the same blend.
 half4 SampleLoogaProjectionAlbedo(LoogaLayerSetup setup, LoogaProjection uvs, out half3 stochasticWeights,
@@ -625,7 +733,11 @@ half4 SampleLoogaProjectionAlbedo(LoogaLayerSetup setup, LoogaProjection uvs, ou
 
     // Distance resample before the colour adjustments, so both samples get the same adjustments.
     UNITY_BRANCH
-    if (setup.resampleAlbedoBlend > 0)
+    if (setup.resampleAlbedoBlend > 0 && IsLoogaDetailResample())
+    {
+        albedo.rgb *= LoogaResampleDetail(setup, uvs, sampleCount);
+    }
+    else if (setup.resampleAlbedoBlend > 0)
     {
         half4 farSample = SampleLoogaAlbedo(uvs.uv * setup.resampleScale, setup.layer, uvs.dx * setup.resampleScale,
             uvs.dy * setup.resampleScale);
@@ -665,7 +777,26 @@ void AddLoogaProjectionMaterial(inout LoogaLayerMaterial material, LoogaLayerSet
     }
 
     UNITY_BRANCH
-    if (setup.resampleNormalBlend > 0)
+    if (setup.resampleNormalBlend > 0 && IsLoogaDetailResample())
+    {
+        // The larger shapes add to the near normal. A larger copy of the same slopes has the same slopes.
+        half fade = LoogaDetailFade(uvs, 1.0);
+        half secondFade = LoogaResampleOctaves() > 1 ? LoogaDetailFade(uvs, setup.resampleScale) : 0.0h;
+        half2 larger = 0;
+        UNITY_BRANCH
+        if (fade > 0.0h)
+        {
+            larger = LoogaDetailNormal(setup, uvs, setup.resampleScale, sampleCount) * fade;
+        }
+        UNITY_BRANCH
+        if (secondFade > 0.0h)
+        {
+            larger += LoogaDetailNormal(setup, uvs, setup.resampleScale * setup.resampleScale, sampleCount) * secondFade;
+        }
+        data.normalXY += larger * setup.resampleNormalBlend;
+        data.normalXY *= min(1.0h, 0.98h / max(length(data.normalXY), 1e-3h));
+    }
+    else if (setup.resampleNormalBlend > 0)
     {
         LoogaMaterialData farData = SampleLoogaMaterial(uvs.uv * setup.resampleScale, setup.layer,
             uvs.dx * setup.resampleScale, uvs.dy * setup.resampleScale, sampleCount);

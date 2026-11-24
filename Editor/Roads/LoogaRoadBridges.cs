@@ -208,7 +208,13 @@ namespace LoogaSoft.Terrain.Roads.Editor
         /// </summary>
         public static List<RockFaceOpening> Openings(LoogaRoadNetwork network, LoogaRockFace face)
         {
-            return Openings(network, face, Plan(network, false, out Transform _));
+            return Openings(network, face.Spline, face.Settings, Plan(network, false, out Transform _));
+        }
+
+        /// <summary>The openings of a cliff wall, for its kit style.</summary>
+        public static List<RockFaceOpening> Openings(LoogaRoadNetwork network, LoogaCliffWall wall)
+        {
+            return Openings(network, wall.Spline, wall.Settings, Plan(network, false, out Transform _));
         }
         #endregion
 
@@ -488,8 +494,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 " m below the deck tops.";
         }
 
-        // Gives the rock faces under the rock face root of the network an opening for each deck that passes their
-        // rock. Returns the number of changed faces. A changed face builds again.
+        // Gives the rock faces and kit walls under the rock face root of the network an opening for each deck that
+        // passes their rock. Returns the number of changed faces and walls. A changed face or wall builds again.
         private static int UpdateOpenings(LoogaRoadNetwork network, List<BridgePlan> plans, bool undo)
         {
             Transform root = network.RockFaceRoot;
@@ -497,7 +503,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
             int changed = 0;
             foreach (LoogaRockFace face in root.GetComponentsInChildren<LoogaRockFace>())
             {
-                List<RockFaceOpening> openings = Openings(network, face, plans);
+                List<RockFaceOpening> openings = Openings(network, face.Spline, face.Settings, plans);
                 if (face.Openings.Count == openings.Count && openings.All(opening => face.Openings.Contains(opening)))
                 {
                     continue;
@@ -508,18 +514,27 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 face.RequestBuild();
                 changed++;
             }
+            foreach (LoogaCliffWall wall in root.GetComponentsInChildren<LoogaCliffWall>())
+            {
+                if (wall.Style != CliffWallStyle.Kit) continue;
+                List<RockFaceOpening> openings = Openings(network, wall.Spline, wall.Settings, plans);
+                if (undo) Undo.RecordObject(wall, "Cliff wall bridge openings");
+                if (!wall.SetOpenings(openings)) continue;
+                EditorUtility.SetDirty(wall);
+                changed++;
+            }
             return changed;
         }
 
-        // The bridge decks that pass the rock of a face: the deck line from end marker to end marker, lowered under
+        // The bridge decks that pass the rock along a spline: the deck line from end marker to end marker, lowered under
         // the deck and extended past both ends under the road.
-        private static List<RockFaceOpening> Openings(LoogaRoadNetwork network, LoogaRockFace face,
-            List<BridgePlan> plans)
+        private static List<RockFaceOpening> Openings(LoogaRoadNetwork network, SplineContainer spline,
+            RockFaceSettings settings, List<BridgePlan> plans)
         {
             var openings = new List<RockFaceOpening>();
-            if (!face.Spline) return openings;
-            Bounds bounds = SplineBounds(face.Spline);
-            bounds.Expand(2f * (face.Settings.SearchOutward + face.Settings.SearchInward));
+            if (!spline) return openings;
+            Bounds bounds = SplineBounds(spline);
+            bounds.Expand(2f * (settings.SearchOutward + settings.SearchInward));
             var faceBox = new Bounds(new Vector3(bounds.center.x, 0f, bounds.center.z),
                 new Vector3(bounds.size.x, 0f, bounds.size.z));
             foreach (BridgePlan plan in plans)
@@ -536,7 +551,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 if (!box.Intersects(faceBox)) continue;
                 openings.Add(new RockFaceOpening(a, b, plan.HalfWidth + OpeningMargin));
             }
-            if (face.Settings.ClearRoads)
+            if (settings.ClearRoads)
             {
                 AddRoadOpenings(network, faceBox, openings);
             }

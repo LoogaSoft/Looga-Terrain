@@ -29,6 +29,7 @@ namespace LoogaSoft.Terrain.Geology
         // Tilts of the views away from the side opposite the cut, in degrees.
         private static readonly float[] ViewTilts = { 22f, 42f };
         private const int ViewTurns = 8;
+        private const int UprightTurns = 8;
         // Cells across the longest side of a surface map.
         private const float MapCells = 44f;
         // Largest share of the front of a view that can be cut or stretched.
@@ -44,6 +45,8 @@ namespace LoogaSoft.Terrain.Geology
 
         public GameObject Prefab;
         public Vector3[] Vertices;
+        // The triangle corners of the map detail level, three for each triangle, in prefab space.
+        public Vector3[] Corners;
         public Vector3 Min;
         public Vector3 Max;
         public float Longest;
@@ -51,18 +54,40 @@ namespace LoogaSoft.Terrain.Geology
         public Vector3 CutDirection;
         public float CutShare;
         public View[] Views;
+        // The sides that the piece shows when it stands upright.
+        public View[] Uprights;
 
-        /// <summary>Reads the prefabs. Prefabs without meshes are left out.</summary>
+        // The pieces of the last reads, until their prefabs change. Editor only.
+        private static readonly Dictionary<GameObject, (Hash128 Version, CliffWallKitPiece Piece)> Known = new();
+
+        /// <summary>Reads the prefabs. Prefabs without meshes are left out. Main thread.</summary>
         internal static List<CliffWallKitPiece> Read(List<GameObject> prefabs)
         {
             var pieces = new List<CliffWallKitPiece>();
             foreach (GameObject prefab in prefabs)
             {
                 if (!prefab) continue;
-                CliffWallKitPiece piece = ReadPrefab(prefab);
-                if (piece != null) pieces.Add(piece);
+                Hash128 version = Version(prefab);
+                if (!version.isValid || !Known.TryGetValue(prefab, out (Hash128 Version, CliffWallKitPiece Piece) known) ||
+                    known.Version != version)
+                {
+                    known = (version, ReadPrefab(prefab));
+                    Known[prefab] = known;
+                }
+                if (known.Piece != null) pieces.Add(known.Piece);
             }
             return pieces;
+        }
+
+        // The state of a prefab asset and its meshes. Not valid in a player and for a scene object.
+        internal static Hash128 Version(GameObject prefab)
+        {
+#if UNITY_EDITOR
+            string path = UnityEditor.AssetDatabase.GetAssetPath(prefab);
+            return string.IsNullOrEmpty(path) ? default : UnityEditor.AssetDatabase.GetAssetDependencyHash(path);
+#else
+            return default;
+#endif
         }
 
         private static CliffWallKitPiece ReadPrefab(GameObject prefab)
@@ -128,7 +153,10 @@ namespace LoogaSoft.Terrain.Geology
             }
             if (points.Count == 0) return null;
 
-            var piece = new CliffWallKitPiece { Prefab = prefab, Vertices = surface.ToArray() };
+            var piece = new CliffWallKitPiece
+            {
+                Prefab = prefab, Vertices = surface.ToArray(), Corners = points.ToArray()
+            };
             piece.Min = points[0];
             piece.Max = points[0];
             foreach (Vector3 point in points)
@@ -141,6 +169,7 @@ namespace LoogaSoft.Terrain.Geology
             piece.CutShare = totalArea > 0f ? cutArea / totalArea : 0f;
             piece.CutDirection = piece.CutShare >= SmallestCut ? cutDirection.normalized : Vector3.zero;
             piece.Views = BuildViews(piece, points, hidden);
+            piece.Uprights = BuildUprights(piece, points, hidden);
             return piece;
         }
 
@@ -251,7 +280,8 @@ namespace LoogaSoft.Terrain.Geology
             float bestShare = float.MaxValue;
             foreach (Vector3 direction in directions)
             {
-                View view = BuildView(direction, piece.Longest, points, hidden, out float share);
+                View view = BuildView(Quaternion.FromToRotation(direction, Vector3.forward), piece.Longest, points, hidden,
+                    out float share);
                 if (share <= HiddenLimit) views.Add(view);
                 if (share >= bestShare) continue;
                 bestShare = share;
@@ -261,11 +291,26 @@ namespace LoogaSoft.Terrain.Geology
             return views.ToArray();
         }
 
-        // Rasterizes the mesh from a direction: the nearest and the farthest surface over each XY cell.
-        private static View BuildView(Vector3 direction, float longest, List<Vector3> points, List<bool> hidden,
+        // The sides around the vertical axis without cut or stretched surface.
+        private static View[] BuildUprights(CliffWallKitPiece piece, List<Vector3> points, List<bool> hidden)
+        {
+            var views = new List<View>();
+            for (int turn = 0; turn < UprightTurns; turn++)
+            {
+                View view = BuildView(Quaternion.Euler(0f, turn * 360f / UprightTurns, 0f), piece.Longest, points, hidden,
+                    out float share);
+                if (share <= HiddenLimit)
+                {
+                    views.Add(view);
+                }
+            }
+            return views.ToArray();
+        }
+
+        // Rasterizes the turned mesh from the front: the nearest and the farthest surface over each XY cell.
+        private static View BuildView(Quaternion rotation, float longest, List<Vector3> points, List<bool> hidden,
             out float hiddenShare)
         {
-            Quaternion rotation = Quaternion.FromToRotation(direction, Vector3.forward);
             var turned = new Vector3[points.Count];
             Vector3 min = new(float.MaxValue, float.MaxValue, float.MaxValue);
             Vector3 max = new(float.MinValue, float.MinValue, float.MinValue);

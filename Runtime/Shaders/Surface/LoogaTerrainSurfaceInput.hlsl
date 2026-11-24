@@ -50,8 +50,9 @@ CBUFFER_START(UnityPerMaterial)
     float4 _LoogaControlNoise;       // x frequency per meter, y offset in meters
     float4 _LoogaResample;           // x UV scale, y fade start, z fade end, w fade mode (0 cross-fade, 1 noise, 2 constant)
     float4 _LoogaResampleBlend;      // x albedo strength, y normal strength, z albedo blend (0 linear, 1 overlay,
-                                     // 2 lighter colour), w noise frequency per meter
-    float4 _LoogaResampleNoise;      // x noise strength
+                                     // 2 lighter colour, 3 detail), w noise frequency per meter
+    float4 _LoogaResampleNoise;      // x noise strength, y octaves of the detail blend,
+                                     // z log2 of the array size, w scale of the texture footprint (mip bias)
     float4 _LoogaTriplanar;          // x enabled, y weight exponent, z cosine of the gate start slope, w of the gate end slope
     float4 _LoogaTriplanar2;         // x mode (0 plain, 1 height blended), y height blend contrast, z face normal
                                      // threshold (1 - cos, 1 = off), w face normal blend range

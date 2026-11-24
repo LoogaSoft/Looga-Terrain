@@ -23,6 +23,9 @@ namespace LoogaSoft.Terrain.Stamps
         /// then leaves the stamp out.</summary>
         public virtual bool IsReady => true;
 
+        /// <summary>False for a stamp that reads no neighbour heights. Its tiles then need no border rings.</summary>
+        internal virtual bool ReadsNeighbours => true;
+
         /// <summary>World XZ rectangle where the stamp can change the heights.</summary>
         protected abstract Rect GetArea();
 

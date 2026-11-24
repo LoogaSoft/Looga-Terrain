@@ -32,7 +32,7 @@ namespace LoogaSoft.Terrain.Stamps
 
     /// <summary>
     /// Builds the placement field map of one tile on the CPU: R = <see cref="TerrainField.Canopy"/>, G =
-    /// <see cref="TerrainField.ObjectFootDistance"/> in metres. The map comes from the placements of the field sources on
+    /// <see cref="TerrainField.ObjectFootDistance"/> in metres, B = <see cref="TerrainField.Undergrowth"/>. The map comes from the placements of the field sources on
     /// the tile and around it. Texel centres are at tile UV (i + 0.5) / size, like the other field maps. The map stays
     /// valid until the next build or <see cref="Dispose"/>.
     /// </summary>
@@ -50,6 +50,8 @@ namespace LoogaSoft.Terrain.Stamps
         // A crown is full inside CanopyInner x radius and ends at CanopyOuter x radius.
         private const float CanopyInner = 0.5f;
         private const float CanopyOuter = 1.2f;
+        // Distance in metres past a plant where the undergrowth field ends.
+        private const float UndergrowthFade = 1.5f;
         // Field texels are about this size, in metres.
         private const float TargetCell = 1f;
         // Share of the mesh height from the bottom whose vertices give the footprint radius.
@@ -107,8 +109,8 @@ namespace LoogaSoft.Terrain.Stamps
             }
 
             var discs = new NativeList<float4>(1024, Allocator.TempJob);
-            var values = new NativeArray<float2>(size * size, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            var output = new NativeArray<half2>(size * size, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+            var values = new NativeArray<float3>(size * size, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+            var output = new NativeArray<half4>(size * size, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
             try
             {
                 int count = 0;
@@ -117,11 +119,15 @@ namespace LoogaSoft.Terrain.Stamps
                     if (!stamp || !stamp.IsFieldSource) continue;
                     if (stamp.GivesCanopy)
                     {
-                        count += AddDiscs(stamp, sources, tileRect, cell, true, discs);
+                        count += AddDiscs(stamp, sources, tileRect, cell, CrownDisc, discs);
                     }
                     if (stamp.GivesFootprint)
                     {
-                        count += AddDiscs(stamp, sources, tileRect, cell, false, discs);
+                        count += AddDiscs(stamp, sources, tileRect, cell, FootprintDisc, discs);
+                    }
+                    if (stamp.GivesUndergrowth)
+                    {
+                        count += AddDiscs(stamp, sources, tileRect, cell, UndergrowthDisc, discs);
                     }
                 }
                 new RasterJob
@@ -135,7 +141,7 @@ namespace LoogaSoft.Terrain.Stamps
                 if (!_map || _map.width != size)
                 {
                     Dispose();
-                    _map = new Texture2D(size, size, TextureFormat.RGHalf, false, true)
+                    _map = new Texture2D(size, size, TextureFormat.RGBAHalf, false, true)
                     {
                         name = "Looga Placement Fields",
                         hideFlags = HideFlags.HideAndDontSave,
@@ -157,9 +163,17 @@ namespace LoogaSoft.Terrain.Stamps
             return _map;
         }
 
-        // Adds the crown or footprint discs of the placements of a source near the tile. Canopy discs reach CanopyOuter x
-        // radius, footprint discs the foot reach past the radius.
-        private int AddDiscs(LoogaObjectStamp stamp, PlacementFieldSources sources, Rect tileRect, float cell, bool canopy,
+        private const float CrownDisc = 0f;
+        private const float FootprintDisc = 1f;
+        private const float UndergrowthDisc = 2f;
+
+        // Distance from the centre of a disc at which it ends, in the unit of the radius and the reaches.
+        private static float DiscReach(float kind, float radius, float footReach, float fade) =>
+            kind == CrownDisc ? radius * CanopyOuter : radius + (kind == FootprintDisc ? footReach : fade);
+
+        // Adds the discs of the placements of a source near the tile. Canopy discs reach CanopyOuter x radius, footprint
+        // discs the foot reach past the radius, undergrowth discs the fade past the radius.
+        private int AddDiscs(LoogaObjectStamp stamp, PlacementFieldSources sources, Rect tileRect, float cell, float kind,
             NativeList<float4> discs)
         {
             int count = 0;
@@ -172,24 +186,27 @@ namespace LoogaSoft.Terrain.Stamps
                     GameObject prefab = stamp.Prototypes[p].Prefab;
                     if (!prefab || lists[p].Count == 0) continue;
                     Vector2 radii = MeasureRadii(prefab);
-                    float baseRadius = (canopy ? radii.x : radii.y) * stamp.FieldRadiusScale;
+                    float baseRadius = (kind == FootprintDisc ? radii.y : radii.x) * stamp.FieldRadiusScale;
                     if (baseRadius <= 0f) continue;
                     foreach (StampPlacements.Placement placement in lists[p])
                     {
                         float radius = baseRadius * Mathf.Max(Mathf.Abs(placement.Scale.x), Mathf.Abs(placement.Scale.z));
-                        float reach = canopy ? radius * CanopyOuter : radius + FootReach;
+                        float reach = DiscReach(kind, radius, FootReach, UndergrowthFade);
                         Vector3 position = placement.Position;
                         if (position.x + reach < tileRect.xMin || position.x - reach > tileRect.xMax ||
                             position.z + reach < tileRect.yMin || position.z - reach > tileRect.yMax) continue;
                         // Texel space: texel i has its centre at i.
                         discs.Add(new float4((position.x - tileRect.xMin) / cell - 0.5f,
-                            (position.z - tileRect.yMin) / cell - 0.5f, radius / cell, canopy ? 0f : 1f));
+                            (position.z - tileRect.yMin) / cell - 0.5f, radius / cell, kind));
                         count++;
                     }
                 }
             }
             return count;
         }
+
+        /// <summary>Radius of a prefab in prefab units: of its whole width (x) and of its base (y).</summary>
+        internal Vector2 Radii(GameObject prefab) => MeasureRadii(prefab);
 
         // Crown radius = largest horizontal half size of the LOD 0 mesh bounds. Footprint radius = largest horizontal
         // distance from the pivot of the vertices in the lowest quarter of the mesh height, at most FootprintHeight
@@ -291,10 +308,10 @@ namespace LoogaSoft.Terrain.Stamps
         [BurstCompile(CompileSynchronously = true)]
         private struct RasterJob : IJob
         {
-            // x, y = centre in texels, z = radius in texels, w = 0 for a crown or 1 for a footprint.
+            // x, y = centre in texels, z = radius in texels, w = kind of the disc.
             [ReadOnly] public NativeArray<float4> Discs;
-            public NativeArray<float2> Values;
-            public NativeArray<half2> Output;
+            public NativeArray<float3> Values;
+            public NativeArray<half4> Output;
             public int Size;
             public float Cell;
 
@@ -302,14 +319,14 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 for (int i = 0; i < Values.Length; i++)
                 {
-                    Values[i] = new float2(0f, FootReach);
+                    Values[i] = new float3(0f, FootReach, 0f);
                 }
                 for (int d = 0; d < Discs.Length; d++)
                 {
                     float4 disc = Discs[d];
-                    bool canopy = disc.w < 0.5f;
+                    float kind = disc.w;
                     float radius = disc.z;
-                    float reach = canopy ? radius * CanopyOuter : radius + FootReach / Cell;
+                    float reach = DiscReach(kind, radius, FootReach / Cell, UndergrowthFade / Cell);
                     int xMin = math.max(0, (int)math.floor(disc.x - reach));
                     int xMax = math.min(Size - 1, (int)math.ceil(disc.x + reach));
                     int zMin = math.max(0, (int)math.floor(disc.y - reach));
@@ -325,10 +342,14 @@ namespace LoogaSoft.Terrain.Stamps
                             float dx = x - disc.x;
                             float distance = math.sqrt(dx * dx + dz * dz);
                             if (distance > reach) continue;
-                            float2 value = Values[row + x];
-                            if (canopy)
+                            float3 value = Values[row + x];
+                            if (kind == CrownDisc)
                             {
                                 value.x = math.max(value.x, math.smoothstep(outer, inner, distance));
+                            }
+                            else if (kind == UndergrowthDisc)
+                            {
+                                value.z = math.max(value.z, math.smoothstep(reach, radius, distance));
                             }
                             else
                             {
@@ -340,7 +361,7 @@ namespace LoogaSoft.Terrain.Stamps
                 }
                 for (int i = 0; i < Values.Length; i++)
                 {
-                    Output[i] = new half2(Values[i]);
+                    Output[i] = new half4(new half3(Values[i]), half.zero);
                 }
             }
         }

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading;
 using UnityEngine;
 
 namespace LoogaSoft.Terrain.Geology
@@ -9,9 +10,9 @@ namespace LoogaSoft.Terrain.Geology
     /// profiles of the views that it can show (see <see cref="CliffWallKitPiece"/>), so the builder buries its cut side in
     /// the terrain and can turn it many ways. The long axis of each piece follows the bedding of the wall, which changes
     /// slowly along the wall, and parts of the wall stand out as buttresses. Foot boulders lie on the ground in front of
-    /// the face, with their cut side down.
+    /// the face, with their cut side down. The stacked layout is in CliffWallKitBuilder.Stacked.cs.
     /// </summary>
-    internal static class CliffWallKitBuilder
+    internal static partial class CliffWallKitBuilder
     {
         /// <summary>One copy of a kit prefab, in world space.</summary>
         internal struct Placement
@@ -34,6 +35,8 @@ namespace LoogaSoft.Terrain.Geology
             public int FootStep;
             public float Lean;
             public bool Active;
+            // Section of the wall. The blocks of a section depend only on the spline and the terrain near it.
+            public int Section;
         }
 
         // The terrain face by column and by meter of height. Face is the distance of the face in front of the spline.
@@ -70,15 +73,30 @@ namespace LoogaSoft.Terrain.Geology
             public float Depth;
             public float PivotHeight;
             public float Score;
+            // Only the stacked layout sets the values below.
+            public bool Flipped;
+            public float Height;
+            public float Width;
+            public float NewArea;
         }
 
         private const float ColumnSpacing = 0.25f;
         // Distance on both sides of the spline that decides the drop side, in meters.
         private const float DropSideReach = 6f;
+        private static readonly float[] DropSideReaches = { 6f, 20f, 40f };
+        // Distance on both sides along the spline that decides the drop side of a column in the stacked layout, in meters.
+        private const float DropSideWindow = 24f;
         // Height of a map cell, in meters. The cells are as wide as the columns, so gaps this small still show in the map.
         private const float CellSize = 0.25f;
         // Least distance of the front of a piece in front of the face where it covers the face, in meters.
         private const float CoverMargin = 0.05f;
+        // Distance on both sides along the spline that gives the rim and the foot of a column in the stacked layout, and
+        // the shortest face, in meters.
+        private const float FaceSmoothing = 5f;
+        private const float ShortestRun = 10f;
+        // A run shorter than the long run, in meters, must reach this share of the median height of the wall.
+        private const float LongRun = 60f;
+        private const float ScrapShare = 0.35f;
         // Share of the back of a piece that may stay in front of the face.
         private const float ExposedShare = 0.04f;
         // Share of the front of a piece that may stand past the largest distance from the face.
@@ -112,30 +130,48 @@ namespace LoogaSoft.Terrain.Geology
         private const float ReliefHeight = 15f;
 
         /// <summary>Adds the placements of the wall pieces and the foot boulders along the spline points.</summary>
+        /// <param name="sections">Section key of each point, for the stacked layout. Null gives one section.</param>
+        /// <param name="openings">Passages where the pieces stay below a height limit. Scatter ignores them.</param>
+        /// <param name="cancel">Stops the stacked layout. The result is then not complete.</param>
         /// <returns>The share of the terrain face that the wall pieces cover, from 0 to 1.</returns>
-        internal static float Build(Vector3[] points, bool closed, RockFaceSettings settings, CliffWallKit kit,
-            List<CliffWallKitPiece> pieces, List<CliffWallKitPiece> footPieces, TerrainHeightSampler terrain,
-            List<Placement> result)
+        internal static float Build(Vector3[] points, int[] sections, bool closed, RockFaceSettings settings, CliffWallKit kit,
+            List<CliffWallKitPiece> pieces, List<CliffWallKitPiece> footPieces,
+            IReadOnlyList<RockFaceOpening> openings, TerrainHeightSampler terrain, List<Placement> result,
+            CancellationToken cancel = default)
         {
             if (pieces.Count == 0 && footPieces.Count == 0) return 0f;
             int steps = Mathf.CeilToInt((settings.SearchInward + settings.SearchOutward) / settings.ProfileStep) + 1;
-            Column[] columns = BuildFrame(points, closed, settings, kit, terrain, steps, out float[] profiles);
+            Column[] columns = BuildFrame(points, sections, closed, settings, kit, terrain, steps, out float[] profiles);
             if (columns == null) return 0f;
             var random = new System.Random(kit.Seed);
             FaceMap map = BuildMap(columns, profiles, steps, settings, closed);
-            if (pieces.Count > 0) FillFace(map, columns, kit, pieces, random, result);
+            if (pieces.Count > 0)
+            {
+                if (kit.Layout == CliffWallKitLayout.Stacked)
+                {
+                    FillStacked(map, columns, kit, pieces, openings, result, cancel);
+                }
+                else
+                {
+                    FillFace(map, columns, kit, pieces, random, result);
+                }
+            }
             if (footPieces.Count > 0 && kit.FootSpacing > 0f)
             {
-                PlaceFootBoulders(columns, profiles, steps, settings, kit, footPieces, terrain, random, result);
+                PlaceFootBoulders(columns, settings, kit, footPieces, openings, terrain, random, result);
             }
             return map.NeededCount > 0 ? (float)map.CoveredCount / map.NeededCount : 0f;
         }
 
         #region Face Frame
         // Columns every half meter along the spline, each with the terrain profile across the cliff.
-        private static Column[] BuildFrame(Vector3[] points, bool closed, RockFaceSettings settings, CliffWallKit kit,
-            TerrainHeightSampler terrain, int steps, out float[] profiles)
+        private static Column[] BuildFrame(Vector3[] points, int[] sections, bool closed, RockFaceSettings settings,
+            CliffWallKit kit, TerrainHeightSampler terrain, int steps, out float[] profiles)
         {
+            bool stacked = kit.Layout == CliffWallKitLayout.Stacked;
+            float lowest = stacked ? Mathf.Min(kit.EndFaceHeight, settings.MinimumFaceHeight) : settings.MinimumFaceHeight;
+            // Flat samples that a bench can have inside a face.
+            int bench = stacked ? Mathf.FloorToInt(settings.BenchTolerance / settings.ProfileStep) : 0;
             float pointSpacing = Vector3.Distance(points[0], points[1]);
             int stride = Mathf.Max(1, Mathf.RoundToInt(ColumnSpacing / Mathf.Max(0.01f, pointSpacing)));
             int count = (points.Length - 1) / stride + 1;
@@ -153,10 +189,18 @@ namespace LoogaSoft.Terrain.Geology
                 {
                     Origin = new Vector3(points[point].x, 0f, points[point].z),
                     Tangent = tangent,
-                    Outward = new Vector3(tangent.z, 0f, -tangent.x)
+                    Outward = new Vector3(tangent.z, 0f, -tangent.x),
+                    Section = sections != null ? sections[point] : 0
                 };
             }
-            ChooseDropSide(columns, settings, terrain);
+            if (stacked && settings.DropSide == RockFaceDropSide.Auto)
+            {
+                ChooseLocalDropSides(columns, closed, terrain);
+            }
+            else
+            {
+                ChooseDropSide(columns, settings, terrain);
+            }
 
             float minimumDrop = Mathf.Tan(settings.FaceAngle * Mathf.Deg2Rad) * settings.ProfileStep;
             float shoulderDrop = Mathf.Tan(kit.ShoulderAngle * Mathf.Deg2Rad) * settings.ProfileStep;
@@ -177,6 +221,7 @@ namespace LoogaSoft.Terrain.Geology
                 int bestEnd = -1;
                 float bestDrop = 0f;
                 int runStart = -1;
+                int runEnd = -1;
                 for (int step = 1; step <= steps; step++)
                 {
                     bool steep = step < steps && !float.IsNaN(profiles[offset + step]) &&
@@ -186,18 +231,23 @@ namespace LoogaSoft.Terrain.Geology
                     {
                         runStart = step - 1;
                     }
-                    if (steep || runStart < 0) continue;
-                    float drop = profiles[offset + runStart] - profiles[offset + step - 1];
+                    if (steep)
+                    {
+                        runEnd = step;
+                    }
+                    bool last = step == steps || float.IsNaN(profiles[offset + step]);
+                    if (runStart < 0 || steep && !last || !last && step - runEnd < bench) continue;
+                    float drop = profiles[offset + runStart] - profiles[offset + runEnd];
                     if (drop > bestDrop)
                     {
                         bestDrop = drop;
                         bestStart = runStart;
-                        bestEnd = step - 1;
+                        bestEnd = runEnd;
                     }
                     runStart = -1;
                 }
                 float share = count > 1 ? index / (float)(count - 1) : 0f;
-                if (bestDrop < settings.MinimumFaceHeight || RockFaceBuilder.IsExcluded(share, settings)) continue;
+                if (bestDrop < lowest || RockFaceBuilder.IsExcluded(share, settings)) continue;
                 float faceRise = profiles[offset + bestStart] - profiles[offset + bestEnd];
                 float faceRun = (bestEnd - bestStart) * settings.ProfileStep;
                 column.Lean = Mathf.Atan2(faceRun, Mathf.Max(0.01f, faceRise)) * Mathf.Rad2Deg;
@@ -213,7 +263,152 @@ namespace LoogaSoft.Terrain.Geology
                 column.FootHeight = profiles[offset + bestEnd];
                 active++;
             }
+            if (stacked)
+            {
+                SmoothFace(columns, closed, profiles, steps, settings.ProfileStep);
+                active = RemoveSmallRuns(columns, closed, settings.MinimumFaceHeight);
+            }
             return active > 0 ? columns : null;
+        }
+
+        // Gives each column the median rim and foot of the columns near it. A column is active when most of them are. So
+        // single columns that find another face, or no face, do not make gaps or lone stacks.
+        private static void SmoothFace(Column[] columns, bool closed, float[] profiles, int steps, float profileStep)
+        {
+            int count = columns.Length;
+            int reach = Mathf.Min(Mathf.RoundToInt(FaceSmoothing / ColumnSpacing), count / 4);
+            var source = (Column[])columns.Clone();
+            var rims = new List<int>();
+            var feet = new List<int>();
+            for (int index = 0; index < count; index++)
+            {
+                rims.Clear();
+                feet.Clear();
+                int tested = 0;
+                for (int step = -reach; step <= reach; step += 2)
+                {
+                    int near = index + step;
+                    if (closed) near = (near + count) % count;
+                    if (near < 0 || near >= count) continue;
+                    tested++;
+                    // The profile of the other side of the spline has other steps.
+                    if (!source[near].Active || Vector3.Dot(source[near].Outward, source[index].Outward) < 0f) continue;
+                    rims.Add(source[near].RimStep);
+                    feet.Add(source[near].FootStep);
+                }
+                ref Column column = ref columns[index];
+                column.Active = rims.Count * 2 > tested;
+                if (!column.Active) continue;
+                rims.Sort();
+                feet.Sort();
+                int rim = rims[rims.Count / 2];
+                int foot = feet[feet.Count / 2];
+                int offset = index * steps;
+                float rimHeight = profiles[offset + rim];
+                float footHeight = profiles[offset + foot];
+                if (foot <= rim || float.IsNaN(rimHeight) || float.IsNaN(footHeight) || rimHeight <= footHeight)
+                {
+                    column.Active = false;
+                    continue;
+                }
+                column.RimStep = rim;
+                column.FootStep = foot;
+                column.RimHeight = rimHeight;
+                column.FootHeight = footHeight;
+                if (!source[index].Active)
+                {
+                    column.Lean = Mathf.Atan2((foot - rim) * profileStep, rimHeight - footHeight) * Mathf.Rad2Deg;
+                }
+            }
+        }
+
+        // Turns off the runs of columns that do not reach the minimum face height or are short. Returns the number of
+        // active columns.
+        private static int RemoveSmallRuns(Column[] columns, bool closed, float minimumHeight)
+        {
+            int count = columns.Length;
+            // A run can pass the start of a closed spline, so the search starts at an inactive column.
+            int first = 0;
+            if (closed)
+            {
+                while (first < count && columns[first].Active) first++;
+                if (first == count) return count;
+            }
+            // A scrap of steep ground beside a tall wall is not a part of the wall.
+            var heights = new List<float>();
+            foreach (Column column in columns)
+            {
+                if (column.Active) heights.Add(column.RimHeight - column.FootHeight);
+            }
+            heights.Sort();
+            float scrapHeight = heights.Count > 0 ? heights[heights.Count / 2] * ScrapShare : 0f;
+            int active = 0;
+            int runStart = -1;
+            float tallest = 0f;
+            for (int step = 0; step <= count; step++)
+            {
+                int index = (first + step) % count;
+                if (step < count && columns[index].Active)
+                {
+                    if (runStart < 0)
+                    {
+                        runStart = step;
+                        tallest = 0f;
+                    }
+                    tallest = Mathf.Max(tallest, columns[index].RimHeight - columns[index].FootHeight);
+                    continue;
+                }
+                if (runStart < 0) continue;
+                float length = (step - runStart) * ColumnSpacing;
+                if (tallest < minimumHeight || length < ShortestRun || length < LongRun && tallest < scrapHeight)
+                {
+                    for (int low = runStart; low < step; low++)
+                    {
+                        columns[(first + low) % count].Active = false;
+                    }
+                }
+                else
+                {
+                    active += step - runStart;
+                }
+                runStart = -1;
+            }
+            return active;
+        }
+
+        // Each column drops to the lower side of the spline near it.
+        private static void ChooseLocalDropSides(Column[] columns, bool closed, TerrainHeightSampler terrain)
+        {
+            int count = columns.Length;
+            var sums = new float[count + 1];
+            for (int index = 0; index < count; index++)
+            {
+                Column column = columns[index];
+                float vote = 0f;
+                // The rim can be in front of the spline, so the far heights also count.
+                foreach (float distance in DropSideReaches)
+                {
+                    Vector3 right = column.Origin + column.Outward * distance;
+                    Vector3 left = column.Origin - column.Outward * distance;
+                    if (terrain.TrySampleHeight(right.x, right.z, out float rightHeight) &&
+                        terrain.TrySampleHeight(left.x, left.z, out float leftHeight))
+                    {
+                        vote += leftHeight - rightHeight;
+                    }
+                }
+                sums[index + 1] = sums[index] + vote;
+            }
+            int reach = Mathf.RoundToInt(DropSideWindow / ColumnSpacing);
+            for (int index = 0; index < count; index++)
+            {
+                float vote = sums[Mathf.Min(count, index + reach + 1)] - sums[Mathf.Max(0, index - reach)];
+                if (closed && index + reach + 1 > count) vote += sums[index + reach + 1 - count];
+                if (closed && index - reach < 0) vote += sums[count] - sums[count + index - reach];
+                if (vote < 0f)
+                {
+                    columns[index].Outward = -columns[index].Outward;
+                }
+            }
         }
 
         // The outward direction of all columns points to the lower side of the spline.
@@ -276,6 +471,8 @@ namespace LoogaSoft.Terrain.Geology
                 bottom = Mathf.Min(bottom, column.FootHeight);
                 top = Mathf.Max(top, column.RimHeight);
             }
+            // The rows keep their heights when the lowest foot changes.
+            bottom = Mathf.Floor(bottom / CellSize) * CellSize;
             var map = new FaceMap
             {
                 Columns = columns.Length,
@@ -582,9 +779,9 @@ namespace LoogaSoft.Terrain.Geology
         }
 
         // Boulders on the ground in front of the foot of the face.
-        private static void PlaceFootBoulders(Column[] columns, float[] profiles, int steps, RockFaceSettings settings,
-            CliffWallKit kit, List<CliffWallKitPiece> pieces, TerrainHeightSampler terrain, System.Random random,
-            List<Placement> result)
+        private static void PlaceFootBoulders(Column[] columns, RockFaceSettings settings, CliffWallKit kit,
+            List<CliffWallKitPiece> pieces, IReadOnlyList<RockFaceOpening> openings, TerrainHeightSampler terrain,
+            System.Random random, List<Placement> result)
         {
             float length = (columns.Length - 1) * ColumnSpacing;
             float u = Range(random, new Vector2(0f, kit.FootSpacing));
@@ -600,6 +797,7 @@ namespace LoogaSoft.Terrain.Geology
                 Vector3 position = column.Origin + column.Outward * distance +
                                    column.Tangent * Range(random, new Vector2(-1f, 1f));
                 if (!terrain.TrySampleHeight(position.x, position.z, out float ground)) continue;
+                if (ground + piece.Longest * scale > HeightLimit(openings, position.x, position.z)) continue;
                 // The cut side goes down into the ground.
                 Quaternion upright = piece.CutDirection == Vector3.zero
                     ? Quaternion.identity

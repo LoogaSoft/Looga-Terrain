@@ -126,8 +126,9 @@ namespace LoogaSoft.Terrain.Editor
                 int rock = 0;
                 foreach ((IGeneratedMeshSource source, string path, bool _) in checks)
                 {
-                    if (!(source is LoogaRockFace || source is LoogaRockFormation || source is LoogaCliffWall) ||
-                        !Files.ContainsValue(path))
+                    // A kit wall and a kit formation ship placements, not meshes.
+                    if (!(source is LoogaRockFace || source is LoogaRockFormation { Mode: not RockFormationMode.Kit } ||
+                            source is LoogaCliffWall { Style: CliffWallStyle.Procedural }) || !Files.ContainsValue(path))
                     {
                         continue;
                     }

@@ -243,21 +243,22 @@ namespace LoogaSoft.Terrain.Geology
         /// <summary>The key of the current state of a generator on a spline.</summary>
         public static Hash128 Key(Component owner, SplineContainer spline)
         {
-            var hash = new Hash128();
-            hash.Append(InstanceIds.Replace(EditorJsonUtility.ToJson(spline), string.Empty));
-            hash.Append(spline.transform.localToWorldMatrix.ToString("F4"));
-            return Key(owner, SplineRegion(spline), hash);
+            return Key(owner, SplineRegion(spline), SplineHash(spline));
+        }
+
+        /// <summary>
+        /// The key of the current state of a generator on a spline, without the terrain. A generator that checks the ground
+        /// itself uses it.
+        /// </summary>
+        public static Hash128 StateKey(Component owner, SplineContainer spline)
+        {
+            return StateKey(owner, SplineHash(spline));
         }
 
         /// <summary>The key of a generator with an own value for its other inputs, for the terrains of a region.</summary>
         public static Hash128 Key(Component owner, Rect region, Hash128 extra)
         {
-            var hash = new Hash128();
-            hash.Append(FormatVersion);
-            // The generator code, not the assembly version: a change of other package code keeps the files.
-            hash.Append(GeneratedReloadHandover.CodeVersion);
-            hash.Append(StateText(owner));
-            hash.Append(extra.ToString());
+            Hash128 hash = StateKey(owner, extra);
             foreach (UnityEngine.Terrain terrain in Terrains())
             {
                 TerrainData data = terrain.terrainData;
@@ -266,6 +267,25 @@ namespace LoogaSoft.Terrain.Geology
                 var rect = new Rect(position.x, position.z, data.size.x, data.size.z);
                 if (rect.Overlaps(region)) hash.Append(TerrainHash(data).ToString());
             }
+            return hash;
+        }
+
+        private static Hash128 StateKey(Component owner, Hash128 extra)
+        {
+            var hash = new Hash128();
+            hash.Append(FormatVersion);
+            // The generator code, not the assembly version: a change of other package code keeps the files.
+            hash.Append(GeneratedReloadHandover.CodeVersion);
+            hash.Append(StateText(owner));
+            hash.Append(extra.ToString());
+            return hash;
+        }
+
+        private static Hash128 SplineHash(SplineContainer spline)
+        {
+            var hash = new Hash128();
+            hash.Append(InstanceIds.Replace(EditorJsonUtility.ToJson(spline), string.Empty));
+            hash.Append(spline.transform.localToWorldMatrix.ToString("F4"));
             return hash;
         }
 

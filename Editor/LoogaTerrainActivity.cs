@@ -9,8 +9,8 @@ namespace LoogaSoft.Terrain.Editor
 {
     /// <summary>
     /// Shows terrain work as the "Looga Terrain" task in the editor progress bar: rock face builds, terrain tiles that
-    /// initialize or draw natively, and vegetation that loads or fell back to native foliage. All but the tiles drawn
-    /// natively are pending work for <see cref="LoogaActivity.LoadSettled"/>. Native foliage counts because the usual
+    /// initialize or draw natively, live rock parts (<see cref="LiveWork"/>), and vegetation that loads or fell back to
+    /// native foliage. All but the tiles drawn natively are pending work for <see cref="LoogaActivity.LoadSettled"/>. Native foliage counts because the usual
     /// reason is cells that still load.
     /// </summary>
     [InitializeOnLoad]
@@ -30,6 +30,15 @@ namespace LoogaSoft.Terrain.Editor
             if (rockFaces > 0)
             {
                 entries.Add("Rock faces: building " + rockFaces);
+            }
+
+            bool live = false;
+            foreach (string name in LiveWork.Names)
+            {
+                int count = LiveWork.CountPending(name);
+                if (count == 0) continue;
+                live = true;
+                entries.Add(name + ": " + count + " wait or run");
             }
 
             UnityEngine.Terrain.GetActiveTerrains(_terrains);
@@ -88,7 +97,7 @@ namespace LoogaSoft.Terrain.Editor
                 entries.Add("Vegetation: " + nativeFoliage + " terrains on native foliage, slow" +
                     (string.IsNullOrEmpty(foliageReason) ? "" : " (" + foliageReason + ")"));
             }
-            return rockFaces > 0 || initializing > 0 || loading > 0 || nativeFoliage > 0;
+            return live || rockFaces > 0 || initializing > 0 || loading > 0 || nativeFoliage > 0;
         }
     }
 }

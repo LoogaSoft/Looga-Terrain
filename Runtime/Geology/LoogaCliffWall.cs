@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using LoogaSoft.Instancing;
 using LoogaSoft.Terrain.Grass;
 using Unity.Profiling;
@@ -26,8 +28,16 @@ namespace LoogaSoft.Terrain.Geology
     [DisallowMultipleComponent]
     [AddComponentMenu("Looga Terrain/Cliff Wall")]
     public sealed class LoogaCliffWall : MonoBehaviour, IGrassGround, IGeneratedMeshSource
+#if UNITY_EDITOR
+        , ILiveWork
+#endif
     {
         private const float PointSpacing = 0.25f;
+        // Typical section of the stacked layout along the spline, in meters. Short curves share a section.
+        private const float SectionLength = 80f;
+        private const int SectionsPerCurve = 64;
+        // Time without ground changes before the kit style builds again, in seconds.
+        private const double GroundQuietTime = 1.0;
 
         [Header("Spline")]
         [Tooltip("Spline along the top edge of the cliff. It can be open or closed.")]
@@ -39,6 +49,10 @@ namespace LoogaSoft.Terrain.Geology
                  "both styles.")]
         [SerializeField] private CliffWallStyle _style = CliffWallStyle.Procedural;
         [SerializeField] private CliffWallKit _kit = new();
+        [Tooltip("Optional. The kit style builds again when the stamps change the ground of this source near the wall.")]
+        [SerializeField] private RockFaceGroundSource _groundSource;
+        [Tooltip("Passages through the kit style, for example on a road. The road network sets them.")]
+        [SerializeField] private List<RockFaceOpening> _openings = new();
 
         [Header("Shape")]
         [SerializeField] private CliffWallShape _shape = new();
@@ -71,15 +85,25 @@ namespace LoogaSoft.Terrain.Geology
         private const int CoverSubMesh = 1;
 
         private RockFaceOutput _output;
-        // Hidden holder of the instance set of the kit style. Not saved with the scene.
-        private GameObject _kitRoot;
+        private RockKitOutput _kitOutput;
         private readonly List<MeshRenderer> _groundRenderers = new();
         // Not kept over a script reload, so a build queued before the reload does not block new builds.
         [System.NonSerialized] private bool _buildQueued;
         // True from a cache load until the next editor update. OnValidate of the load then queues no build.
         [System.NonSerialized] private bool _loadedFromCache;
-        // World XZ area that the last build read, for cave shape changes.
+        // World XZ area that the last build read, for cave shape and ground changes.
         private Rect _buildArea;
+        [System.NonSerialized] private RockFaceGroundSource _watchedSource;
+        // Time of the last ground change, or negative when no build waits for the ground.
+        [System.NonSerialized] private double _groundChange = -1.0;
+        // Hash of the ground that the kit stands on.
+        [System.NonSerialized] private Hash128 _groundHash;
+#if UNITY_EDITOR
+        private const double GroundCheckInterval = 0.05;
+        private static double _nextGroundCheck;
+        // The ground that a check reads.
+        [System.NonSerialized] private TerrainHeightSampler _groundRead;
+#endif
 
         public SplineContainer Spline => _spline;
         public CliffWallShape Shape => _shape;
@@ -87,6 +111,7 @@ namespace LoogaSoft.Terrain.Geology
         public List<CliffWallKnot> Knots => _knots;
         public CliffWallStyle Style => _style;
         public CliffWallKit Kit => _kit;
+        public IReadOnlyList<RockFaceOpening> Openings => _openings;
         /// <summary>Wall pieces and foot boulders of the last kit build.</summary>
         public int KitPieceCount { get; private set; }
         /// <summary>Share of the terrain face that the last kit build covered, from 0 to 1.</summary>
@@ -101,10 +126,18 @@ namespace LoogaSoft.Terrain.Geology
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
             LoogaCaveSystem.ShapeChanged += OnCaveShapeChanged;
             LoogaGeneratedVirtualGeometry.Changed += OnVirtualGeometryChanged;
+            TerrainBaseHeights.Changed += OnBaseHeightsChanged;
+            WatchGround(_groundSource);
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.update += EditorTick;
+            LiveWork.Add(this);
 #endif
             if (AdoptAfterReload() || LoadPlayerMeshes() || LoadFromCache()) return;
+            if (Application.isEditor && !Application.isPlaying && _style == CliffWallStyle.Kit)
+            {
+                QueueBuild();
+                return;
+            }
             Rebuild();
         }
 
@@ -113,8 +146,17 @@ namespace LoogaSoft.Terrain.Geology
             UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
             LoogaCaveSystem.ShapeChanged -= OnCaveShapeChanged;
             LoogaGeneratedVirtualGeometry.Changed -= OnVirtualGeometryChanged;
+            TerrainBaseHeights.Changed -= OnBaseHeightsChanged;
+            WatchGround(null);
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.update -= EditorTick;
+            LiveWork.Remove(this);
+            if (GeneratedReloadHandover.Unloading && _kitOutput != null && !((ILiveWork)this).HasPendingWork)
+            {
+                GeneratedReloadHandover.StoreCheckedGround(ReloadKey, _groundHash);
+            }
+            CancelKitBuild();
+            ReleaseGroundRead();
 #endif
             // A script reload keeps the meshes. The next domain takes them back if the code did not change.
             if (GeneratedReloadHandover.Unloading && StoreForReload()) return;
@@ -139,6 +181,25 @@ namespace LoogaSoft.Terrain.Geology
         {
             _spline = spline;
             QueueBuild();
+        }
+
+        /// <summary>Sets the source whose ground changes build the kit style again. Null = no source.</summary>
+        public void SetGroundSource(RockFaceGroundSource groundSource)
+        {
+            _groundSource = groundSource;
+            if (isActiveAndEnabled) WatchGround(groundSource);
+        }
+
+        /// <summary>
+        /// Replaces the openings of the kit style and builds it again. Returns false when they did not change.
+        /// </summary>
+        public bool SetOpenings(IEnumerable<RockFaceOpening> openings)
+        {
+            var next = new List<RockFaceOpening>(openings);
+            if (next.Count == _openings.Count && next.TrueForAll(opening => _openings.Contains(opening))) return false;
+            _openings = next;
+            QueueBuild();
+            return true;
         }
 
         /// <summary>Adds the generated renderers of one LOD level to the list: 0 is the most detailed level.</summary>
@@ -178,22 +239,31 @@ namespace LoogaSoft.Terrain.Geology
         {
             using ProfilerMarker.AutoScope build = LoogaGeologyMarkers.CliffWallBuild.Auto();
             _buildQueued = false;
+#if UNITY_EDITOR
+            CancelKitBuild();
+#endif
             Release();
             if (!isActiveAndEnabled || !_spline || _spline.Spline == null || _spline.Spline.Count < 2) return;
-            Vector3[] points = SamplePoints(out CliffWallKnot[] shapes);
+            Vector3[] points;
+            CliffWallKnot[] shapes = null;
+            int[] sections = null;
+            bool stacked = _style == CliffWallStyle.Kit && _kit.Layout == CliffWallKitLayout.Stacked;
+            if (stacked)
+            {
+                points = SampleSections(out sections);
+            }
+            else
+            {
+                points = SamplePoints(out shapes);
+            }
             if (points.Length < 2) return;
 
-            float reach = _settings.SearchInward + _settings.SearchOutward + _settings.CapLength + 10f;
-            if (_style == CliffWallStyle.Kit)
-            {
-                reach = Mathf.Max(reach, _settings.SearchOutward + _kit.FootDistance.y + 10f);
-            }
-            _buildArea = PointRect(points, reach);
+            _buildArea = BuildArea(points);
             using var terrain = new TerrainHeightSampler(_buildArea);
             terrain.WaitForReads();
             if (_style == CliffWallStyle.Kit)
             {
-                BuildKit(points, terrain);
+                BuildKit(points, sections, terrain);
                 return;
             }
             RockFaceBuilder.Workspace workspace = RockFaceBuilder.RentWorkspace();
@@ -241,11 +311,12 @@ namespace LoogaSoft.Terrain.Geology
             public Rect BuildArea;
         }
 
-        // Takes the meshes of an earlier editor session. Returns false when the wall must build. The kit style builds.
+        // Takes the output of an earlier editor session. Returns false when the wall must build.
         private bool LoadFromCache()
         {
 #if UNITY_EDITOR
-            if (Application.isPlaying || _style == CliffWallStyle.Kit || !_spline || _spline.Spline == null) return false;
+            if (Application.isPlaying || !_spline || _spline.Spline == null) return false;
+            if (_style == CliffWallStyle.Kit) return LoadKit(GeneratedMeshCache.PathOf(this), KitKey());
             return LoadMeshes(GeneratedMeshCache.PathOf(this), GeneratedMeshCache.Key(this, _spline));
 #else
             return false;
@@ -256,7 +327,8 @@ namespace LoogaSoft.Terrain.Geology
         private bool LoadPlayerMeshes()
         {
             string path = GeneratedMeshCache.PlayerPath(this);
-            if (path == null || _style == CliffWallStyle.Kit) return false;
+            if (path == null) return false;
+            if (_style == CliffWallStyle.Kit) return LoadKit(path, null);
             using ProfilerMarker.AutoScope load = LoogaGeologyMarkers.ShippedMeshLoad.Auto();
             return LoadMeshes(path, null);
         }
@@ -280,9 +352,16 @@ namespace LoogaSoft.Terrain.Geology
         {
             path = null;
             key = default;
-            if (!isActiveAndEnabled || _style == CliffWallStyle.Kit || !_spline || _spline.Spline == null) return false;
+            if (!isActiveAndEnabled || !_spline || _spline.Spline == null) return false;
             path = GeneratedMeshCache.PathOf(this);
-            key = GeneratedMeshCache.Key(this, _spline);
+            if (_style != CliffWallStyle.Kit)
+            {
+                key = GeneratedMeshCache.Key(this, _spline);
+            }
+            else if (!GroundDiffers())
+            {
+                key = KitKey();
+            }
             return true;
         }
 
@@ -295,50 +374,275 @@ namespace LoogaSoft.Terrain.Geology
         bool IGeneratedMeshSource.PlayerCanBuild => true;
 #endif
 
-        // Sets the kit pieces against the terrain face. One instance set holds one entry for each prefab.
-        private void BuildKit(Vector3[] points, TerrainHeightSampler terrain)
+        #region Kit
+        // Sets the kit pieces against the terrain face.
+        private void BuildKit(Vector3[] points, int[] sections, TerrainHeightSampler terrain)
         {
             CliffWallKit kit = _kit.Copy();
             List<CliffWallKitPiece> pieces = CliffWallKitPiece.Read(kit.Pieces);
             List<CliffWallKitPiece> footPieces = CliffWallKitPiece.Read(kit.FootBoulders);
             var placements = new List<CliffWallKitBuilder.Placement>();
-            KitCoverage = CliffWallKitBuilder.Build(points, _spline.Spline.Closed, _settings.Copy(), kit, pieces, footPieces,
-                terrain, placements);
-            KitPieceCount = placements.Count;
-            if (placements.Count == 0) return;
-            _kitRoot = new GameObject("Rock " + name + " kit") { hideFlags = HideFlags.HideAndDontSave };
-            _kitRoot.layer = gameObject.layer;
-            SceneManager.MoveGameObjectToScene(_kitRoot, gameObject.scene);
-            var set = _kitRoot.AddComponent<InstanceSet>();
-            var byPrefab = new Dictionary<GameObject, List<InstanceSet.Placement>>();
-            foreach (CliffWallKitBuilder.Placement placement in placements)
-            {
-                if (!byPrefab.TryGetValue(placement.Prefab, out List<InstanceSet.Placement> list))
-                {
-                    list = new List<InstanceSet.Placement>();
-                    byPrefab.Add(placement.Prefab, list);
-                }
-                list.Add(new InstanceSet.Placement
-                {
-                    Position = placement.Position,
-                    EulerAngles = placement.Rotation.eulerAngles,
-                    Scale = Vector3.one * placement.Scale
-                });
-            }
-            foreach (KeyValuePair<GameObject, List<InstanceSet.Placement>> pair in byPrefab)
-            {
-                set.SetEntry(this, pair.Key, pair.Value, _settings.Colliders);
-            }
+            KitCoverage = CliffWallKitBuilder.Build(points, sections, _spline.Spline.Closed, _settings.Copy(), kit, pieces,
+                footPieces, _openings, terrain, placements);
+            SetKit(placements);
+#if UNITY_EDITOR
+            if (Application.isPlaying) return;
+            _groundHash = terrain.Hash();
+            CheckGroundLater(!TerrainBaseHeights.AreSettled);
+            WriteKit(KitKey());
+#endif
         }
+
+        private void SetKit(List<CliffWallKitBuilder.Placement> placements)
+        {
+            _kitOutput = RockKitOutput.Create(this, placements, _settings.Colliders);
+            KitPieceCount = _kitOutput.Count;
+        }
+
+        private void ReleaseKit()
+        {
+            KitPieceCount = 0;
+            _kitOutput?.Release();
+            _kitOutput = null;
+        }
+
+        // Reads the placements of a cache file. Returns false when there is no file with this key.
+        private bool LoadKit(string path, Hash128? key)
+        {
+            _kitOutput = RockKitOutput.Load(this, path, key, KitPrefabs(), _settings.Colliders, reader =>
+            {
+                KitCoverage = reader.ReadSingle();
+                _buildArea = new Rect(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+                _groundHash = Hash128.Parse(reader.ReadString());
+            });
+            if (_kitOutput == null) return false;
+            KitPieceCount = _kitOutput.Count;
+            _buildQueued = false;
+            _loadedFromCache = true;
+#if UNITY_EDITOR
+            CheckGroundLater(!GeneratedReloadHandover.TakeCheckedGround(ReloadKey, _groundHash));
+#endif
+            return true;
+        }
+
+        private List<GameObject> KitPrefabs()
+        {
+            var prefabs = new List<GameObject>(_kit.Pieces);
+            prefabs.AddRange(_kit.FootBoulders);
+            return prefabs;
+        }
+
+#if UNITY_EDITOR
+        // The key of the current state, with the meshes of the prefabs and without the ground. A load takes the rocks of the
+        // last build at once. A check of the ground follows when the stamps are complete.
+        private Hash128 KitKey()
+        {
+            Hash128 hash = RockKitOutput.PrefabHash(KitPrefabs());
+            hash.Append(GeneratedMeshCache.StateKey(this, _spline).ToString());
+            return hash;
+        }
+
+        string ILiveWork.WorkName => LiveWork.KitWalls;
+
+        bool ILiveWork.HasPendingWork => _style == CliffWallStyle.Kit && !Application.isPlaying &&
+            (_buildQueued || _kitBuild != null || _groundRead != null || _groundChange >= 0.0);
+
+        private void CheckGroundLater(bool check)
+        {
+            if (check && !Application.isPlaying) _groundChange = Time.realtimeSinceStartupAsDouble;
+        }
+
+        // Builds again only when the ground that the build read changed. The raised ground around the rocks is not a part
+        // of it, so the rocks and the raised ground cannot change each other without end.
+        private void CheckGround()
+        {
+            if (_kitBuild != null || _buildQueued) return;
+            if (_groundRead != null)
+            {
+                if (!_groundRead.IsReady) return;
+                try
+                {
+                    if (_groundRead.Hash() != _groundHash) QueueBuild();
+                }
+                catch (System.InvalidOperationException)
+                {
+                    CheckGroundLater(true);
+                }
+                ReleaseGroundRead();
+                return;
+            }
+            // The real time starts again at a scene load, so it cannot be a static time.
+            double now = UnityEditor.EditorApplication.timeSinceStartup;
+            if (_groundChange < 0.0 || Time.realtimeSinceStartupAsDouble - _groundChange <= GroundQuietTime ||
+                now < _nextGroundCheck) return;
+            _nextGroundCheck = now + GroundCheckInterval;
+            if (_groundSource && !_groundSource.IsReady || !TerrainBaseHeights.AreSettled) return;
+            _groundChange = -1.0;
+            _groundRead = new TerrainHeightSampler(_buildArea);
+        }
+
+        private void ReleaseGroundRead()
+        {
+            _groundRead?.Dispose();
+            _groundRead = null;
+        }
+
+        // True when a waiting check finds other ground. Ground that is not complete gives no answer.
+        private bool GroundDiffers()
+        {
+            if (_groundChange < 0.0 && _groundRead == null || !TerrainBaseHeights.AreSettled) return false;
+            using var terrain = new TerrainHeightSampler(_buildArea);
+            return terrain.Hash() != _groundHash;
+        }
+
+        // One build of the stacked layout on a worker thread. The old blocks stay until it ends.
+        private sealed class KitBuild
+        {
+            public TerrainHeightSampler Terrain;
+            public Rect Area;
+            public Hash128 Key;
+            public Hash128 GroundHash;
+            public Task<float> Task;
+            public readonly List<CliffWallKitBuilder.Placement> Placements = new();
+            public readonly CancellationTokenSource Cancel = new();
+        }
+
+        // Builds that run at the same time in all walls.
+        private const int MaximumKitBuilds = 3;
+        private static int _kitBuilds;
+        /// <summary>True while a kit wall builds on a worker thread.</summary>
+        internal static bool KitBuildsRunning => _kitBuilds > 0;
+        [System.NonSerialized] private KitBuild _kitBuild;
+
+        private void StartKitBuild()
+        {
+            CancelKitBuild();
+            if (_kitBuilds >= MaximumKitBuilds) return;
+            if (_kit.Layout != CliffWallKitLayout.Stacked || !_spline || _spline.Spline == null || _spline.Spline.Count < 2)
+            {
+                Rebuild();
+                return;
+            }
+            _buildQueued = false;
+            Vector3[] points = SampleSections(out int[] sections);
+            var build = new KitBuild
+            {
+                Area = BuildArea(points),
+                Key = KitKey()
+            };
+            build.Terrain = new TerrainHeightSampler(build.Area);
+            build.GroundHash = build.Terrain.Hash();
+            CheckGroundLater(!TerrainBaseHeights.AreSettled);
+            CliffWallKit kit = _kit.Copy();
+            RockFaceSettings settings = _settings.Copy();
+            bool closed = _spline.Spline.Closed;
+            var openings = new List<RockFaceOpening>(_openings);
+            List<CliffWallKitPiece> pieces = CliffWallKitPiece.Read(kit.Pieces);
+            List<CliffWallKitPiece> footPieces = CliffWallKitPiece.Read(kit.FootBoulders);
+            CancellationToken cancel = build.Cancel.Token;
+            build.Task = Task.Run(() => CliffWallKitBuilder.Build(points, sections, closed, settings, kit, pieces, footPieces,
+                openings, build.Terrain, build.Placements, cancel));
+            _kitBuild = build;
+            _kitBuilds++;
+        }
+
+        private void UpdateKitBuild()
+        {
+            if (_kitBuild == null || !_kitBuild.Task.IsCompleted) return;
+            KitBuild build = _kitBuild;
+            _kitBuild = null;
+            _kitBuilds--;
+            build.Terrain.Dispose();
+            if (build.Task.IsFaulted)
+            {
+                Debug.LogException(build.Task.Exception, this);
+                return;
+            }
+            Release();
+            KitCoverage = build.Task.Result;
+            _buildArea = build.Area;
+            _groundHash = build.GroundHash;
+            SetKit(build.Placements);
+            WriteKit(build.Key);
+        }
+
+        // The worker reads the terrain copy, so it must stop before the copy is released.
+        private void CancelKitBuild()
+        {
+            if (_kitBuild == null) return;
+            _kitBuild.Cancel.Cancel();
+            try
+            {
+                _kitBuild.Task.Wait();
+            }
+            catch (System.AggregateException)
+            {
+                // The result is not used.
+            }
+            _kitBuild.Terrain.Dispose();
+            _kitBuild = null;
+            _kitBuilds--;
+        }
+
+        private void WriteKit(Hash128 key)
+        {
+            float coverage = KitCoverage;
+            Rect area = _buildArea;
+            string ground = _groundHash.ToString();
+            _kitOutput.Write(GeneratedMeshCache.PathOf(this), key, KitPrefabs(), writer =>
+            {
+                writer.Write(coverage);
+                writer.Write(area.x);
+                writer.Write(area.y);
+                writer.Write(area.width);
+                writer.Write(area.height);
+                writer.Write(ground);
+            });
+        }
+#endif
+
+        // World points about every quarter meter on each curve of the spline, and the section of each point. The points of a
+        // curve depend only on that curve.
+        private Vector3[] SampleSections(out int[] sections)
+        {
+            UnityEngine.Splines.Spline spline = _spline.Spline;
+            var points = new List<Vector3>();
+            var keys = new List<int>();
+            Matrix4x4 toWorld = _spline.transform.localToWorldMatrix;
+            int curves = spline.Closed ? spline.Count : spline.Count - 1;
+            float mean = spline.GetLength() / Mathf.Max(1, curves);
+            int group = Mathf.Max(1, Mathf.RoundToInt(SectionLength / Mathf.Max(1f, mean)));
+            for (int index = 0; index < curves; index++)
+            {
+                BezierCurve curve = spline.GetCurve(index);
+                float length = spline.GetCurveLength(index);
+                int count = Mathf.Max(1, Mathf.CeilToInt(length / PointSpacing));
+                int parts = Mathf.Clamp(Mathf.RoundToInt(length / SectionLength), 1, SectionsPerCurve);
+                for (int step = 0; step < count; step++)
+                {
+                    float t = spline.GetCurveInterpolation(index, length * step / count);
+                    points.Add(toWorld.MultiplyPoint3x4(CurveUtility.EvaluatePosition(curve, t)));
+                    keys.Add(index / group * SectionsPerCurve + parts * step / count);
+                }
+            }
+            if (!spline.Closed && points.Count > 0)
+            {
+                points.Add(_spline.EvaluatePosition(1f));
+                keys.Add(keys[^1]);
+            }
+            sections = keys.ToArray();
+            return points.ToArray();
+        }
+        #endregion
 
         private string ReloadKey => "LoogaSoft.Terrain.CliffWall." + GetInstanceID();
 
-        // Stores the output for the next domain. Returns false when the wall must build after the reload. The instance
-        // set of the kit style needs its owner, so that style builds again.
+        // Stores the output for the next domain. Returns false when the wall must build after the reload. The kit style
+        // loads its cache file instead.
         private bool StoreForReload()
         {
 #if UNITY_EDITOR
-            if (_buildQueued || _output == null || _kitRoot) return false;
+            if (_buildQueued || _output == null) return false;
             return _output.StoreForReload(ReloadKey);
 #else
             return false;
@@ -369,7 +673,18 @@ namespace LoogaSoft.Terrain.Geology
         private void EditorTick()
         {
             _loadedFromCache = false;
-            if (_buildQueued && !Application.isPlaying) Rebuild();
+            // The stamps also write heights that did not change, for example at an editor start.
+            if (!Application.isPlaying) CheckGround();
+            UpdateKitBuild();
+            if (!_buildQueued || Application.isPlaying) return;
+            if (_style == CliffWallStyle.Kit)
+            {
+                StartKitBuild();
+            }
+            else
+            {
+                Rebuild();
+            }
         }
 #endif
 
@@ -377,6 +692,26 @@ namespace LoogaSoft.Terrain.Geology
         {
             var area = Rect.MinMaxRect(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z);
             if (_buildArea.Overlaps(area)) QueueBuild();
+        }
+
+        private void WatchGround(RockFaceGroundSource source)
+        {
+            if (!ReferenceEquals(_watchedSource, null)) _watchedSource.HeightsChanged -= OnGroundHeightsChanged;
+            _watchedSource = source;
+            if (source) source.HeightsChanged += OnGroundHeightsChanged;
+        }
+
+        // A source reports its own changes.
+        private void OnBaseHeightsChanged(Rect worldRegion)
+        {
+            if (!_groundSource) OnGroundHeightsChanged(worldRegion);
+        }
+
+        // The procedural style builds by hand, so only the kit style builds again.
+        private void OnGroundHeightsChanged(Rect worldRegion)
+        {
+            if (Application.isPlaying || _style != CliffWallStyle.Kit || !_buildArea.Overlaps(worldRegion)) return;
+            _groundChange = Time.realtimeSinceStartupAsDouble;
         }
 
         private void OnSplineChanged(UnityEngine.Splines.Spline spline, int knotIndex, SplineModification modification)
@@ -451,6 +786,16 @@ namespace LoogaSoft.Terrain.Geology
             };
         }
 
+        private Rect BuildArea(Vector3[] points)
+        {
+            float reach = _settings.SearchInward + _settings.SearchOutward + _settings.CapLength + 10f;
+            if (_style == CliffWallStyle.Kit)
+            {
+                reach = Mathf.Max(reach, _settings.SearchOutward + _kit.FootDistance.y + 10f);
+            }
+            return PointRect(points, reach);
+        }
+
         private static Rect PointRect(Vector3[] points, float margin)
         {
             Vector2 min = new(float.MaxValue, float.MaxValue);
@@ -478,17 +823,7 @@ namespace LoogaSoft.Terrain.Geology
             GrassGround.Unregister(this);
             _output?.Release();
             _output = null;
-            KitPieceCount = 0;
-            if (!_kitRoot) return;
-            if (Application.isPlaying)
-            {
-                Destroy(_kitRoot);
-            }
-            else
-            {
-                DestroyImmediate(_kitRoot);
-            }
-            _kitRoot = null;
+            ReleaseKit();
         }
     }
 }

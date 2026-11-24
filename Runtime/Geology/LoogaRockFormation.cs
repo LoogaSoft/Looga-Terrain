@@ -14,7 +14,9 @@ namespace LoogaSoft.Terrain.Geology
         Blocks,
         [Tooltip("A layered mesa or butte. The outline is the top edge, and the faces step down and out through " +
                  "horizontal hard and soft layers to the ground.")]
-        Mesa
+        Mesa,
+        [Tooltip("Stacks of rock prefabs, with the outline, the heights and the block height rules of the block mode.")]
+        Kit
     }
 
     /// <summary>
@@ -33,6 +35,9 @@ namespace LoogaSoft.Terrain.Geology
     [DisallowMultipleComponent]
     [AddComponentMenu("Looga Terrain/Rock Formation")]
     public sealed class LoogaRockFormation : MonoBehaviour, IGeneratedMeshSource
+#if UNITY_EDITOR
+        , ILiveWork
+#endif
     {
         [Header("Outline")]
         [Tooltip("Closed spline around the foot of the formation.")]
@@ -59,6 +64,8 @@ namespace LoogaSoft.Terrain.Geology
         [SerializeField] private RockBlockShape _blocks = new();
         [Tooltip("Layers of the faces in mesa mode.")]
         [SerializeField] private RockMesaShape _mesa = new();
+        [Tooltip("Rock prefabs in kit mode.")]
+        [SerializeField] private RockFormationKit _kit = new();
         [SerializeField] private RockFaceSettings _settings = new()
         {
             FillTop = true, TopSoil = 0f, ColumnSpacing = 0.5f, RowSpacing = 0.5f
@@ -79,6 +86,7 @@ namespace LoogaSoft.Terrain.Geology
         [SerializeField] private Vector2 _lodTransitions = new(0.3f, 0.08f);
 
         private RockFaceOutput _output;
+        private RockKitOutput _kitOutput;
         private bool _buildQueued;
         // True from a change of the outline or the settings until the next build.
         private bool _shapeChanged;
@@ -86,6 +94,18 @@ namespace LoogaSoft.Terrain.Geology
         [System.NonSerialized] private ulong _shapeHash;
         // True while the rock stands on the terrain because its ground source is not ready.
         [System.NonSerialized] private bool _groundPending;
+        // Hash of the ground that the kit stands on.
+        [System.NonSerialized] private Hash128 _groundHash;
+        // Time of the last change of the ground below a kit, or negative when no check waits.
+        [System.NonSerialized] private double _groundChange = -1.0;
+        [System.NonSerialized] private RockFaceGroundSource _watchedSource;
+#if UNITY_EDITOR
+        private const double GroundQuietTime = 0.5;
+        private const double GroundCheckInterval = 0.05;
+        // Metres between the samples of the ground hash.
+        private const float GroundHashStep = 1f;
+        private static double _nextGroundCheck;
+#endif
         // True from a cache load until the next editor update. OnValidate of the load then queues no build.
         [System.NonSerialized] private bool _loadedFromCache;
 
@@ -106,17 +126,23 @@ namespace LoogaSoft.Terrain.Geology
         public RockFormationMode Mode => _mode;
         public RockBlockShape Blocks => _blocks;
         public RockMesaShape Mesa => _mesa;
+        public RockFormationKit Kit => _kit;
+        /// <summary>Rock prefabs of the last kit build.</summary>
+        public int KitPieceCount => _kitOutput?.Count ?? 0;
         public RockFaceApron Apron => _apron;
-        public int ChunkCount => _output?.ChunkCount ?? 0;
-        public Bounds GeneratedBounds => _output?.Bounds ?? default;
+        public int ChunkCount => _output?.ChunkCount ?? KitPieceCount;
+        public Bounds GeneratedBounds => _output?.Bounds ?? _kitOutput?.Bounds ?? default;
 
         #region Built-in
         private void OnEnable()
         {
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
             LoogaGeneratedVirtualGeometry.Changed += OnVirtualGeometryChanged;
+            TerrainBaseHeights.Changed += OnBaseHeightsChanged;
+            WatchGround(_groundSource);
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.update += EditorTick;
+            LiveWork.Add(this);
 #endif
             // The first build after a load is no change. The saved terrain already has the result of stamps that read
             // the rock. OnValidate also runs on a load.
@@ -129,8 +155,15 @@ namespace LoogaSoft.Terrain.Geology
         {
             UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
             LoogaGeneratedVirtualGeometry.Changed -= OnVirtualGeometryChanged;
+            TerrainBaseHeights.Changed -= OnBaseHeightsChanged;
+            WatchGround(null);
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.update -= EditorTick;
+            LiveWork.Remove(this);
+            if (GeneratedReloadHandover.Unloading && _kitOutput != null && !((ILiveWork)this).HasPendingWork)
+            {
+                GeneratedReloadHandover.StoreCheckedGround(ReloadKey, _groundHash);
+            }
 #endif
             // A script reload keeps the meshes. The next domain takes them back if the code did not change.
             if (GeneratedReloadHandover.Unloading && StoreForReload()) return;
@@ -161,10 +194,25 @@ namespace LoogaSoft.Terrain.Geology
             QueueBuild();
         }
 
-        /// <summary>Adds the generated renderers of one LOD level to the list: 0 is the most detailed level.</summary>
+        /// <summary>
+        /// Sets the mode and builds again. The rock of another mode is not kept, but its settings are.
+        /// </summary>
+        public void SetMode(RockFormationMode mode)
+        {
+            if (_mode == mode) return;
+            _mode = mode;
+            _shapeChanged = true;
+            QueueBuild();
+        }
+
+        /// <summary>
+        /// Adds the generated renderers of one LOD level to the list: 0 is the most detailed level. The renderers of the kit
+        /// mode do not draw.
+        /// </summary>
         public void GetGeneratedRenderers(int level, List<MeshRenderer> result)
         {
             _output?.GetRenderers(level, result);
+            _kitOutput?.GetToolRenderers(level, result);
         }
 
         /// <summary>
@@ -207,6 +255,11 @@ namespace LoogaSoft.Terrain.Geology
             using var terrain = new TerrainHeightSampler(region);
             terrain.WaitForReads();
             using IRockFaceGroundReader shapeGround = OpenGround(region);
+            if (_mode == RockFormationMode.Kit)
+            {
+                BuildKit(outline, heights, region, shapeGround, terrain);
+                return;
+            }
             RockFaceBuilder.Workspace workspace = RockFaceBuilder.RentWorkspace();
 #if UNITY_EDITOR
             RockFaceOutput.BeginCacheRecording();
@@ -244,7 +297,102 @@ namespace LoogaSoft.Terrain.Geology
             }
         }
 
+        private void BuildKit(Vector3[] outline, float[] heights, Rect region, IRockFaceGroundReader shapeGround,
+            TerrainHeightSampler terrain)
+        {
+            IRockFaceGroundReader ground = shapeGround ?? terrain;
+            List<CliffWallKitPiece> pieces = CliffWallKitPiece.Read(_kit.Pieces);
+            _kitOutput = RockKitOutput.Create(this,
+                RockKitFormationBuilder.Build(outline, heights, _kit, _blocks, pieces, ground), _settings.Colliders);
+            _shapeHash = _kitOutput.ShapeHash();
+            if (_groundSource) ReleaseGroundLater(_groundSource);
 #if UNITY_EDITOR
+            if (_groundPending || Application.isPlaying) return;
+            _groundHash = GroundHash(region, shapeGround, terrain);
+            CheckGroundLater(!TerrainBaseHeights.AreSettled);
+            ulong shape = _shapeHash;
+            string groundText = _groundHash.ToString();
+            _kitOutput.Write(GeneratedMeshCache.PathOf(this), CacheKey(), _kit.Pieces, writer =>
+            {
+                writer.Write(shape);
+                writer.Write(groundText);
+            });
+#endif
+        }
+
+#if UNITY_EDITOR
+        private Hash128 CacheKey()
+        {
+            if (_mode != RockFormationMode.Kit) return GeneratedMeshCache.Key(this, _spline);
+            // Without the ground. A load takes the rocks of the last build at once. A check of the ground follows when the
+            // stamps are complete.
+            Hash128 kitKey = RockKitOutput.PrefabHash(_kit.Pieces);
+            kitKey.Append(GeneratedMeshCache.StateKey(this, _spline).ToString());
+            return kitKey;
+        }
+
+        string ILiveWork.WorkName => LiveWork.KitFormations;
+
+        bool ILiveWork.HasPendingWork => _mode == RockFormationMode.Kit && !Application.isPlaying &&
+            (_buildQueued || _groundPending || _groundChange >= 0.0 && _kitOutput != null);
+
+        private void CheckGroundLater(bool check)
+        {
+            if (check && !Application.isPlaying) _groundChange = Time.realtimeSinceStartupAsDouble;
+        }
+
+        // Builds the kit again only when the ground that the build read changed.
+        private void CheckGround()
+        {
+            // The real time starts again at a scene load, so it cannot be a static time.
+            double now = UnityEditor.EditorApplication.timeSinceStartup;
+            if (_groundChange < 0.0 || _groundPending || _buildQueued || _kitOutput == null ||
+                Time.realtimeSinceStartupAsDouble - _groundChange <= GroundQuietTime || now < _nextGroundCheck) return;
+            _nextGroundCheck = now + GroundCheckInterval;
+            if (_groundSource && !_groundSource.IsReady || !TerrainBaseHeights.AreSettled) return;
+            if (!_spline || _spline.Spline == null || !_spline.Spline.Closed)
+            {
+                _groundChange = -1.0;
+                return;
+            }
+
+            Rect region = OutlineRect(SampleOutline(out _), 10f);
+            if (_groundSource && !_groundSource.Prefetch(region)) return;
+            _groundChange = -1.0;
+            if (GroundDiffers(region)) QueueBuild();
+        }
+
+        private bool GroundDiffers(Rect region)
+        {
+            using var terrain = new TerrainHeightSampler(region);
+            terrain.WaitForReads();
+            using IRockFaceGroundReader shapeGround = OpenGround(region);
+            bool differs = GroundHash(region, shapeGround, terrain) != _groundHash;
+            if (_groundSource) ReleaseGroundLater(_groundSource);
+            return differs;
+        }
+
+        private static Hash128 GroundHash(Rect region, IRockFaceGroundReader shapeGround, TerrainHeightSampler terrain)
+        {
+            if (shapeGround == null) return terrain.Hash();
+            int columns = Mathf.CeilToInt(region.width / GroundHashStep) + 1;
+            int rows = Mathf.CeilToInt(region.height / GroundHashStep) + 1;
+            var heights = new float[columns * rows];
+            for (int row = 0; row < rows; row++)
+            {
+                for (int column = 0; column < columns; column++)
+                {
+                    float x = Mathf.Min(region.xMin + column * GroundHashStep, region.xMax);
+                    float z = Mathf.Min(region.yMin + row * GroundHashStep, region.yMax);
+                    if (!shapeGround.TrySampleHeight(x, z, out float height)) height = float.MinValue;
+                    heights[column + row * columns] = height;
+                }
+            }
+            var hash = new Hash128();
+            hash.Append(heights);
+            return hash;
+        }
+
         // A rock on the terrain while its ground source waits stays out of the cache.
         private void WriteCache()
         {
@@ -263,7 +411,7 @@ namespace LoogaSoft.Terrain.Geology
         {
 #if UNITY_EDITOR
             if (Application.isPlaying || !_spline || _spline.Spline == null) return false;
-            return LoadMeshes(GeneratedMeshCache.PathOf(this), GeneratedMeshCache.Key(this, _spline));
+            return LoadMeshes(GeneratedMeshCache.PathOf(this), CacheKey());
 #else
             return false;
 #endif
@@ -282,6 +430,23 @@ namespace LoogaSoft.Terrain.Geology
         // another key.
         private bool LoadMeshes(string path, Hash128? key)
         {
+            if (_mode == RockFormationMode.Kit)
+            {
+                _kitOutput = RockKitOutput.Load(this, path, key, _kit.Pieces, _settings.Colliders,
+                    reader =>
+                    {
+                        _shapeHash = reader.ReadUInt64();
+                        _groundHash = Hash128.Parse(reader.ReadString());
+                    });
+                if (_kitOutput == null) return false;
+                _buildQueued = false;
+                _shapeChanged = false;
+                _loadedFromCache = true;
+#if UNITY_EDITOR
+                CheckGroundLater(!GeneratedReloadHandover.TakeCheckedGround(ReloadKey, _groundHash));
+#endif
+                return true;
+            }
             _output = RockFaceOutput.LoadCache(path, key, name, gameObject.layer, _material, _shadowCasting,
                 _lodTransitions, out string meta);
             if (_output == null) return false;
@@ -299,7 +464,10 @@ namespace LoogaSoft.Terrain.Geology
             key = default;
             if (!isActiveAndEnabled || !_spline || _spline.Spline == null) return false;
             path = GeneratedMeshCache.PathOf(this);
-            key = GeneratedMeshCache.Key(this, _spline);
+            // A kit on other ground must build again. Ground that is not complete gives no answer.
+            bool check = _mode == RockFormationMode.Kit && _kitOutput != null && _groundChange >= 0.0 && !_groundPending &&
+                (!_groundSource || _groundSource.IsReady) && TerrainBaseHeights.AreSettled && _spline.Spline.Closed;
+            if (!check || !GroundDiffers(OutlineRect(SampleOutline(out _), 10f))) key = CacheKey();
             return true;
         }
 
@@ -402,9 +570,33 @@ namespace LoogaSoft.Terrain.Geology
         private void EditorTick()
         {
             _loadedFromCache = false;
-            if (_groundPending && !Application.isPlaying && _groundSource && _groundSource.IsReady) QueueBuild();
+            if (Application.isPlaying) return;
+            if (_groundPending && _groundSource && _groundSource.IsReady) QueueBuild();
+            CheckGround();
         }
 #endif
+
+        private void WatchGround(RockFaceGroundSource source)
+        {
+            if (!ReferenceEquals(_watchedSource, null)) _watchedSource.HeightsChanged -= OnGroundHeightsChanged;
+            _watchedSource = source;
+            if (source) source.HeightsChanged += OnGroundHeightsChanged;
+        }
+
+        // A source reports its own changes.
+        private void OnBaseHeightsChanged(Rect worldRegion)
+        {
+            if (!_groundSource) OnGroundHeightsChanged(worldRegion);
+        }
+
+        // The other modes build by hand, so only the kit mode builds again.
+        private void OnGroundHeightsChanged(Rect worldRegion)
+        {
+            if (Application.isPlaying || _mode != RockFormationMode.Kit || _kitOutput == null) return;
+            Bounds bounds = _kitOutput.Bounds;
+            var area = Rect.MinMaxRect(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z);
+            if (area.Overlaps(worldRegion)) _groundChange = Time.realtimeSinceStartupAsDouble;
+        }
 
         private void QueueBuild()
         {
@@ -512,6 +704,8 @@ namespace LoogaSoft.Terrain.Geology
         {
             _output?.Release();
             _output = null;
+            _kitOutput?.Release();
+            _kitOutput = null;
         }
 
         // The virtual geometry lever changed: the rock loads again for the other path.

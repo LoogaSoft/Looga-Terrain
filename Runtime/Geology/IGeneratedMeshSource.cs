@@ -25,7 +25,7 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
         /// <summary>
         /// The cache file and the key of the current state. False when the generator has no cache file, for example a
-        /// disabled generator or a kit wall.
+        /// disabled generator.
         /// </summary>
         bool GetCacheFile(out string path, out Hash128 key);
 

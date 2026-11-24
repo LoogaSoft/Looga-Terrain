@@ -565,6 +565,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             foreach (LoogaStampWorld world in _tickWorlds)
             {
                 if (!world || !world.isActiveAndEnabled) continue;
+                _step = "base heights";
+                world.StepBaseHeights();
                 _step = "surface fields";
                 world.StepSurfaceFields();
             }

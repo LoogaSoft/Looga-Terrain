@@ -51,6 +51,9 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             // load sets it false, and the next load then checks the alphamaps: after such saves, the saved alphamaps of
             // some terrains differed from the evaluation (cause not found). An old record reads false.
             public bool LiveUpdatesOnly;
+            // The terrains with saved base heights (heights without the raised ground), as index and resolution.
+            public int[] BaseTiles;
+            public int[] BaseResolutions;
         }
 
         // A save whose GPU readbacks are open. A later save of the same world replaces it.
@@ -76,6 +79,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
         static LoogaStampTrustedLoad()
         {
+            LoogaStampWorld.LoadBaseHeights = LoadBaseHeights;
             EditorSceneManager.sceneSaved += OnSceneSaved;
             EditorApplication.quitting += CompletePendingSaves;
             AssemblyReloadEvents.beforeAssemblyReload += CompletePendingSaves;
@@ -144,6 +148,18 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             record.Tiles = tiles.ToArray();
             record.Widths = widths.ToArray();
             record.Heights = heights.ToArray();
+            var baseTiles = new List<int>();
+            var baseResolutions = new List<int>();
+            for (int index = 0; index < terrains.Count; index++)
+            {
+                RenderTexture baseHeights = terrains[index] ? world.CompleteBaseHeights(terrains[index]) : null;
+                if (!baseHeights || baseHeights.graphicsFormat != GraphicsFormat.R16_UNorm) continue;
+                baseTiles.Add(index);
+                baseResolutions.Add(baseHeights.width);
+                Request(save, baseHeights, Path.Combine(dataFolder, MapName("base", index)));
+            }
+            record.BaseTiles = baseTiles.ToArray();
+            record.BaseResolutions = baseResolutions.ToArray();
             Pending[world] = save;
         }
 
@@ -311,6 +327,59 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             refusal = null;
             check = !record.LiveUpdatesOnly;
             return true;
+        }
+
+        // Runs when the world enables. The files and the stamp code must be the same as at the save.
+        private static void LoadBaseHeights(LoogaStampWorld world)
+        {
+            if (!world.UpdateInEditor || string.IsNullOrEmpty(world.gameObject.scene.path)) return;
+            Texture2D upload = null;
+            try
+            {
+                string folder = FolderOf(world);
+                string recordPath = Path.Combine(folder, RecordName);
+                if (!File.Exists(recordPath)) return;
+                var record = JsonUtility.FromJson<Record>(File.ReadAllText(recordPath));
+                if (Mismatch(world, record) != null || record.BaseTiles == null || record.BaseResolutions == null) return;
+                string dataFolder = Path.Combine(folder, record.Data);
+                for (int k = 0; k < record.BaseTiles.Length; k++)
+                {
+                    int index = record.BaseTiles[k];
+                    int resolution = record.BaseResolutions[k];
+                    UnityEngine.Terrain terrain = index < world.Terrains.Count ? world.Terrains[index] : null;
+                    if (!terrain || !terrain.terrainData || terrain.terrainData.heightmapResolution != resolution) continue;
+                    byte[] bytes = File.ReadAllBytes(Path.Combine(dataFolder, MapName("base", index)));
+                    if (bytes.Length != resolution * resolution * 2) continue;
+                    RenderTexture heights = HeightStampEvaluator.CreateOutput(new StampTile(terrain));
+                    if (heights.graphicsFormat != GraphicsFormat.R16_UNorm)
+                    {
+                        heights.Release();
+                        UnityEngine.Object.DestroyImmediate(heights);
+                        continue;
+                    }
+                    if (!upload || upload.width != resolution)
+                    {
+                        if (upload) UnityEngine.Object.DestroyImmediate(upload);
+                        upload = new Texture2D(resolution, resolution, GraphicsFormat.R16_UNorm, TextureCreationFlags.None)
+                        {
+                            hideFlags = HideFlags.HideAndDontSave
+                        };
+                    }
+                    upload.SetPixelData(bytes, 0);
+                    upload.Apply(false, false);
+                    Graphics.CopyTexture(upload, heights);
+                    world.AdoptBaseHeights(terrain, heights);
+                }
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException ||
+                                              exception is ArgumentException)
+            {
+                // The heights only save time: the world evaluates the missing ones.
+            }
+            finally
+            {
+                if (upload) UnityEngine.Object.DestroyImmediate(upload);
+            }
         }
 
         // Null when the world took the saved result, else the reason.

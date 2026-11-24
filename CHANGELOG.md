@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+- Rock formation: new mode "Kit" (`RockFormationKit`). Few large rock prefabs fill the outline and stand deep in the ground,
+  with the outline, the heights and the height rules of the block mode. `RockKitVoids` finds the gaps between the rocks that
+  look like caves, and large rocks close them. Contact stamps read the rocks. Kit walls and kit formations share
+  `RockKitOutput` (one instance set, cache files, player shipping).
+
+- New `LoogaRockGround` (Looga/Stamps/Rock Ground): makes the mask of a texture or clear stamp from the kit rocks, live, so the ground
+  around them gets a layer, for example gravel. Tall rock gets a wider band. The band is wider on the downhill side and
+  narrower on the uphill side (Slope Width, Full Slope).
+
+- New `LoogaAreaMask` (Looga/Stamps/Area Mask): limits the falloff texture of a stamp by spline areas, live. Protected areas keep the
+  stamp out, open areas let it in again, for example for a baked erosion mask that must not reach a plateau.
+
+- New `LoogaGroundRise` (Looga/Stamps/Ground Rise): raises the terrain around kit rocks and around the placements of object
+  stamps with a Raise Height (new Raise Ground settings of `LoogaObjectStamp`). Rocks, textures and placements read the heights
+  without it (`LoogaStampWorld.GetBaseHeights`, `TerrainBaseHeights`), so the result does not depend on itself.
+- Fixed: after a script reload, the heights without the rise could miss stamps that still waited for their textures, and texture
+  filters then read wrong steepness and water flow. Such heights are provisional, and a terrain updates when they were wrong.
+
+- Terrain surface: the distance resample has the blend mode Detail (1 or 2 octaves) and the fade Mip. Larger copies of each layer
+  texture add light, dark and normal detail when the mips remove the detail of the smaller copy, and keep the mean colour. Near
+  ground does not change. New Mip Contrast of the array build (the mips keep contrast) and Mip Bias of the layer textures.
+- Roads: the road width tool also works on a road without a painted surface (LoogaPathTexture).
+- Kit walls and kit formations: a load shows the rocks of the last build at once. When the stamps are complete, a rock builds again
+  only if the ground that it read changed. Fixed: rocks that were built during a scene load could stay on incomplete ground, and
+  ground that the rocks raised made other rocks build again. Kit formations also build again when their ground source changes.
+- Kit walls, kit formations, the ground rise, rock ground masks and area masks show in the editor activity, and
+  `LoogaActivity.LoadSettled` waits for them.
+- Ground rise and rock ground: they read the ground below the rocks again when its heights change, for example when a scene load ends.
+- Script reload: the stamp world keeps the heights without the raised ground, the ground rise keeps its result, and kit walls
+  and kit formations do not check ground again that the last domain checked. The ground rise still builds once after a reload
+  and updates the terrain only where the result differs. After a change of the stamp code the kept heights are checked, and
+  the rise stays when the terrain has it.
+- Object stamps: new field source Undergrowth, and the new field filter "Placements: Undergrowth". A clear stamp that reads it thins
+  and shortens the grass around plants.
+- Fixed: `TerrainHeightSampler` gave the height of a coarse terrain below the map for a point outside its area. It now gives no height.
+- Fixed: the rock ground masks read wrong heights at the edge of an updated area, so small spots of the mask changed at an
+  update and changed back at the next load.
+- Fixed: a scene save did not write alphamaps that a live texture update changed. Unity wrote them only at the editor exit, so
+  the next editor start did not use the saved result.
+- Scene load: the ground rise and the rock ground masks come from a file of the last save, and the saved result of the stamp
+  world includes the heights without the raised ground. The live builds run after it and update only what differs.
+- Roads: a live update writes only the slabs whose mesh changed. Fixed: each live update before a save left the chunk meshes of the
+  update before it in the slab asset.
+
+- Cliff wall kit style: new layout "Stacked" (`CliffWallKit.Layout`). Upright solid blocks stand in overlapping stacks from the
+  rim into the ground, with their backs in the terrain, and small blocks close the gaps. The same side of a block does not
+  repeat nearby. The kit style keeps out of road and bridge openings (`LoogaCliffWall.SetOpenings`, set by `LoogaRoadBridges`
+  for kit walls under the rock face root) and builds again when the stamps change the ground of its ground source. The wall
+  has sections, so an edit of the spline or the terrain changes only the blocks near it. All kit walls of a scene share one
+  instance set (distance 6 km). On tall faces the blocks are larger, stand out as buttresses and set-back parts, turn more and
+  do not line up in columns. Kit walls use the generated mesh cache and ship their placements in a player build.
+
 - Player builds: the terrain surface shaders have the SubShader tag "LoogaForwardPass" = "TransparentOnly", so Looga Graphics Pro
   removes their UniversalForward variants in a deferred build.
 

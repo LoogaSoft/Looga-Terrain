@@ -183,7 +183,10 @@ namespace LoogaSoft.Terrain.Stamps
 
         /// <summary>The crowns give the Canopy field and the bases the Object Foot Distance field, for example trees.</summary>
         [InspectorName("Canopy and Footprint")]
-        CanopyAndFootprint
+        CanopyAndFootprint,
+
+        /// <summary>The plants give the <see cref="TerrainField.Undergrowth"/> field, so grass can make room for them.</summary>
+        Undergrowth
     }
 
     /// <summary>
@@ -252,9 +255,22 @@ namespace LoogaSoft.Terrain.Stamps
                  "Distance field. Canopy and Footprint: both, for example trees. Field filters of other stamps read " +
                  "these fields. A field source ignores its own placement field filters.")]
         [SerializeField] private PlacementFieldSource _fieldSource;
-        [Tooltip("Multiplies the measured radius of each prefab: half the width of its bounds for Canopy, the radius of " +
+        [Tooltip("Multiplies the measured radius of each prefab: half the width of its bounds for Canopy and Undergrowth, the radius of " +
                  "its lowest quarter (at most 2 m high) for Footprint.")]
         [SerializeField, Range(0.1f, 2f)] private float _fieldRadiusScale = 1f;
+
+        [Header("Raise Ground")]
+        [Tooltip("Height in metres that the terrain rises around each placement. 0 = no rise. The stamp world " +
+                 "needs a Ground Rise stamp.")]
+        [SerializeField, Range(0f, 5f)] private float _raiseHeight;
+        [Tooltip("Distance in metres from the base of a placement where the raised ground meets the terrain.")]
+        [SerializeField, Range(0.5f, 20f)] private float _raiseWidth = 3f;
+        [Tooltip("Where the rise is full: 0 = inside the base of the prefab, for example a trunk. 1 = inside its whole width, " +
+                 "for example a boulder that is wider than its base.")]
+        [SerializeField, Range(0f, 1f)] private float _raiseRadius;
+        [Tooltip("0 = the ground rises against the object, for example a rock. 1 = the object moves up with its ground, " +
+                 "for example a tree on a small mound.")]
+        [SerializeField, Range(0f, 1f)] private float _raiseLift;
 
         [Header("Output")]
         [Tooltip("Give each placement a collider-only copy of the prefab colliders.")]
@@ -285,6 +301,10 @@ namespace LoogaSoft.Terrain.Stamps
         public bool OccludedByPaths => _occludedByPaths;
         public PlacementFieldSource FieldSource => _fieldSource;
         public float FieldRadiusScale => _fieldRadiusScale;
+        public float RaiseHeight => _raiseHeight;
+        public float RaiseWidth => _raiseWidth;
+        public float RaiseRadius => _raiseRadius;
+        public float RaiseLift => _raiseLift;
         public bool Colliders => _colliders;
         public int InstanceGroup => _instanceGroup;
 
@@ -340,6 +360,19 @@ namespace LoogaSoft.Terrain.Stamps
             MarkChanged();
         }
 
+        /// <summary>Sets how the terrain rises around the placements. A height of 0 turns it off.</summary>
+        public void SetRaise(float height, float width, float radius, float lift)
+        {
+            _raiseRadius = Mathf.Clamp01(radius);
+            _raiseHeight = Mathf.Clamp(height, 0f, 5f);
+            _raiseWidth = Mathf.Clamp(width, 0.5f, 20f);
+            _raiseLift = Mathf.Clamp01(lift);
+            MarkChanged();
+        }
+
+        /// <summary>True when the terrain rises around the placements.</summary>
+        internal bool RaisesGround => _raiseHeight > 0f;
+
         /// <summary>True when the stamp is a field source and other stamps can read its placements.</summary>
         internal bool IsFieldSource => _fieldSource != PlacementFieldSource.None;
 
@@ -350,6 +383,9 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>True when the bases of the placements give the Object Foot Distance field.</summary>
         internal bool GivesFootprint =>
             _fieldSource is PlacementFieldSource.Footprint or PlacementFieldSource.CanopyAndFootprint;
+
+        /// <summary>True when the placements give the Undergrowth field.</summary>
+        internal bool GivesUndergrowth => _fieldSource == PlacementFieldSource.Undergrowth;
 
         public void SetOutput(bool colliders, int instanceGroup)
         {

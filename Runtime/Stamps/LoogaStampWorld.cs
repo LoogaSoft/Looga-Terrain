@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using LoogaSoft.Instancing;
+using LoogaSoft.Terrain.Geology;
 using LoogaSoft.Terrain.Surface;
 using Unity.Burst;
 using Unity.Collections;
@@ -264,6 +265,10 @@ namespace LoogaSoft.Terrain.Stamps
             }
             TakeTextureLayersAfterReload();
             TakePlacementsAfterReload();
+            TakeBaseHeightsAfterReload();
+            if (!Application.isPlaying && _validBaseHeights.Count == 0) LoadBaseHeights?.Invoke(this);
+            TerrainBaseHeights.Source = FindBaseHeights;
+            TerrainBaseHeights.Settled = AreBaseHeightsSettled;
         }
 
         private void OnDisable()
@@ -274,6 +279,7 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 StoreTextureLayersForReload();
                 StorePlacementsForReload();
+                StoreBaseHeightsForReload();
             }
             else
             {
@@ -356,6 +362,88 @@ namespace LoogaSoft.Terrain.Stamps
                     RenderTexture.ReleaseTemporary(weights);
                 }
             }
+        }
+
+        // The heights without the raised ground are render textures too. Without them, each reload evaluated all height
+        // stamps of all terrains again (Kubera World: 0.6 s for each of 40 terrains). They follow the terrain heights,
+        // which a reload also keeps: each height write drops them.
+        [Serializable]
+        private sealed class KeptBaseHeights
+        {
+            public int[] Terrains;
+            public int[] Heights;
+        }
+
+        /// <summary>
+        /// Gives a world that enables its saved base heights, when they are valid. The editor sets it. Rock that enables in
+        /// the same scene load reads the heights, so the load cannot wait for the first update.
+        /// </summary>
+        internal static Action<LoogaStampWorld> LoadBaseHeights;
+
+        private string BaseHeightsKey => "LoogaSoft.Terrain.Stamps.BaseHeights." + GetInstanceID();
+
+        // Complete heights go to the next domain. ReleaseResources then does not release them.
+        private void StoreBaseHeightsForReload()
+        {
+            var terrains = new List<int>();
+            var heights = new List<int>();
+            foreach (UnityEngine.Terrain terrain in _validBaseHeights)
+            {
+                if (!terrain || _provisionalBaseHeights.Contains(terrain) ||
+                    !_baseHeights.Remove(terrain, out RenderTexture texture)) continue;
+                texture.hideFlags = HideFlags.HideAndDontSave;
+                terrains.Add(terrain.GetInstanceID());
+                heights.Add(texture.GetInstanceID());
+            }
+            if (heights.Count == 0) return;
+            Geology.GeneratedReloadHandover.Store(BaseHeightsKey, new KeptBaseHeights
+            {
+                Terrains = terrains.ToArray(), Heights = heights.ToArray()
+            });
+        }
+
+        private void TakeBaseHeightsAfterReload()
+        {
+            if (!Geology.GeneratedReloadHandover.TryTake(BaseHeightsKey, out KeptBaseHeights kept) ||
+                kept.Terrains == null || kept.Heights == null) return;
+
+            int count = Mathf.Min(kept.Terrains.Length, kept.Heights.Length);
+            for (int i = 0; i < count; i++)
+            {
+                var terrain = Geology.GeneratedReloadHandover.Find<UnityEngine.Terrain>(kept.Terrains[i]);
+                var heights = Geology.GeneratedReloadHandover.Find<RenderTexture>(kept.Heights[i]);
+                if (!heights) continue;
+                if (terrain && heights.IsCreated() && Array.IndexOf(_terrains, terrain) >= 0 && terrain.terrainData &&
+                    heights.width == terrain.terrainData.heightmapResolution)
+                {
+                    AdoptBaseHeights(terrain, heights);
+                    // Heights of other stamp code stay until a new evaluation shows if they differ.
+                    if (!Geology.GeneratedReloadHandover.SameStampCode) _provisionalBaseHeights.Add(terrain);
+                    continue;
+                }
+                heights.Release();
+                DestroyImmediate(heights);
+            }
+        }
+
+        /// <summary>Takes complete heights of a terrain without the raised ground. The world releases them later.</summary>
+        internal void AdoptBaseHeights(UnityEngine.Terrain terrain, RenderTexture heights)
+        {
+            if (_baseHeights.TryGetValue(terrain, out RenderTexture old) && old && old != heights)
+            {
+                old.Release();
+                DestroyImmediate(old);
+            }
+            _baseHeights[terrain] = heights;
+            _validBaseHeights.Add(terrain);
+            _provisionalBaseHeights.Remove(terrain);
+        }
+
+        /// <summary>The complete heights of a terrain without the raised ground, or null when there are none now.</summary>
+        internal RenderTexture CompleteBaseHeights(UnityEngine.Terrain terrain)
+        {
+            return _validBaseHeights.Contains(terrain) && !_provisionalBaseHeights.Contains(terrain) &&
+                _baseHeights.TryGetValue(terrain, out RenderTexture heights) ? heights : null;
         }
 
         // The stored placements are managed data, so a script reload loses them. Without them, the first placement
@@ -889,6 +977,7 @@ namespace LoogaSoft.Terrain.Stamps
             _placementFieldMaps = null;
             _evaluator?.Dispose();
             _evaluator = null;
+            ReleaseBaseHeights();
             ReleaseOutputs();
         }
 
@@ -953,6 +1042,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             _fieldMaps?.InvalidateFlow(region);
             HeightsUpdated?.Invoke(region);
+            TerrainBaseHeights.RaiseChanged(region);
         }
 
         private void CopyChangedHeights(List<StampTile> tiles, RenderTexture[] outputs, RectInt[] changed)
@@ -977,12 +1067,14 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         // Null modifiers: all enabled modifiers of the world.
-        private void Evaluate(List<StampTile> tiles, RenderTexture[] outputs, List<LoogaHeightModifier> modifiers = null)
+        private void Evaluate(List<StampTile> tiles, RenderTexture[] outputs, List<LoogaHeightModifier> modifiers = null,
+            bool averageSeams = true)
         {
             using StampSections.Scope section = StampSections.Measure(StampSection.HeightEvaluation);
             _evaluator ??= new HeightStampEvaluator();
             _evaluator.DistanceFields.CacheBudget = (long)_distanceFieldBudget * 1024 * 1024;
             _evaluator.WaterFields.CacheBudget = (long)_waterFieldBudget * 1024 * 1024;
+            bool final = modifiers == null;
             if (modifiers == null)
             {
                 modifiers = new List<LoogaHeightModifier>();
@@ -1007,8 +1099,237 @@ namespace LoogaSoft.Terrain.Stamps
                 // Snapshot copies live only during an evaluation.
                 _evaluator.ReleaseSnapshots();
             }
-            _evaluator.AverageSeams(tiles, outputs);
+            if (averageSeams) _evaluator.AverageSeams(tiles, outputs);
+            if (final) InvalidateBaseHeights(tiles);
         }
+
+        #region Base heights
+        // Heights of a tile without the ground rise stamps. They are evaluated when something reads them.
+        private readonly Dictionary<UnityEngine.Terrain, RenderTexture> _baseHeights = new();
+        private readonly HashSet<UnityEngine.Terrain> _validBaseHeights = new();
+        // Base heights from an evaluation without all height stamps: some waited for their textures. After a script
+        // reload, scripts set the stamp textures again in their first updates.
+        private readonly HashSet<UnityEngine.Terrain> _provisionalBaseHeights = new();
+        private readonly List<LoogaHeightModifier> _waitModifiers = new();
+        private readonly List<LoogaGroundRise> _rises = new();
+
+        /// <summary>Terrains whose provisional base heights were wrong and were updated. For tests.</summary>
+        internal int CorrectedBaseHeights { get; private set; }
+
+        private static RenderTexture FindBaseHeights(UnityEngine.Terrain terrain)
+        {
+            foreach (LoogaStampWorld world in Enabled)
+            {
+                if (Array.IndexOf(world._terrains, terrain) >= 0) return world.GetBaseHeights(terrain);
+            }
+            return null;
+        }
+
+        private static bool AreBaseHeightsSettled()
+        {
+            foreach (LoogaStampWorld world in Enabled)
+            {
+                if (world.IsUpdating || world.HasRequestedUpdate || world._provisionalBaseHeights.Count > 0 ||
+                    world.HeightStampsWait()) return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// The heights of a terrain of the world without the ground rise stamps, or null when no such stamp touches it.
+        /// The texture stays valid until the heights of the terrain change.
+        /// </summary>
+        internal RenderTexture GetBaseHeights(UnityEngine.Terrain terrain)
+        {
+            if (Application.isPlaying || !terrain || !terrain.terrainData) return null;
+            var tile = new StampTile(terrain);
+            GetComponentsInChildren(false, _rises);
+            bool touched = false;
+            foreach (LoogaGroundRise rise in _rises)
+            {
+                touched |= rise.enabled && rise.Area.width > 0f && StampMapping.Touches(tile.WorldRect, rise.Area);
+            }
+            if (!touched) return null;
+            if (_baseHeights.TryGetValue(terrain, out RenderTexture heights) && heights && heights.width == tile.Resolution)
+            {
+                if (_validBaseHeights.Contains(terrain)) return heights;
+            }
+            else
+            {
+                heights = HeightStampEvaluator.CreateOutput(tile);
+                _baseHeights[terrain] = heights;
+            }
+            var modifiers = new List<LoogaHeightModifier>();
+            GetHeightModifiers(modifiers);
+            modifiers.RemoveAll(modifier => modifier is LoogaGroundRise);
+            RenderTexture previous = RenderTexture.active;
+            try
+            {
+                // The seams of one tile would take the raised borders of the stored neighbours. Each tile keeps its own.
+                Evaluate(new List<StampTile> { tile }, new[] { heights }, modifiers, false);
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+            }
+            _validBaseHeights.Add(terrain);
+            if (HeightStampsWait())
+            {
+                _provisionalBaseHeights.Add(terrain);
+            }
+            else
+            {
+                _provisionalBaseHeights.Remove(terrain);
+            }
+            return heights;
+        }
+
+        // The base heights are without the ground rise stamps, so they do not wait for them.
+        private bool HeightStampsWait()
+        {
+            GetComponentsInChildren(false, _waitModifiers);
+            foreach (LoogaHeightModifier modifier in _waitModifiers)
+            {
+                if (modifier.enabled && modifier is not LoogaGroundRise && (LoogaStampTextureSource.Waits(modifier) ||
+                        modifier is LoogaNeighbourhoodStamp { IsReady: false })) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Evaluates the provisional base heights of at most one terrain again when no height stamp waits. Different
+        /// heights update the terrain, because its textures and placements used the provisional ones.
+        /// </summary>
+        internal void StepBaseHeights()
+        {
+            if (_provisionalBaseHeights.Count == 0 || Application.isPlaying || IsUpdating || HeightStampsWait()) return;
+            UnityEngine.Terrain terrain = null;
+            foreach (UnityEngine.Terrain provisional in _provisionalBaseHeights)
+            {
+                terrain = provisional;
+                break;
+            }
+            _provisionalBaseHeights.Remove(terrain);
+            if (!terrain || !_validBaseHeights.Remove(terrain) || !_baseHeights.Remove(terrain, out RenderTexture before) ||
+                !before) return;
+
+            RenderTexture after = GetBaseHeights(terrain);
+            bool same = after && SameHeights(before, after);
+            before.Release();
+            DestroyImmediate(before);
+            if (same) return;
+
+            CorrectedBaseHeights++;
+            Rect area = new StampTile(terrain).WorldRect;
+            _fieldMaps?.InvalidateFlow(area);
+            RequestUpdate(area);
+        }
+
+        private static bool SameHeights(RenderTexture a, RenderTexture b)
+        {
+            if (a.width != b.width || a.height != b.height || a.graphicsFormat != b.graphicsFormat) return false;
+            AsyncGPUReadbackRequest first = AsyncGPUReadback.Request(a, 0);
+            AsyncGPUReadbackRequest second = AsyncGPUReadback.Request(b, 0);
+            first.WaitForCompletion();
+            second.WaitForCompletion();
+            if (first.hasError || second.hasError) return false;
+            NativeArray<byte> firstData = first.GetData<byte>();
+            NativeArray<byte> secondData = second.GetData<byte>();
+            return firstData.ArraysEqual(secondData);
+        }
+
+        /// <summary>
+        /// The heights of a terrain without the ground rise stamps, or null when no such stamp touches it. A mask that
+        /// stamps read must use them: placements raise the ground, so a mask from the terrain heights never settles.
+        /// Read them at once. They are valid until the heights change.
+        /// </summary>
+        public StampHeights ReadBaseHeights(UnityEngine.Terrain terrain)
+        {
+            RenderTexture heights = GetBaseHeights(terrain);
+            return heights ? new StampHeights(new[] { terrain }, new[] { heights }, false) : null;
+        }
+
+        private void PrepareBaseHeights(IReadOnlyList<StampTile> tiles)
+        {
+            GetComponentsInChildren(false, _rises);
+            if (tiles == null || _rises.Count == 0) return;
+            var terrains = new HashSet<UnityEngine.Terrain>();
+            foreach (StampTile tile in tiles)
+            {
+                UnityEngine.Terrain terrain = tile.Terrain;
+                UnityEngine.Terrain left = terrain.leftNeighbor, right = terrain.rightNeighbor;
+                AddColumn(terrains, terrain);
+                AddColumn(terrains, left);
+                AddColumn(terrains, right);
+            }
+            foreach (UnityEngine.Terrain terrain in terrains)
+            {
+                if (Array.IndexOf(_terrains, terrain) >= 0) GetBaseHeights(terrain);
+            }
+        }
+
+        private static void AddColumn(HashSet<UnityEngine.Terrain> terrains, UnityEngine.Terrain terrain)
+        {
+            if (!terrain) return;
+            terrains.Add(terrain);
+            if (terrain.topNeighbor) terrains.Add(terrain.topNeighbor);
+            if (terrain.bottomNeighbor) terrains.Add(terrain.bottomNeighbor);
+        }
+
+        private void InvalidateBaseHeights(List<StampTile> tiles)
+        {
+            GetComponentsInChildren(false, _rises);
+            foreach (StampTile tile in tiles)
+            {
+                _validBaseHeights.Remove(tile.Terrain);
+#if UNITY_EDITOR
+                foreach (LoogaGroundRise rise in _rises)
+                {
+                    if (rise.enabled && StampMapping.Touches(tile.WorldRect, rise.Area)) rise.NoteMissed(tile.WorldRect);
+                }
+#endif
+            }
+        }
+
+        private void ReleaseBaseHeights()
+        {
+            foreach (RenderTexture heights in _baseHeights.Values)
+            {
+                if (!heights) continue;
+                heights.Release();
+                DestroyImmediate(heights);
+            }
+            _baseHeights.Clear();
+            _validBaseHeights.Clear();
+            _provisionalBaseHeights.Clear();
+        }
+
+        /// <summary>The rise of the ground at a world XZ point, in metres.</summary>
+        private float GroundRiseAt(float x, float z)
+        {
+            float rise = 0f;
+#if UNITY_EDITOR
+            foreach (LoogaGroundRise stamp in _rises)
+            {
+                if (stamp && stamp.isActiveAndEnabled) rise = Mathf.Max(rise, stamp.RiseAt(x, z));
+            }
+#endif
+            return rise;
+        }
+
+        /// <summary>Radius of a prefab in prefab units: of its whole width (x) and of its base (y).</summary>
+        internal Vector2 PrefabRadii(GameObject prefab)
+        {
+            _placementFieldMaps ??= new PlacementFieldMaps();
+            return _placementFieldMaps.Radii(prefab);
+        }
+
+        /// <summary>Writes the stored placements again, for example after the ground under them rose.</summary>
+        internal void RewritePlacements()
+        {
+            if (_storedPlacements != null) WritePlacements(_storedPlacements);
+        }
+        #endregion
 
         // A neighbourhood stamp reads the heights of the neighbour tiles, so it splits the stack into segments. Every
         // needed tile runs a segment and stores the border ring of its state. The stamp of a tile then reads its own
@@ -1046,6 +1367,7 @@ namespace LoogaSoft.Terrain.Stamps
             for (int k = barriers.Count - 1; k >= 0; k--)
             {
                 needed[k] = new HashSet<UnityEngine.Terrain>(needed[k + 1]);
+                if (!barriers[k].ReadsNeighbours) continue;
                 Rect cull = barriers[k].GetCullRect(_mapping);
                 foreach (UnityEngine.Terrain terrain in needed[k + 1])
                 {
@@ -1110,6 +1432,7 @@ namespace LoogaSoft.Terrain.Stamps
                     // All rings of the segment are stored before the stamp changes a state.
                     foreach (UnityEngine.Terrain terrain in needed[k])
                     {
+                        if (!barrier.ReadsNeighbours) break;
                         if (!StampMapping.Touches(all[terrain].WorldRect, reach)) continue;
                         _evaluator.StoreNeighbourhoodRing(all[terrain], barrier, _mapping, _halo, states[terrain]);
                     }
@@ -1352,7 +1675,7 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 modifiers.RemoveAll(modifier => !include(modifier));
             }
-            HeightSampling heights = CreateHeightSampling(out int normalResolution);
+            HeightSampling heights = CreateHeightSampling(tiles, out int normalResolution);
             var layers = new List<TextureStampEvaluator.TileLayers>(new TextureStampEvaluator.TileLayers[tiles.Count]);
             PlacementFieldSources fieldSources = null;
             try
@@ -1416,8 +1739,11 @@ namespace LoogaSoft.Terrain.Stamps
 
         // Height sampling for the terrains of the world. MicroVerse makes the normal map of every tile at the heightmap
         // resolution of its first terrain.
-        private HeightSampling CreateHeightSampling(out int normalResolution)
+        // The heights of the tiles and their neighbours are ready before the evaluation, because a height evaluation changes
+        // the shared buffers of a running texture or placement evaluation.
+        private HeightSampling CreateHeightSampling(IReadOnlyList<StampTile> tiles, out int normalResolution)
         {
+            PrepareBaseHeights(tiles);
             var world = new HashSet<UnityEngine.Terrain>();
             normalResolution = 0;
             foreach (UnityEngine.Terrain terrain in _terrains)
@@ -1429,7 +1755,7 @@ namespace LoogaSoft.Terrain.Stamps
                 }
                 world.Add(terrain);
             }
-            return new HeightSampling(world);
+            return new HeightSampling(this, world);
         }
 
         /// <summary>
@@ -1440,11 +1766,13 @@ namespace LoogaSoft.Terrain.Stamps
         /// </summary>
         private sealed class HeightSampling : IDisposable
         {
+            private readonly LoogaStampWorld _owner;
             private readonly HashSet<UnityEngine.Terrain> _world;
             private readonly Dictionary<RenderTexture, int> _levels = new();
 
-            internal HeightSampling(HashSet<UnityEngine.Terrain> world)
+            internal HeightSampling(LoogaStampWorld owner, HashSet<UnityEngine.Terrain> world)
             {
+                _owner = owner;
                 _world = world;
             }
 
@@ -1452,7 +1780,9 @@ namespace LoogaSoft.Terrain.Stamps
             internal RenderTexture Get(UnityEngine.Terrain terrain)
             {
                 if (!terrain || !_world.Contains(terrain)) return null;
-                RenderTexture heights = terrain.terrainData.heightmapTexture;
+                // Textures and placements do not read the ground that rises around them.
+                RenderTexture heights = _owner.GetBaseHeights(terrain);
+                if (!heights) heights = terrain.terrainData.heightmapTexture;
                 if (!_levels.ContainsKey(heights))
                 {
                     _levels[heights] = heights.anisoLevel;
@@ -1586,7 +1916,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             if (!terrain || !terrain.terrainData || Array.IndexOf(_terrains, terrain) < 0) return null;
             CreateTextureEvaluator();
-            using HeightSampling heights = CreateHeightSampling(out _);
+            using HeightSampling heights = CreateHeightSampling(new[] { new StampTile(terrain) }, out _);
             Texture2D flow = _fieldMaps.Get(new StampTile(terrain), heights.Get, true)?.Water;
             _fieldMaps.Release();
             return flow;
@@ -1606,7 +1936,7 @@ namespace LoogaSoft.Terrain.Stamps
             faces = null;
             if (!terrain || !terrain.terrainData || Array.IndexOf(_terrains, terrain) < 0) return false;
             CreateTextureEvaluator();
-            using HeightSampling heights = CreateHeightSampling(out _);
+            using HeightSampling heights = CreateHeightSampling(new[] { new StampTile(terrain) }, out _);
             TerrainFieldMaps.TileFields fields = _fieldMaps.Measure(new StampTile(terrain), heights.Get);
             if (fields == null) return false;
             shape = fields.Shape;
@@ -1672,7 +2002,7 @@ namespace LoogaSoft.Terrain.Stamps
             if (LoogaTerrainSurfaceFields.WantedCount == 0 || IsUpdating || !HeightsSynchronized) return;
             _surfaceFields ??= new SurfaceFieldMaps();
             CreateTextureEvaluator();
-            using HeightSampling heights = CreateHeightSampling(out _);
+            using HeightSampling heights = CreateHeightSampling(_surfaceFields.Pending > 0 ? GetTiles(null) : null, out _);
             _surfaceFields.Step(_terrains, _fieldMaps, heights.Get);
             // A player does not use the flow again, and the flow of a tile takes about 1 MB.
             if (Application.isPlaying && _surfaceFields.Pending == 0)
@@ -1703,7 +2033,10 @@ namespace LoogaSoft.Terrain.Stamps
 #endif
         }
 
-        /// <summary>Synchronizes the CPU alphamaps of all written terrains.</summary>
+        /// <summary>
+        /// Synchronizes the CPU alphamaps of all written terrains. In the editor it marks the terrain assets as changed,
+        /// because a copy from the GPU does not, and a scene save would not write the new alphamaps.
+        /// </summary>
         public void SynchronizeTextures()
         {
             foreach (UnityEngine.Terrain terrain in _texturesUnsynchronized)
@@ -1711,6 +2044,9 @@ namespace LoogaSoft.Terrain.Stamps
                 if (terrain && terrain.terrainData)
                 {
                     terrain.terrainData.SyncTexture(TerrainData.AlphamapTextureName);
+#if UNITY_EDITOR
+                    if (!Application.isPlaying) UnityEditor.EditorUtility.SetDirty(terrain.terrainData);
+#endif
                 }
             }
             _texturesUnsynchronized.Clear();
@@ -2294,7 +2630,7 @@ namespace LoogaSoft.Terrain.Stamps
                 needsFields = true;
                 needsFlow |= reach >= TerrainFieldMaps.FlowReach;
             }
-            using HeightSampling heights = CreateHeightSampling(out int normalResolution);
+            using HeightSampling heights = CreateHeightSampling(new[] { tile }, out int normalResolution);
             TextureStampEvaluator.TileLayers layers = null;
             if (needsLayers)
             {
@@ -2356,7 +2692,7 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 modifiers.RemoveAll(modifier => !include(modifier));
             }
-            using HeightSampling heights = CreateHeightSampling(out _);
+            using HeightSampling heights = CreateHeightSampling(new[] { new StampTile(terrain) }, out _);
             return _placementEvaluator.EvaluateClearMap(new StampTile(terrain), modifiers, heights.Get(terrain));
         }
 
@@ -2377,6 +2713,7 @@ namespace LoogaSoft.Terrain.Stamps
             InstanceSet set = AcquirePlacementSet();
             ApplyColliderArea(set);
             Matrix4x4 worldToSet = set.transform.worldToLocalMatrix;
+            GetComponentsInChildren(false, _rises);
             // The lists are reused for each stamp: SetEntry copies the placements, and the other calls only read them.
             Dictionary<GameObject, List<InstanceSet.Placement>> byPrefab = _placementsByPrefab;
             foreach (LoogaObjectStamp stamp in stamps)
@@ -2395,7 +2732,8 @@ namespace LoogaSoft.Terrain.Stamps
                         list.Clear();
                         byPrefab.Add(prefab, list);
                     }
-                    placements.AddConverted(stamp, p, worldToSet, list);
+                    placements.AddConverted(stamp, p, worldToSet, list, _rises.Count > 0 ? GroundRiseAt : null,
+                        stamp.RaisesGround ? stamp.RaiseLift : 1f);
                 }
                 foreach (KeyValuePair<GameObject, List<InstanceSet.Placement>> pair in byPrefab)
                 {
@@ -2871,8 +3209,9 @@ namespace LoogaSoft.Terrain.Stamps
 
         // Converts the placements of one stamp and prototype on all terrains into the list, in the order of Get. Get
         // makes a new list for each call.
+        // The rise gives the height that the ground rises at a point, or is null. The placements take a share of it.
         internal void AddConverted(LoogaObjectStamp stamp, int prototype, Matrix4x4 worldToSet,
-            List<InstanceSet.Placement> result)
+            List<InstanceSet.Placement> result, Func<float, float, float> rise = null, float share = 0f)
         {
             if (!_stamps.TryGetValue(stamp, out Dictionary<UnityEngine.Terrain, List<Placement>[]> terrains) ||
                 prototype < 0) return;
@@ -2882,7 +3221,12 @@ namespace LoogaSoft.Terrain.Stamps
                 List<Placement> placements = lists[prototype];
                 for (int index = 0; index < placements.Count; index++)
                 {
-                    if (TryConvert(worldToSet, placements[index], out InstanceSet.Placement converted))
+                    Placement placement = placements[index];
+                    if (rise != null && share > 0f)
+                    {
+                        placement.Position.y += share * rise(placement.Position.x, placement.Position.z);
+                    }
+                    if (TryConvert(worldToSet, placement, out InstanceSet.Placement converted))
                     {
                         result.Add(converted);
                     }

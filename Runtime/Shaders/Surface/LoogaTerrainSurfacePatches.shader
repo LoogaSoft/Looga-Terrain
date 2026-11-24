@@ -34,7 +34,7 @@ Shader "Looga/Terrain/Surface (Patches)"
         [HideInInspector] _LoogaControlNoise("Control UV Noise", Vector) = (0.333, 0, 0, 0)
         [HideInInspector] _LoogaResample("Distance Resample", Vector) = (0.25, 60, 250, 0)
         [HideInInspector] _LoogaResampleBlend("Distance Resample Blend", Vector) = (0, 0, 0, 0.02)
-        [HideInInspector] _LoogaResampleNoise("Distance Resample Noise", Vector) = (0.5, 0, 0, 0)
+        [HideInInspector] _LoogaResampleNoise("Distance Resample Noise", Vector) = (0.5, 1, 11, 1)
         [HideInInspector] _LoogaTriplanar("Triplanar", Vector) = (0, 4, 0.978, 0.906)
         [HideInInspector] _LoogaTriplanar2("Triplanar 2", Vector) = (0, 0.2, 1, 0.05)
         [HideInInspector] _LoogaParallax("Parallax", Vector) = (0, 8, 25, 12)

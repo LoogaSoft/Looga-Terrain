@@ -1,0 +1,31 @@
+// Looga Stamps ground rise. Adds the rise of one chunk (one node for each metre) to the heights of one tile. Heights are
+// in heightmap texture units. Target texel (x, y) is the point _Origin + (x, y) * _TexelSize from the chunk corner.
+#pragma kernel AddRise
+
+#define MAXIMUM_HEIGHT (32766.0 / 65535.0)
+
+int2 _First;
+int2 _Count;
+float2 _Origin;
+float _TexelSize;
+float _RealHeight;
+float _ChunkSize;
+
+Texture2D<float> _Rise;
+RWTexture2D<float> _Target;
+
+[numthreads(8, 8, 1)]
+void AddRise(uint3 id : SV_DispatchThreadID)
+{
+    if (any((int2)id.xy >= _Count)) return;
+    int2 texel = (int2)id.xy + _First;
+    float2 position = _Origin + float2(texel) * _TexelSize;
+    // Each point belongs to one chunk.
+    if (any(position < 0.0) || any(position >= _ChunkSize)) return;
+    int2 node = (int2)position;
+    float2 part = position - node;
+    float rise = lerp(lerp(_Rise[node], _Rise[node + int2(1, 0)], part.x),
+        lerp(_Rise[node + int2(0, 1)], _Rise[node + int2(1, 1)], part.x), part.y);
+    if (rise <= 0.0) return;
+    _Target[texel] = min(_Target[texel] + rise / _RealHeight, MAXIMUM_HEIGHT);
+}

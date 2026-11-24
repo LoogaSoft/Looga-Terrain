@@ -104,6 +104,33 @@ namespace LoogaSoft.Terrain.Roads.Editor
             Debug.Log(ApplyAll((LoogaRoadNetwork)command.context));
         }
 
+        /// <summary>True when the slab has chunks and each of their levels has a mesh.</summary>
+        public static bool HasChunks(Transform slab)
+        {
+            bool found = false;
+            foreach (Transform child in slab)
+            {
+                if (!child.name.StartsWith(ChunkPrefix)) continue;
+                found = true;
+                foreach (MeshFilter level in child.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (!level.sharedMesh) return false;
+                }
+            }
+            return found;
+        }
+
+        /// <summary>Removes the meshes of the slab asset that the slab and its chunks do not use.</summary>
+        public static void RemoveUnusedMeshes(Transform slab, Mesh full)
+        {
+            var used = new HashSet<Object> { full };
+            foreach (MeshFilter filter in slab.GetComponentsInChildren<MeshFilter>(true))
+            {
+                used.Add(filter.sharedMesh);
+            }
+            if (RemoveMeshes(full, used)) EditorUtility.SetDirty(full);
+        }
+
         // The old chunk objects and their meshes go before a new build of the chunks.
         private static void RemoveChunks(Transform slab, Mesh full)
         {
@@ -115,16 +142,23 @@ namespace LoogaSoft.Terrain.Roads.Editor
                     Object.DestroyImmediate(child.gameObject);
                 }
             }
-            string path = AssetDatabase.GetAssetPath(full);
-            if (string.IsNullOrEmpty(path)) return;
+            RemoveMeshes(full, new HashSet<Object> { full });
+        }
 
-            foreach (Object item in AssetDatabase.LoadAllAssetRepresentationsAtPath(path))
+        private static bool RemoveMeshes(Mesh full, HashSet<Object> keep)
+        {
+            string path = AssetDatabase.GetAssetPath(full);
+            if (string.IsNullOrEmpty(path)) return false;
+
+            bool removed = false;
+            // Asset representations are only the imported sub-assets. They miss the meshes since the last save.
+            foreach (Object item in AssetDatabase.LoadAllAssetsAtPath(path))
             {
-                if (item is Mesh && item != full)
-                {
-                    Object.DestroyImmediate(item, true);
-                }
+                if (item is not Mesh || keep.Contains(item)) continue;
+                Object.DestroyImmediate(item, true);
+                removed = true;
             }
+            return removed;
         }
 
         private static MeshRenderer AddLevel(Transform chunk, string name, Mesh mesh, Material material)

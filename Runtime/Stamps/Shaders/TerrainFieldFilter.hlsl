@@ -11,7 +11,7 @@ Texture2D<float4> _TerrainFieldShape;
 Texture2D<float4> _TerrainFieldFaces;
 // R log10 upstream area (square metres), G wetness index. It has its own resolution (about 2 m texels).
 Texture2D<float4> _TerrainFieldWater;
-// R canopy, G object foot distance (metres), from the placements of the field sources (PlacementFieldMaps.cs).
+// R canopy, G object foot distance (metres), B undergrowth, from the placements of the field sources (PlacementFieldMaps.cs).
 Texture2D<float4> _TerrainFieldPlacements;
 // For each filter: x = 1 if enabled, y = field index (TerrainField), z = weight, w = noise type.
 float4 _FieldFilterSettings[2];

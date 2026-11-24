@@ -1113,6 +1113,8 @@ namespace LoogaSoft.Terrain.Geology
         private sealed class Tile
         {
             public Rect Rect;
+            // The whole terrain. Rect is the part that was read.
+            public Rect Full;
             public float Height;
             public float HeightScale;
             public float CellX;
@@ -1131,6 +1133,8 @@ namespace LoogaSoft.Terrain.Geology
         private readonly List<Tile> _tiles = new();
 
         private bool _readFailed;
+        // The region and the cells at its edge.
+        private Rect _limit;
 
         // Starts the GPU reads of the heights. Call WaitForReads, or wait for IsReady, before the first sample.
         public TerrainHeightSampler(Rect region)
@@ -1144,8 +1148,29 @@ namespace LoogaSoft.Terrain.Geology
                 Dispose();
                 throw;
             }
-            // The smallest terrain wins, so a large background terrain under the tiles is not used.
-            _tiles.Sort((a, b) => (a.CellX * a.CellZ).CompareTo(b.CellX * b.CellZ));
+            // The smallest terrain wins, so a large background terrain under the tiles is not used. The positions make the
+            // order the same in each session, because the neighbours can have different heights at their border.
+            _tiles.Sort((a, b) =>
+            {
+                int order = (a.CellX * a.CellZ).CompareTo(b.CellX * b.CellZ);
+                if (order == 0) order = a.Rect.xMin.CompareTo(b.Rect.xMin);
+                return order != 0 ? order : a.Rect.yMin.CompareTo(b.Rect.yMin);
+            });
+        }
+
+        /// <summary>The hash of the heights that the sampler read. Main thread. Throws when a read failed.</summary>
+        public Hash128 Hash()
+        {
+            WaitForReads();
+            var hash = new Hash128();
+            foreach (Tile tile in _tiles)
+            {
+                hash.Append(ref tile.Rect);
+                hash.Append(tile.Height);
+                hash.Append(tile.HeightScale);
+                hash.Append(tile.Heights);
+            }
+            return hash;
         }
 
         /// <summary>True when all GPU reads of the heights ended. Main thread.</summary>
@@ -1200,6 +1225,7 @@ namespace LoogaSoft.Terrain.Geology
         // Starts the readback of each terrain crop in the region. The readbacks run together.
         private void AddTiles(Rect region)
         {
+            float cell = float.MaxValue;
             foreach (UnityEngine.Terrain terrain in UnityEngine.Terrain.activeTerrains)
             {
                 if (terrain == null || terrain.terrainData == null) continue;
@@ -1219,8 +1245,10 @@ namespace LoogaSoft.Terrain.Geology
                 if (lastX <= firstX || lastZ <= firstZ) continue;
                 int width = lastX - firstX + 1;
                 int length = lastZ - firstZ + 1;
+                cell = Mathf.Min(cell, Mathf.Max(cellX, cellZ));
                 var tile = new Tile
                 {
+                    Full = rect,
                     Rect = Rect.MinMaxRect(position.x + firstX * cellX, position.z + firstZ * cellZ,
                         position.x + lastX * cellX, position.z + lastZ * cellZ),
                     Height = position.y,
@@ -1233,7 +1261,9 @@ namespace LoogaSoft.Terrain.Geology
                         NativeArrayOptions.UninitializedMemory)
                 };
                 _tiles.Add(tile);
-                RenderTexture texture = data.heightmapTexture;
+                // Null: the heightmap has no ground that rocks raised.
+                RenderTexture texture = TerrainBaseHeights.Source?.Invoke(terrain);
+                if (!texture) texture = data.heightmapTexture;
                 if (texture && SystemInfo.supportsAsyncGPUReadback)
                 {
                     tile.Pending = true;
@@ -1263,13 +1293,23 @@ namespace LoogaSoft.Terrain.Geology
                     }
                 }
             }
+            if (_tiles.Count == 0) return;
+            _limit = Rect.MinMaxRect(region.xMin - 2f * cell, region.yMin - 2f * cell, region.xMax + 2f * cell,
+                region.yMax + 2f * cell);
         }
 
         public bool TrySampleHeight(float x, float z, out float height)
         {
+            height = 0f;
+            if (x < _limit.xMin || z < _limit.yMin || x > _limit.xMax || z > _limit.yMax) return false;
             foreach (Tile tile in _tiles)
             {
-                if (x < tile.Rect.xMin || z < tile.Rect.yMin || x > tile.Rect.xMax || z > tile.Rect.yMax) continue;
+                if (x < tile.Rect.xMin || z < tile.Rect.yMin || x > tile.Rect.xMax || z > tile.Rect.yMax)
+                {
+                    // The terrain holds the point, but the read area does not. A coarse terrain below it is no answer.
+                    if (x >= tile.Full.xMin && z >= tile.Full.yMin && x <= tile.Full.xMax && z <= tile.Full.yMax) return false;
+                    continue;
+                }
                 float fx = (x - tile.Rect.xMin) / tile.CellX;
                 float fz = (z - tile.Rect.yMin) / tile.CellZ;
                 int width = tile.Width;

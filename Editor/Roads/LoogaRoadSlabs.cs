@@ -359,7 +359,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
             int vertices = 0;
             foreach (SlabMesh slab in Meshes(network))
             {
-                Mesh asset = SaveMesh(slab);
+                Mesh asset = SaveMesh(slab, out _);
                 Transform slabObject = AddSlab(rootObject.transform, slab.Name, asset, slab.Origin, material);
                 LoogaRoadSlabLods.Apply(slabObject, asset, material, _network);
                 vertices += slab.Vertices.Count;
@@ -2306,6 +2306,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
         {
             public int Slabs;
             public int Rebuilt;
+            // Built slabs with the same mesh as before. They write no asset.
+            public int Unchanged;
             public int Removed;
             public int Vertices;
             public bool MasksReplaced;
@@ -2316,7 +2318,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
 
             public override string ToString()
             {
-                return Rebuilt + " of " + Slabs + " slabs built (" + Vertices.ToString("N0") + " vertices), " +
+                return Rebuilt + " of " + Slabs + " slabs built (" + Vertices.ToString("N0") + " vertices, " +
+                    Unchanged + " slabs unchanged), " +
                     Removed +
                     " removed, masks " + (MasksReplaced ? "replaced" : MaskRegion.HasValue ? "changed in " +
                         MaskRegion.Value : "unchanged") +
@@ -2429,7 +2432,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
                         pad != null ? BuildPadMesh(network, pad, LiveMesh) : BuildDeckMesh(network, deck, LiveMesh);
                     // A road piece without two rows has no slab. Its old object goes below.
                     if (mesh == null) continue;
-                    Mesh asset = SaveMesh(mesh);
+                    Mesh asset = SaveMesh(mesh, out bool meshChanged);
+                    bool keepChunks = !meshChanged && !rebuildAll && slab && LoogaRoadSlabLods.HasChunks(slab);
                     update.Rebuilt++;
                     update.Vertices += mesh.Vertices.Count;
                     if (!slab)
@@ -2462,8 +2466,16 @@ namespace LoogaSoft.Terrain.Roads.Editor
                         }
                         if (renderer) _network.ApplyGround(renderer);
                     }
-                    material ??= _network.SlabMaterial;
-                    LoogaRoadSlabLods.Apply(slab, asset, material, _network);
+                    if (keepChunks)
+                    {
+                        update.Unchanged++;
+                        LoogaRoadSlabLods.RemoveUnusedMeshes(slab, asset);
+                    }
+                    else
+                    {
+                        material ??= _network.SlabMaterial;
+                        LoogaRoadSlabLods.Apply(slab, asset, material, _network);
+                    }
                 }
                 order.Add(slab);
             }
@@ -2973,7 +2985,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
 
         // An existing mesh asset is cleared and filled through the Mesh API. CopySerialized into it does not reach the
         // GPU copy, so the scene would draw the old shape.
-        private static Mesh SaveMesh(SlabMesh slab)
+        private static Mesh SaveMesh(SlabMesh slab, out bool changed)
         {
             string name = MeshPrefix + slab.Name;
             List<Vector3> vertices = slab.Vertices;
@@ -2986,6 +2998,9 @@ namespace LoogaSoft.Terrain.Roads.Editor
             {
                 mesh = new Mesh { name = name };
             }
+            changed = created || !HasShape(mesh, slab);
+            if (!changed) return mesh;
+
             mesh.Clear();
             mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
             mesh.SetVertices(vertices);
@@ -3017,6 +3032,33 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 EditorUtility.SetDirty(mesh);
             }
             return mesh;
+        }
+
+        // True when the mesh has the vertices, the triangles and the road values of the slab.
+        private static bool HasShape(Mesh mesh, SlabMesh slab)
+        {
+            if (mesh.vertexCount != slab.Vertices.Count || mesh.subMeshCount != slab.SubMeshStarts.Count) return false;
+            if (!mesh.vertices.SequenceEqual(slab.Vertices)) return false;
+            var road = new List<Vector4>();
+            mesh.GetUVs(1, road);
+            if (!road.SequenceEqual(slab.Road) || !mesh.colors32.SequenceEqual(slab.Joins)) return false;
+            // The first texture coordinates depend only on the vertices and the origin.
+            var uvs = new List<Vector2>();
+            mesh.GetUVs(0, uvs);
+            if (uvs.Count != slab.Vertices.Count) return false;
+            for (int index = 0; index < uvs.Count; index++)
+            {
+                Vector3 vertex = slab.Vertices[index];
+                var uv = new Vector2((vertex.x + slab.Origin.x) / 9f, (vertex.z + slab.Origin.z) / 9f);
+                if (!uvs[index].Equals(uv)) return false;
+            }
+            for (int index = 0; index < slab.SubMeshStarts.Count; index++)
+            {
+                int start = slab.SubMeshStarts[index];
+                int end = index + 1 < slab.SubMeshStarts.Count ? slab.SubMeshStarts[index + 1] : slab.Triangles.Count;
+                if (!mesh.GetTriangles(index).SequenceEqual(slab.Triangles.GetRange(start, end - start))) return false;
+            }
+            return true;
         }
 
         private static string MeshPath(string slab)

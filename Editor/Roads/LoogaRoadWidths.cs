@@ -49,23 +49,25 @@ namespace LoogaSoft.Terrain.Roads.Editor
         {
             SplineContainer container = road.Container;
             LoogaSplinePath path = road.Path;
+            // A road with its own mesh needs no painted surface.
             var surface = road.GetComponent<LoogaPathTexture>();
             var pathClear = road.GetComponent<LoogaPathClear>();
             Transform clearObject = road.transform.Find(road.name + RoadClearSuffix);
             var area = clearObject ? clearObject.GetComponent<LoogaSplineArea>() : null;
             var clear = clearObject ? clearObject.GetComponent<LoogaClearStamp>() : null;
-            Undo.RecordObjects(new Object[] { path, surface, pathClear }
+            Undo.RecordObjects(new Object[] { path, pathClear }
+                .Concat(surface ? new Object[] { surface } : new Object[0])
                 .Concat(area ? new Object[] { area, clear } : new Object[0]).ToArray(), "Set road widths");
 
             path.SetHeight(HeightCombineMode.Override, roadClass.HalfWidth, roadClass.Embankment, 0f, null,
                 FalloffEasing.Smoothstep);
-            surface.SetTexture(surface.Layer, roadClass.HalfWidth + 0.5f, 4f, 1f);
+            if (surface) surface.SetTexture(surface.Layer, roadClass.HalfWidth + 0.5f, 4f, 1f);
             pathClear.SetClear(new LoogaPathClear.ClearShape(true, roadClass.HalfWidth + 2f, ClearSmoothness),
                 new LoogaPathClear.ClearShape(true, roadClass.HalfWidth + 1f, ClearSmoothness),
                 new LoogaPathClear.ClearShape(!roadClass.Paved, roadClass.HalfWidth + 1f, ClearSmoothness));
             SetDistanceField(path, surface, pathClear, path.Widths.ToList());
             EditorUtility.SetDirty(path);
-            EditorUtility.SetDirty(surface);
+            if (surface) EditorUtility.SetDirty(surface);
             EditorUtility.SetDirty(pathClear);
             if (!area) return;
             area.Set(container, 2048, roadClass.HalfWidth + roadClass.FlareWidth + 8f, true);
@@ -81,12 +83,14 @@ namespace LoogaSoft.Terrain.Roads.Editor
         private static void SetDistanceField(LoogaSplinePath path, LoogaPathTexture surface, LoogaPathClear clear,
             List<LoogaSplinePath.SplineWidths> widths)
         {
-            float reach = Mathf.Max(surface.Width + surface.Smoothness,
+            float surfaceWidth = surface ? surface.Width : 0f;
+            float surfaceSmoothness = surface ? surface.Smoothness : 0f;
+            float reach = Mathf.Max(surfaceWidth + surfaceSmoothness,
                 Mathf.Max(clear.Trees.Width + clear.Trees.Smoothness, clear.Details.Width + clear.Details.Smoothness));
             if (path.enabled) reach = Mathf.Max(reach, path.Width + path.FillShoulder + path.Smoothness);
             float widest = widths.SelectMany(width => width.Points).Select(point => point.y).DefaultIfEmpty(0f).Max();
-            float padding = Mathf.Max(Mathf.Max(path.Width, surface.Width), Mathf.Max(path.Smoothness,
-                surface.Smoothness));
+            float padding = Mathf.Max(Mathf.Max(path.Width, surfaceWidth), Mathf.Max(path.Smoothness,
+                surfaceSmoothness));
             path.SetDistanceField(2048, 512, reach + widest + 3f, padding);
         }
     }

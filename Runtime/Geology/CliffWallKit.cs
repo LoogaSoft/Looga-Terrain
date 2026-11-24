@@ -13,6 +13,15 @@ namespace LoogaSoft.Terrain.Geology
         Kit
     }
 
+    /// <summary>How the kit style arranges its wall pieces.</summary>
+    public enum CliffWallKitLayout
+    {
+        /// <summary>Pieces in many directions, large pieces first and small pieces in the gaps.</summary>
+        Scatter,
+        /// <summary>Upright blocks in stacks, side by side along the wall. For solid blocks that show all sides.</summary>
+        Stacked
+    }
+
     /// <summary>
     /// Settings of the kit style of a cliff wall. Wall pieces cover the terrain face from the rim down to the foot, until
     /// the coverage target. Each piece stands with its back in the terrain, so its back and underside do not show.
@@ -25,6 +34,9 @@ namespace LoogaSoft.Terrain.Geology
         public List<GameObject> Pieces = new();
         [Tooltip("Boulders at the foot of the wall. Optional.")]
         public List<GameObject> FootBoulders = new();
+        [Tooltip("Scatter sets pieces in many directions. Stacked sets upright blocks in stacks. Use Stacked for solid " +
+                 "blocks that show all sides.")]
+        public CliffWallKitLayout Layout = CliffWallKitLayout.Scatter;
         [Tooltip("Smallest and largest length of the large pieces, in meters. They give the wall its form.")]
         public Vector2 LargeSize = new(10f, 20f);
         [Tooltip("Smallest and largest length of the medium pieces, in meters.")]
@@ -62,6 +74,40 @@ namespace LoogaSoft.Terrain.Geology
         [Min(0f)] public float ReliefDensity = 1.6f;
         [Tooltip("Share of the pieces that are turned upside down.")]
         [Range(0f, 1f)] public float FlipChance = 0.3f;
+        [Header("Stacked Layout")]
+        [Tooltip("Smallest and largest scale of a block.")]
+        public Vector2 BlockScale = new(0.85f, 1.3f);
+        [Tooltip("Scale factor of the blocks on tall faces.")]
+        [Range(1f, 4f)] public float TallScale = 3f;
+        [Tooltip("Height of the face where the blocks start to grow and where they have the tall scale, in meters.")]
+        public Vector2 TallHeights = new(45f, 75f);
+        [Tooltip("Smallest and largest distance of the blocks in front of a tall face, in meters. It changes slowly along the " +
+                 "wall, as buttresses and set-back parts, so the wall does not read as flat from far.")]
+        public Vector2 TallProudRange = new(0.5f, 9f);
+        [Tooltip("Typical length of a buttress or a set-back part along a tall face, in meters.")]
+        [Min(5f)] public float TallReliefLength = 55f;
+        [Tooltip("Largest random turn of a block on a tall face, in degrees. Turned blocks catch the light differently.")]
+        [Range(0f, 60f)] public float TallTurn = 32f;
+        [Tooltip("Smallest and largest extra scale of a block on a tall face. A wide range mixes massive and smaller parts.")]
+        public Vector2 TallVariation = new(0.75f, 1.35f);
+        [Tooltip("The low ends of a face get blocks down to this height, in meters. The face must reach the minimum face " +
+                 "height of the rock face settings somewhere.")]
+        [Min(0.5f)] public float EndFaceHeight = 1.8f;
+        [Tooltip("Smallest and largest scale of a block that closes a gap between the stacks.")]
+        public Vector2 FillScale = new(0.5f, 0.85f);
+        [Tooltip("Share of the width of a block that the next stack overlaps.")]
+        [Range(0f, 0.7f)] public float StackOverlap = 0.3f;
+        [Tooltip("Share of the height of a block that the block below it overlaps.")]
+        [Range(0f, 0.7f)] public float RowOverlap = 0.18f;
+        [Tooltip("Smallest and largest height of the top of a stack above the rim, in meters.")]
+        public Vector2 RimRise = new(0.3f, 2.2f);
+        [Tooltip("Smallest and largest step of a block in front of the block above it, in meters. A negative step gives " +
+                 "an overhang.")]
+        public Vector2 LedgeStep = new(-0.6f, 1.6f);
+        [Tooltip("Distance in meters in which the same side of a block does not show again, if the wall has other sides.")]
+        [Min(0f)] public float RepeatDistance = 35f;
+
+        [Header("Foot Boulders")]
         [Tooltip("Smallest and largest scale of a foot boulder.")]
         public Vector2 FootScale = new(0.9f, 1.6f);
         [Tooltip("Mean distance between two foot boulders along the wall, in meters. 0 = no foot boulders.")]
