@@ -38,6 +38,8 @@ namespace LoogaSoft.Terrain.Stamps
         // share their readbacks. Atlas heights are multiples of AtlasRowStep rows, at most MaxAtlasRows for a readback.
         private const int AtlasRowStep = 256;
         private const int MaxAtlasRows = 4096;
+        // The disk moves a candidate by about one grid cell at strength 1. The margin of the row band covers more.
+        private const int BandMarginCells = 16;
         // Idle atlases above this size are destroyed.
         private const long MaxIdleAtlasBytes = 64L * 1024 * 1024;
         private const GraphicsFormat CandidateFormat = GraphicsFormat.R16G16B16A16_SFloat;
@@ -73,6 +75,7 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int TotalWeightsId = Shader.PropertyToID("_TotalWeights");
         private static readonly int InstanceCountId = Shader.PropertyToID("_InstanceCount");
         private static readonly int YCountId = Shader.PropertyToID("_YCount");
+        private static readonly int CandidateRowsId = Shader.PropertyToID("_CandidateRows");
         private static readonly int SeedId = Shader.PropertyToID("_Seed");
         private static readonly int DiskStrengthId = Shader.PropertyToID("_DiskStrength");
         private static readonly int RandomTexId = Shader.PropertyToID("_RandomTex");
@@ -410,10 +413,6 @@ namespace LoogaSoft.Terrain.Stamps
                     else if (modifier is LoogaObjectStamp stamp)
                     {
                         RenderObjects(tile, stamp, layers, clearMap, clearLayer, masks, output);
-                        if (_readbackBytes > ReadbackBudget)
-                        {
-                            CompleteReadbacks(true);
-                        }
                     }
                     else if (modifier is LoogaDetailStamp detail)
                     {
@@ -660,6 +659,8 @@ namespace LoogaSoft.Terrain.Stamps
             int count = CandidateCount(tile, stamp);
             if (count <= 0) return;
             int rowCount = CandidateRows(count);
+            GetRowBand(tile, stamp, count, rowCount, out int firstRow, out int endRow);
+            if (endRow <= firstRow) return;
 
             _material.SetMatrix(TileToStampId, StampMapping.TileToStampSplat(tile, stamp.transform));
             _material.SetFloat(WeightId, stamp.Weight);
@@ -704,24 +705,48 @@ namespace LoogaSoft.Terrain.Stamps
             _material.SetInteger(PrototypeCountId, prototypes.Count);
             _material.SetFloat(TotalWeightsId, totalWeight);
             var buffer = new ComputeBuffer(data.Length, Marshal.SizeOf<PrototypeData>());
-            RenderTexture positionWeight = CreateCandidateTarget(rowCount, "Looga Stamps Candidates Position");
-            RenderTexture rotation = CreateCandidateTarget(rowCount, "Looga Stamps Candidates Rotation");
-            RenderTexture scaleIndex = CreateCandidateTarget(rowCount, "Looga Stamps Candidates Scale");
             try
             {
                 buffer.SetData(data);
                 _material.SetBuffer(PrototypesId, buffer);
+                // One pass, unless the rows do not fit in a texture.
+                int passRows = rowCount <= SystemInfo.maxTextureSize ? rowCount : MaxAtlasRows;
+                for (int row = firstRow; row < endRow; row += passRows)
+                {
+                    RenderCandidateRows(tile, stamp, disk, row, Mathf.Min(passRows, endRow - row), rowCount, output);
+                    if (_readbackBytes > ReadbackBudget)
+                    {
+                        CompleteReadbacks(true);
+                    }
+                }
+            }
+            finally
+            {
+                buffer.Dispose();
+            }
+        }
+
+        // Renders candidate rows of the stamp whose material values are set, and adds them to the batch.
+        private void RenderCandidateRows(in StampTile tile, LoogaObjectStamp stamp, Texture2D disk, int firstRow, int rows,
+            int rowCount, StampPlacements output)
+        {
+            // The rows of the target in the UV range of all rows. All rows give exactly (0, 1).
+            _material.SetVector(CandidateRowsId, new Vector4(firstRow / (float)rowCount, rows / (float)rowCount));
+            RenderTexture positionWeight = CreateCandidateTarget(rows, "Looga Stamps Candidates Position");
+            RenderTexture rotation = CreateCandidateTarget(rows, "Looga Stamps Candidates Rotation");
+            RenderTexture scaleIndex = CreateCandidateTarget(rows, "Looga Stamps Candidates Scale");
+            try
+            {
                 _renderTargets[0] = positionWeight.colorBuffer;
                 _renderTargets[1] = rotation.colorBuffer;
                 _renderTargets[2] = scaleIndex.colorBuffer;
                 Graphics.SetRenderTarget(_renderTargets, positionWeight.depthBuffer);
                 Graphics.Blit(disk, _material, ObjectPass);
-                AddToBatch(tile, output, stamp, positionWeight, rotation, scaleIndex, rowCount);
+                AddToBatch(tile, output, stamp, positionWeight, rotation, scaleIndex, rows);
                 LastObjectPassCount++;
             }
             finally
             {
-                buffer.Dispose();
                 Release(positionWeight);
                 Release(rotation);
                 Release(scaleIndex);
@@ -848,6 +873,27 @@ namespace LoogaSoft.Terrain.Stamps
             return rowCount;
         }
 
+        // The candidate rows to render. All rows when they fit in a texture. Otherwise only the rows whose candidates can
+        // lie in the cull rectangle of the stamp: the others have no weight. The candidates are a grid of sqrt(count) cells
+        // a side in row order, so a Z range of the tile is a range of rows.
+        private static void GetRowBand(in StampTile tile, LoogaObjectStamp stamp, int count, int rowCount, out int firstRow,
+            out int endRow)
+        {
+            firstRow = 0;
+            endRow = rowCount;
+            if (rowCount <= SystemInfo.maxTextureSize) return;
+            Rect tileRect = tile.WorldRect;
+            Rect cull = stamp.GetCullRect(HeightMapping.MicroVerseParity);
+            double cells = Math.Sqrt(count);
+            double cellsPerMetre = Math.Floor(cells) / tileRect.height;
+            double firstCell = Math.Floor((Math.Max(cull.yMin, tileRect.yMin) - tileRect.yMin) * cellsPerMetre) -
+                BandMarginCells;
+            double endCell = Math.Ceiling((Math.Min(cull.yMax, tileRect.yMax) - tileRect.yMin) * cellsPerMetre) +
+                BandMarginCells;
+            firstRow = (int)Math.Max(0.0, Math.Floor(firstCell * cells / CandidateWidth));
+            endRow = (int)Math.Min(rowCount, Math.Ceiling(endCell * cells / CandidateWidth));
+        }
+
         // Candidate rows of the object stamps on the tile, for the atlas size.
         private static int CountCandidateRows(in StampTile tile, IReadOnlyList<LoogaPlacementModifier> modifiers)
         {
@@ -858,7 +904,9 @@ namespace LoogaSoft.Terrain.Stamps
                 if (modifier is LoogaObjectStamp stamp &&
                     StampMapping.Touches(modifier.GetCullRect(HeightMapping.MicroVerseParity), tileRect))
                 {
-                    rows += CandidateRows(CandidateCount(tile, stamp));
+                    int count = CandidateCount(tile, stamp);
+                    GetRowBand(tile, stamp, count, CandidateRows(count), out int firstRow, out int endRow);
+                    rows += Mathf.Max(0, endRow - firstRow);
                 }
             }
             return rows;

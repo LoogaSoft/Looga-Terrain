@@ -117,6 +117,8 @@ Shader "Hidden/Looga/PlacementRaster"
             float _TotalWeights;
             float _InstanceCount;
             float _YCount;
+            // x: first row of the target, y: rows of the target, as shares of all rows. (0, 1) is all rows.
+            float2 _CandidateRows;
             float _Seed;
             float _DiskStrength;
             // 64 x 64 random values, point sampled with repeat.
@@ -145,7 +147,7 @@ Shader "Hidden/Looga/PlacementRaster"
             {
                 FragmentInput output;
                 output.vertex = UnityObjectToClipPos(input.vertex);
-                output.uv = input.uv;
+                output.uv = float2(input.uv.x, input.uv.y * _CandidateRows.y + _CandidateRows.x);
                 return output;
             }
 

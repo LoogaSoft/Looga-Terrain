@@ -72,6 +72,31 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(_world.EvaluatePlacements().Count, Is.EqualTo(0));
         }
 
+        // More rows than a texture can hold: the stamp places in several passes, and only the rows near its box.
+        [TestCase(500f)]
+        [TestCase(12f)]
+        [TestCase(990f)]
+        public void RowsAboveTheTextureLimitPlaceEveryCandidate(float boxZ)
+        {
+            const float boxSize = 20f;
+            float density = Mathf.Sqrt(SystemInfo.maxTextureSize) + 2f;
+            LoogaObjectStamp stamp = AddObjectStamp(1f, false);
+            stamp.SetSpawning(density, 0, _disk, 1f, 1f, false);
+            stamp.Falloff.SetShape(FalloffShape.Box, Vector2.one, FalloffEasing.Linear);
+            stamp.transform.position = new Vector3(500f, 0f, boxZ);
+            stamp.transform.localScale = new Vector3(boxSize, 100f, boxSize);
+            IReadOnlyList<StampPlacements.Placement> placements = _world.EvaluatePlacements().Get(stamp, 0);
+            float cellSize = 1000f / Mathf.Floor(Mathf.Sqrt(512f * density * density));
+            float width = boxSize / cellSize;
+            float depth = Mathf.Min(boxSize, 1000f - boxZ + boxSize * 0.5f) / cellSize;
+            Assert.That(placements.Count, Is.InRange((width - 2f) * (depth - 2f), (width + 2f) * (depth + 2f)));
+            foreach (StampPlacements.Placement placement in placements)
+            {
+                Assert.That(Mathf.Abs(placement.Position.z - boxZ), Is.LessThan(boxSize * 0.5f + 1f));
+                Assert.That(Mathf.Abs(placement.Position.x - 500f), Is.LessThan(boxSize * 0.5f + 1f));
+            }
+        }
+
         [Test]
         public void PositionsHaveHalfPrecision()
         {

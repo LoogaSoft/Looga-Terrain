@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: an object stamp with more candidates on a terrain than a texture can hold (a dense stamp that touches a 6 km terrain) failed, and
+  the whole placement update was lost. Such a stamp now places in several passes, and only the candidate rows near its area.
+
 - Rock formation: new mode "Kit" (`RockFormationKit`). Few large rock prefabs fill the outline and stand deep in the ground,
   with the outline, the heights and the height rules of the block mode. `RockKitVoids` finds the gaps between the rocks that
   look like caves, and large rocks close them. Contact stamps read the rocks. Kit walls and kit formations share
