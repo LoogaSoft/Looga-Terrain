@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: the rebuild of a ground rise after a scene load marked the scene as changed.
+
 - Fixed: an object stamp with more candidates on a terrain than a texture can hold (a dense stamp that touches a 6 km terrain) failed, and
   the whole placement update was lost. Such a stamp now places in several passes, and only the candidate rows near its area.
 

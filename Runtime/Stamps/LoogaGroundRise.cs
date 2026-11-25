@@ -584,7 +584,6 @@ namespace LoogaSoft.Terrain.Stamps
             applied.Sort((a, b) => a.x != b.x ? a.x.CompareTo(b.x) : a.y.CompareTo(b.y));
             // The list follows the sources, so it does not mark the scene as changed. A scene save stores it.
             _applied = applied;
-            UnityEditor.EditorUtility.SetDirty(this);
             return changed;
         }
 
