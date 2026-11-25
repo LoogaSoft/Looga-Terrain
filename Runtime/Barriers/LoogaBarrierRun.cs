@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using LoogaSoft.Terrain.Geology;
 using LoogaSoft.Terrain.Stamps;
 using Unity.Mathematics;
 using UnityEngine;
@@ -59,7 +60,8 @@ namespace LoogaSoft.Terrain.Barriers
     /// section, so a space between two splines is an opening. A gate replaces the pieces that it covers, and posts stand
     /// at both sides of the gate. The pieces stand on the terrain.
     /// The generated objects are saved with the scene. The run builds them again after a spline edit, after an
-    /// inspector edit, and after a stamp world changes the terrain under the run.
+    /// inspector edit, and after a stamp world changes the terrain under the run. A scene load changes the heights in
+    /// several updates, so the run checks its ground only when the load has complete heights.
     /// </summary>
     [ExecuteAlways]
     [RequireComponent(typeof(SplineContainer))]
@@ -112,6 +114,20 @@ namespace LoogaSoft.Terrain.Barriers
         private readonly List<Vector3> _gatePosts = new();
         private SplineContainer _container;
         private bool _rebuildRequested;
+#if UNITY_EDITOR
+        // The load has complete heights after this number of checks without open work, this time apart (seconds).
+        // Work can start some editor updates after the work that it reads.
+        private const int LoadChecks = 10;
+        private const double LoadCheckInterval = 0.1;
+        // The generated rock and the ground around it. Stamps read both.
+        private static readonly string[] HeightWork =
+        {
+            LiveWork.KitWalls, LiveWork.KitFormations, LiveWork.CliffWalls, LiveWork.Formations, LiveWork.GroundRise
+        };
+        [System.NonSerialized] private bool _loading;
+        [System.NonSerialized] private int _loadChecks;
+        [System.NonSerialized] private double _nextLoadCheck;
+#endif
 
         /// <summary>Raised before a run removes its generated objects, also when it builds them again.</summary>
         public static event System.Action<LoogaBarrierRun> Rebuilding;
@@ -138,12 +154,23 @@ namespace LoogaSoft.Terrain.Barriers
             _container = GetComponent<SplineContainer>();
             Spline.Changed += OnSplineChanged;
             SubscribeWorlds();
+#if UNITY_EDITOR
+            _loading = !Application.isPlaying;
+            _loadChecks = 0;
+            if (_loading)
+            {
+                EditorApplication.update += CheckLoad;
+            }
+#endif
         }
 
         private void OnDisable()
         {
             Spline.Changed -= OnSplineChanged;
             UnsubscribeWorlds();
+#if UNITY_EDITOR
+            EditorApplication.update -= CheckLoad;
+#endif
         }
 
         // Spline edits, terrain changes, and the inspector set the flag. Update coalesces bursts of edits.
@@ -801,8 +828,49 @@ namespace LoogaSoft.Terrain.Barriers
             _worlds.Clear();
         }
 
+#if UNITY_EDITOR
+        private void CheckLoad()
+        {
+            double now = EditorApplication.timeSinceStartup;
+            if (now < _nextLoadCheck)
+                return;
+
+            _nextLoadCheck = now + LoadCheckInterval;
+            _loadChecks = HasCompleteHeights() ? _loadChecks + 1 : 0;
+            if (_loadChecks < LoadChecks)
+                return;
+
+            _loading = false;
+            EditorApplication.update -= CheckLoad;
+            if (_autoRebuild && _generated && HasGroundChanged())
+            {
+                RequestRebuild();
+            }
+        }
+
+        private bool HasCompleteHeights()
+        {
+            foreach (LoogaStampWorld world in _worlds)
+            {
+                if (world && world.isActiveAndEnabled && !world.HeightsSynchronized)
+                    return false;
+            }
+            foreach (string work in HeightWork)
+            {
+                if (LiveWork.CountPending(work) > 0)
+                    return false;
+            }
+            return TerrainBaseHeights.AreSettled;
+        }
+#endif
+
         private void OnTerrainSettled(Rect region)
         {
+#if UNITY_EDITOR
+            // The check at the end of the load includes this change.
+            if (_loading)
+                return;
+#endif
             if (_autoRebuild && _generated && region.Overlaps(GetWorldRect()) && HasGroundChanged())
             {
                 RequestRebuild();

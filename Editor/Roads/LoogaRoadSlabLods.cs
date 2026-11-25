@@ -4,8 +4,10 @@ using LoogaSoft.Terrain.Geology;
 using Unity.Collections;
 using Unity.Mathematics;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 
 namespace LoogaSoft.Terrain.Roads.Editor
 {
@@ -15,6 +17,12 @@ namespace LoogaSoft.Terrain.Roads.Editor
     /// chunk gets coarser meshes. The slab object keeps its full mesh for the live update and the build comparison, but
     /// its own renderer is off: the chunks draw the slab.
     /// </summary>
+    /// <remarks>
+    /// The chunk meshes are sub-assets of the slab mesh, and Unity writes a changed asset also when the scene is not
+    /// saved. So a chunk mesh keeps its file ID over a new build, and unused chunk meshes go only with a scene save. The
+    /// saved scene then always finds its meshes.
+    /// </remarks>
+    [InitializeOnLoad]
     internal static class LoogaRoadSlabLods
     {
         // Side of a chunk cell in meters.
@@ -30,13 +38,29 @@ namespace LoogaSoft.Terrain.Roads.Editor
         private const float LockedDetail = 1000f;
         internal const string ChunkPrefix = "Chunk ";
 
+        // The slab meshes with new chunks since the last scene save.
+        private static readonly HashSet<Mesh> NewChunks = new HashSet<Mesh>();
+        // The target path of the scene save that runs now.
+        private static string _savingPath;
+
+        static LoogaRoadSlabLods()
+        {
+            EditorSceneManager.sceneSaving += (scene, path) => _savingPath = path;
+            EditorSceneManager.sceneSaved += OnSceneSaved;
+        }
+
         /// <summary>
         /// Makes the chunks and their levels of detail of one slab again from its full mesh. The chunk meshes are
-        /// sub-assets of the slab mesh asset.
+        /// sub-assets of the slab mesh asset. Returns true when the slab has other chunks, meshes or submeshes than
+        /// before, so the scene must be saved.
         /// </summary>
-        public static void Apply(Transform slab, Mesh full, Material material, LoogaRoadNetwork network)
+        public static bool Apply(Transform slab, Mesh full, Material material, LoogaRoadNetwork network)
         {
-            RemoveChunks(slab, full);
+            var before = new HashSet<(string, string, Mesh, int)>();
+            AddLevels(slab, before);
+            RemoveChunks(slab);
+            Dictionary<string, Mesh> meshes = ChunkMeshes(full);
+            NewChunks.Add(full);
             if (slab.TryGetComponent(out MeshRenderer slabRenderer))
             {
                 // The chunks take the material of the slab, which can differ from the network material.
@@ -59,9 +83,28 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 var lods = new LOD[LevelErrors.Length + 1];
                 for (int level = 0; level <= LevelErrors.Length; level++)
                 {
-                    Mesh mesh = level == 0 ? chunk.ToMesh() : chunk.Reduce(LevelErrors[level - 1]);
-                    mesh.name = full.name + " " + chunkObject.name + " LOD" + level;
-                    AssetDatabase.AddObjectToAsset(mesh, full);
+                    string meshName = full.name + " " + chunkObject.name + " LOD" + level;
+                    bool exists = meshes.TryGetValue(meshName, out Mesh mesh);
+                    if (!exists)
+                    {
+                        mesh = new Mesh { name = meshName };
+                    }
+                    if (level == 0)
+                    {
+                        chunk.Fill(mesh);
+                    }
+                    else
+                    {
+                        chunk.Reduce(mesh, LevelErrors[level - 1]);
+                    }
+                    if (exists)
+                    {
+                        EditorUtility.SetDirty(mesh);
+                    }
+                    else
+                    {
+                        AssetDatabase.AddObjectToAsset(mesh, full);
+                    }
                     MeshRenderer renderer = AddLevel(chunkObject.transform, "LOD" + level, mesh, material);
                     network.ApplyGround(renderer);
                     // Provisional heights in falling order: SetLODs rejects equal heights. The real heights need the
@@ -75,6 +118,9 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 SetSwitchDistances(group, lods);
             }
             EditorUtility.SetDirty(full);
+            var after = new HashSet<(string, string, Mesh, int)>();
+            AddLevels(slab, after);
+            return !before.SetEquals(after);
         }
 
         /// <summary>
@@ -94,7 +140,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 slabs++;
                 chunks += slab.GetComponentsInChildren<LODGroup>().Length;
             }
-            UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(network.gameObject.scene);
+            EditorSceneManager.MarkSceneDirty(network.gameObject.scene);
             return slabs + " slabs, " + chunks + " chunks with " + (LevelErrors.Length + 1) + " levels.";
         }
 
@@ -120,19 +166,61 @@ namespace LoogaSoft.Terrain.Roads.Editor
             return found;
         }
 
-        /// <summary>Removes the meshes of the slab asset that the slab and its chunks do not use.</summary>
-        public static void RemoveUnusedMeshes(Transform slab, Mesh full)
+        // The saved scene refers only to the meshes that the slabs have now.
+        private static void OnSceneSaved(Scene scene)
         {
-            var used = new HashSet<Object> { full };
+            // A saved copy of the scene does not change the scene file.
+            if (_savingPath != scene.path) return;
+
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                foreach (LoogaRoadNetwork network in root.GetComponentsInChildren<LoogaRoadNetwork>(true))
+                {
+                    if (!network.SlabRoot) continue;
+
+                    foreach (Transform slab in network.SlabRoot)
+                    {
+                        if (!slab.TryGetComponent(out MeshFilter filter) || !NewChunks.Remove(filter.sharedMesh)) continue;
+
+                        RemoveUnusedMeshes(slab, filter.sharedMesh);
+                    }
+                }
+            }
+        }
+
+        private static void RemoveUnusedMeshes(Transform slab, Mesh full)
+        {
+            var used = new HashSet<Object>();
             foreach (MeshFilter filter in slab.GetComponentsInChildren<MeshFilter>(true))
             {
                 used.Add(filter.sharedMesh);
             }
-            if (RemoveMeshes(full, used)) EditorUtility.SetDirty(full);
+            foreach (Mesh mesh in ChunkMeshes(full).Values)
+            {
+                if (used.Contains(mesh)) continue;
+
+                Object.DestroyImmediate(mesh, true);
+                EditorUtility.SetDirty(full);
+            }
         }
 
-        // The old chunk objects and their meshes go before a new build of the chunks.
-        private static void RemoveChunks(Transform slab, Mesh full)
+        // The chunk, the level, the mesh and the material count of each level of the slab.
+        private static void AddLevels(Transform slab, HashSet<(string, string, Mesh, int)> levels)
+        {
+            foreach (Transform chunk in slab)
+            {
+                if (!chunk.name.StartsWith(ChunkPrefix)) continue;
+
+                foreach (MeshFilter level in chunk.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    int materials = level.TryGetComponent(out MeshRenderer renderer) ? renderer.sharedMaterials.Length : 0;
+                    levels.Add((chunk.name, level.name, level.sharedMesh, materials));
+                }
+            }
+        }
+
+        // The old chunk objects go before a new build of the chunks.
+        private static void RemoveChunks(Transform slab)
         {
             for (int index = slab.childCount - 1; index >= 0; index--)
             {
@@ -142,23 +230,24 @@ namespace LoogaSoft.Terrain.Roads.Editor
                     Object.DestroyImmediate(child.gameObject);
                 }
             }
-            RemoveMeshes(full, new HashSet<Object> { full });
         }
 
-        private static bool RemoveMeshes(Mesh full, HashSet<Object> keep)
+        // The chunk meshes of the slab asset by name.
+        private static Dictionary<string, Mesh> ChunkMeshes(Mesh full)
         {
+            var meshes = new Dictionary<string, Mesh>();
             string path = AssetDatabase.GetAssetPath(full);
-            if (string.IsNullOrEmpty(path)) return false;
+            if (string.IsNullOrEmpty(path)) return meshes;
 
-            bool removed = false;
             // Asset representations are only the imported sub-assets. They miss the meshes since the last save.
             foreach (Object item in AssetDatabase.LoadAllAssetsAtPath(path))
             {
-                if (item is not Mesh || keep.Contains(item)) continue;
-                Object.DestroyImmediate(item, true);
-                removed = true;
+                if (item is Mesh mesh && mesh != full)
+                {
+                    meshes.TryAdd(mesh.name, mesh);
+                }
             }
-            return removed;
+            return meshes;
         }
 
         private static MeshRenderer AddLevel(Transform chunk, string name, Mesh mesh, Material material)
@@ -276,14 +365,14 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 return chunk;
             }
 
-            public Mesh ToMesh()
+            public void Fill(Mesh mesh)
             {
-                return Build(_submeshes);
+                Build(mesh, _submeshes);
             }
 
             // Each submesh reduces alone. The vertices of its open edges stay: the slab edge at the ground, the chunk
             // border and the tile border between submeshes. The neighbor chunks and levels then meet without cracks.
-            public Mesh Reduce(double errorLimit)
+            public void Reduce(Mesh mesh, double errorLimit)
             {
                 var reduced = new List<int[]>();
                 var positions = new NativeArray<float3>(_sourceIndices.Count, Allocator.TempJob);
@@ -308,7 +397,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
                     positions.Dispose();
                     details.Dispose();
                 }
-                return Build(reduced);
+                Build(mesh, reduced);
             }
 
             // Each locked vertex has its own detail value, so no collapse can move it.
@@ -343,8 +432,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 return a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
             }
 
-            // A mesh with only the vertices that the triangles use.
-            private Mesh Build(List<int[]> submeshes)
+            // The mesh gets only the vertices that the triangles use.
+            private void Build(Mesh mesh, List<int[]> submeshes)
             {
                 var used = new Dictionary<int, int>();
                 var order = new List<int>();
@@ -366,7 +455,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 }
 
                 SourceMesh source = _source;
-                var mesh = new Mesh { indexFormat = IndexFormat.UInt32 };
+                mesh.Clear(false);
+                mesh.indexFormat = IndexFormat.UInt32;
                 mesh.SetVertices(Pick(source.Vertices, order));
                 // SaveMesh writes all of these, but an older slab asset can miss a stream.
                 if (source.Normals.Length > 0)
@@ -395,7 +485,6 @@ namespace LoogaSoft.Terrain.Roads.Editor
                     mesh.SetTriangles(compact[submesh], submesh);
                 }
                 mesh.RecalculateBounds();
-                return mesh;
             }
 
             // The values of the chunk vertices in the given order, from a stream of the full slab mesh.

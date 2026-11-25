@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed: a road slab that the live update built again gave its chunk meshes new file IDs and did not mark the scene as changed. Unity writes the
+  changed mesh assets when it closes, so a closed editor without a scene save left roads without meshes. The chunk meshes now keep their IDs, unused
+  chunk meshes go only with a scene save, and other chunks than before mark the scene.
+- Fixed: a barrier run built again on the incomplete heights of a scene load and marked the scene as changed. The run now checks its ground when the
+  load has complete heights.
+
 - Fixed: procedural cliff walls and rock formations without a stored mesh built on incomplete terrain heights during a scene load, kept that rock and
   stored it as the rock of the complete terrain (a wall could be empty, also in the player). The walls now wait for complete heights. The formations
   build at once, because contact stamps read them, and build again on the complete heights. No mesh is stored before that, and caves wait for it. The

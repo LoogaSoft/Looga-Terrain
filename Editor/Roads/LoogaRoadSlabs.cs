@@ -2469,12 +2469,11 @@ namespace LoogaSoft.Terrain.Roads.Editor
                     if (keepChunks)
                     {
                         update.Unchanged++;
-                        LoogaRoadSlabLods.RemoveUnusedMeshes(slab, asset);
                     }
                     else
                     {
                         material ??= _network.SlabMaterial;
-                        LoogaRoadSlabLods.Apply(slab, asset, material, _network);
+                        sceneChanged |= LoogaRoadSlabLods.Apply(slab, asset, material, _network);
                     }
                 }
                 order.Add(slab);
