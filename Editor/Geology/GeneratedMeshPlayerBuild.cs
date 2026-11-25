@@ -74,9 +74,9 @@ namespace LoogaSoft.Terrain.Editor
             GeneratedMeshCache.WaitForWrites();
             if (waiting.Count > 0)
             {
-                throw new BuildFailedException("[Looga Terrain] " + waiting.Count + " rock formations wait for their " +
-                    "stamp snapshot (" + List(waiting) + "). The editor builds them in the next seconds. Start the " +
-                    "build again.");
+                throw new BuildFailedException("[Looga Terrain] " + waiting.Count + " rock walls or formations wait for " +
+                    "complete terrain heights or their stamp snapshot (" + List(waiting) + "). The editor builds them " +
+                    "when the load ends. Start the build again.");
             }
 
             // A later build can change a generator that built before it, for example a water area queues the flow of

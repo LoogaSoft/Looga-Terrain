@@ -22,6 +22,59 @@ namespace LoogaSoft.Terrain.Geology
 
         internal static bool AreSettled => Settled == null || Settled();
 
+#if UNITY_EDITOR
+        private const double RecheckInterval = 0.1;
+        private static double _nextCheck;
+
+        /// <summary>
+        /// <see cref="AreSettled"/> for checks in each editor update. A negative answer stays for a short time, because
+        /// the check reads all stamps.
+        /// </summary>
+        internal static bool CheckSettled()
+        {
+            double now = UnityEditor.EditorApplication.timeSinceStartup;
+            if (now < _nextCheck) return false;
+            if (AreSettled) return true;
+
+            _nextCheck = now + RecheckInterval;
+            return false;
+        }
+
+        /// <summary>
+        /// Waits for complete heights after a component is enabled. The stamp world can be enabled later in the same
+        /// load, and it starts its load update some editor updates later, so one positive answer is not sufficient.
+        /// </summary>
+        internal struct LoadWait
+        {
+            private const int Updates = 10;
+            private const double Seconds = 1.0;
+            private int _updates;
+            private double _start;
+
+            /// <summary>True when the heights were complete for some time. It stays true.</summary>
+            public bool Done { get; private set; }
+
+            /// <summary>Call it in each editor update.</summary>
+            public void Step()
+            {
+                if (Done) return;
+                if (!CheckSettled())
+                {
+                    _updates = 0;
+                    return;
+                }
+
+                double now = UnityEditor.EditorApplication.timeSinceStartup;
+                if (_updates == 0)
+                {
+                    _start = now;
+                }
+                _updates++;
+                Done = _updates >= Updates && now - _start >= Seconds;
+            }
+        }
+#endif
+
         /// <summary>Raised in edit mode after the heights of a world XZ region are written.</summary>
         internal static event Action<Rect> Changed;
 

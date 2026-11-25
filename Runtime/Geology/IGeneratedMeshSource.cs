@@ -8,7 +8,7 @@ namespace LoogaSoft.Terrain.Geology
     {
         /// <summary>The generator built now, so its cache file has the current state.</summary>
         Built,
-        /// <summary>The generator waits for its inputs, for example a stamp snapshot, and builds later in the editor.</summary>
+        /// <summary>The generator waits for its inputs, for example complete heights, and builds later in the editor.</summary>
         Later,
         /// <summary>The generator does not build for a player build, for example a cave, whose build writes holes.</summary>
         Never

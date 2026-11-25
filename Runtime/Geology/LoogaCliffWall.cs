@@ -103,6 +103,8 @@ namespace LoogaSoft.Terrain.Geology
         private static double _nextGroundCheck;
         // The ground that a check reads.
         [System.NonSerialized] private TerrainHeightSampler _groundRead;
+        // The procedural style does not check the ground of its last build, so it builds only on complete heights.
+        [System.NonSerialized] private TerrainBaseHeights.LoadWait _loadWait;
 #endif
 
         public SplineContainer Spline => _spline;
@@ -129,11 +131,13 @@ namespace LoogaSoft.Terrain.Geology
             TerrainBaseHeights.Changed += OnBaseHeightsChanged;
             WatchGround(_groundSource);
 #if UNITY_EDITOR
+            _loadWait = default;
             UnityEditor.EditorApplication.update += EditorTick;
             LiveWork.Add(this);
 #endif
             if (AdoptAfterReload() || LoadPlayerMeshes() || LoadFromCache()) return;
-            if (Application.isEditor && !Application.isPlaying && _style == CliffWallStyle.Kit)
+            // The heights are not complete during a scene load, so the editor tick builds.
+            if (Application.isEditor && !Application.isPlaying)
             {
                 QueueBuild();
                 return;
@@ -290,7 +294,10 @@ namespace LoogaSoft.Terrain.Geology
             {
                 RockFaceBuilder.ReturnWorkspace(workspace);
 #if UNITY_EDITOR
-                if (_output != null && !Application.isPlaying)
+                // A build on incomplete heights is not stored, and the editor tick builds again.
+                bool complete = Application.isPlaying || GroundIsComplete;
+                if (!complete) QueueBuild();
+                if (_output != null && !Application.isPlaying && complete)
                 {
                     _output.EndCacheRecording(GeneratedMeshCache.PathOf(this), GeneratedMeshCache.Key(this, _spline),
                         JsonUtility.ToJson(new CacheState { BuildArea = _buildArea }));
@@ -365,8 +372,14 @@ namespace LoogaSoft.Terrain.Geology
             return true;
         }
 
+        // A procedural wall on incomplete heights builds later in the editor.
         GeneratedMeshBuild IGeneratedMeshSource.BuildForPlayer()
         {
+            if (_style != CliffWallStyle.Kit && !GroundIsComplete)
+            {
+                QueueBuild();
+                return GeneratedMeshBuild.Later;
+            }
             Rebuild();
             return GeneratedMeshBuild.Built;
         }
@@ -442,10 +455,12 @@ namespace LoogaSoft.Terrain.Geology
             return hash;
         }
 
-        string ILiveWork.WorkName => LiveWork.KitWalls;
+        string ILiveWork.WorkName => _style == CliffWallStyle.Kit ? LiveWork.KitWalls : LiveWork.CliffWalls;
 
-        bool ILiveWork.HasPendingWork => _style == CliffWallStyle.Kit && !Application.isPlaying &&
-            (_buildQueued || _kitBuild != null || _groundRead != null || _groundChange >= 0.0);
+        bool ILiveWork.HasPendingWork => !Application.isPlaying && (_buildQueued || _style == CliffWallStyle.Kit &&
+            (_kitBuild != null || _groundRead != null || _groundChange >= 0.0));
+
+        private bool GroundIsComplete => _loadWait.Done && TerrainBaseHeights.AreSettled;
 
         private void CheckGroundLater(bool check)
         {
@@ -674,14 +689,18 @@ namespace LoogaSoft.Terrain.Geology
         {
             _loadedFromCache = false;
             // The stamps also write heights that did not change, for example at an editor start.
-            if (!Application.isPlaying) CheckGround();
+            if (!Application.isPlaying)
+            {
+                CheckGround();
+                _loadWait.Step();
+            }
             UpdateKitBuild();
             if (!_buildQueued || Application.isPlaying) return;
             if (_style == CliffWallStyle.Kit)
             {
                 StartKitBuild();
             }
-            else
+            else if (_loadWait.Done && TerrainBaseHeights.CheckSettled())
             {
                 Rebuild();
             }

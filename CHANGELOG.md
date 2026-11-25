@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed: procedural cliff walls and rock formations without a stored mesh built on incomplete terrain heights during a scene load, kept that rock and
+  stored it as the rock of the complete terrain (a wall could be empty, also in the player). The walls now wait for complete heights. The formations
+  build at once, because contact stamps read them, and build again on the complete heights. No mesh is stored before that, and caves wait for it. The
+  wait is work of the load ("Cliff walls" and "Rock formations" in the editor progress bar).
+
 - Stamps: the saved result for the next load is kept more often. Terrain data that Unity marks as changed after a save, without a stamp update, is
   saved again. A quit of a settled world without unsaved scene changes writes the result too (before, one load without a result made every later
   editor start slow). A saved scene copy no longer removes it. The load names the reason for a missing result.

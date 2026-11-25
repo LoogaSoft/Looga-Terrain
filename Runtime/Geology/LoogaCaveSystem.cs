@@ -1833,8 +1833,8 @@ namespace LoogaSoft.Terrain.Geology
                 QueueBuild();
             }
             if (_buildQueued && Time.realtimeSinceStartupAsDouble >= _buildTime && GroundIsSettled()) Rebuild();
-            // A queued build reads the rock meshes again.
-            if (!_buildQueued) CheckRockCover();
+            // A queued build reads the rock meshes again. Rock that waits for its build is not the rock cover.
+            if (!_buildQueued && !RockWaits()) CheckRockCover();
             foreach (LoogaCaveEntrance entrance in _entrances)
             {
                 if (entrance) entrance.RefreshDestroyedGround();
@@ -1852,7 +1852,12 @@ namespace LoogaSoft.Terrain.Geology
         // incomplete heights cuts other holes and marks the scene as changed.
         private static bool GroundIsSettled()
         {
-            return TerrainBaseHeights.AreSettled && LiveWork.CountPending(LiveWork.GroundRise) == 0;
+            return TerrainBaseHeights.AreSettled && LiveWork.CountPending(LiveWork.GroundRise) == 0 && !RockWaits();
+        }
+
+        private static bool RockWaits()
+        {
+            return LiveWork.CountPending(LiveWork.CliffWalls) > 0 || LiveWork.CountPending(LiveWork.Formations) > 0;
         }
 #endif
 

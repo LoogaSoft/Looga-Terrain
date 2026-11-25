@@ -92,7 +92,8 @@ namespace LoogaSoft.Terrain.Geology
         private bool _shapeChanged;
         // Hash of the vertex positions and the drawn vertices of the last build. 0 = no build yet.
         [System.NonSerialized] private ulong _shapeHash;
-        // True while the rock stands on the terrain because its ground source is not ready.
+        // True while the rock stands on incomplete ground: terrain heights that can still change in the load, or the
+        // terrain because its ground source is not ready.
         [System.NonSerialized] private bool _groundPending;
         // Hash of the ground that the kit stands on.
         [System.NonSerialized] private Hash128 _groundHash;
@@ -105,6 +106,7 @@ namespace LoogaSoft.Terrain.Geology
         // Metres between the samples of the ground hash.
         private const float GroundHashStep = 1f;
         private static double _nextGroundCheck;
+        [System.NonSerialized] private TerrainBaseHeights.LoadWait _loadWait;
 #endif
         // True from a cache load until the next editor update. OnValidate of the load then queues no build.
         [System.NonSerialized] private bool _loadedFromCache;
@@ -141,6 +143,7 @@ namespace LoogaSoft.Terrain.Geology
             TerrainBaseHeights.Changed += OnBaseHeightsChanged;
             WatchGround(_groundSource);
 #if UNITY_EDITOR
+            _loadWait = default;
             UnityEditor.EditorApplication.update += EditorTick;
             LiveWork.Add(this);
 #endif
@@ -243,9 +246,9 @@ namespace LoogaSoft.Terrain.Geology
         {
             _buildQueued = false;
             Release();
-            // A formation that a stamp reads must exist before the ground source is ready, so it stands on the terrain
-            // until then.
-            _groundPending = _groundSource && !_groundSource.IsReady;
+            // A formation that a stamp reads must exist before the ground is complete, so it stands on the terrain of the
+            // load until then. The editor tick builds again, and no build before that is stored.
+            _groundPending = !GroundIsComplete;
             if (!isActiveAndEnabled || !_spline || _spline.Spline == null || !_spline.Spline.Closed) return;
             Vector3[] outline = SampleOutline(out float[] heights);
             if (outline.Length < 3) return;
@@ -309,7 +312,6 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
             if (_groundPending || Application.isPlaying) return;
             _groundHash = GroundHash(region, shapeGround, terrain);
-            CheckGroundLater(!TerrainBaseHeights.AreSettled);
             ulong shape = _shapeHash;
             string groundText = _groundHash.ToString();
             _kitOutput.Write(GeneratedMeshCache.PathOf(this), CacheKey(), _kit.Pieces, writer =>
@@ -331,10 +333,10 @@ namespace LoogaSoft.Terrain.Geology
             return kitKey;
         }
 
-        string ILiveWork.WorkName => LiveWork.KitFormations;
+        string ILiveWork.WorkName => _mode == RockFormationMode.Kit ? LiveWork.KitFormations : LiveWork.Formations;
 
-        bool ILiveWork.HasPendingWork => _mode == RockFormationMode.Kit && !Application.isPlaying &&
-            (_buildQueued || _groundPending || _groundChange >= 0.0 && _kitOutput != null);
+        bool ILiveWork.HasPendingWork => !Application.isPlaying && (_buildQueued || _groundPending ||
+            _mode == RockFormationMode.Kit && _groundChange >= 0.0 && _kitOutput != null);
 
         private void CheckGroundLater(bool check)
         {
@@ -393,7 +395,7 @@ namespace LoogaSoft.Terrain.Geology
             return hash;
         }
 
-        // A rock on the terrain while its ground source waits stays out of the cache.
+        // A rock on incomplete ground stays out of the cache.
         private void WriteCache()
         {
             if (_output == null || _groundPending || Application.isPlaying)
@@ -471,11 +473,10 @@ namespace LoogaSoft.Terrain.Geology
             return true;
         }
 
-        // A formation on a stamp snapshot that waits builds later in the editor, when the snapshot is ready. A build on the
-        // terrain would write no cache file.
+        // A formation on incomplete ground builds later in the editor. A build now would write no cache file.
         GeneratedMeshBuild IGeneratedMeshSource.BuildForPlayer()
         {
-            if (_groundSource && !_groundSource.IsReady)
+            if (!GroundIsComplete)
             {
                 QueueBuild();
                 return GeneratedMeshBuild.Later;
@@ -486,6 +487,18 @@ namespace LoogaSoft.Terrain.Geology
 
         bool IGeneratedMeshSource.PlayerCanBuild => !_groundSource || _groundSource.ReadableInPlayer;
 #endif
+
+        private bool GroundIsComplete
+        {
+            get
+            {
+                if (_groundSource && !_groundSource.IsReady) return false;
+#if UNITY_EDITOR
+                if (!Application.isPlaying) return _loadWait.Done && TerrainBaseHeights.AreSettled;
+#endif
+                return true;
+            }
+        }
 
         // The heights of the ground source, or null. Without heights from the source, for example while its snapshot
         // waits, or after a failed read, the shape reads the terrain.
@@ -571,7 +584,11 @@ namespace LoogaSoft.Terrain.Geology
         {
             _loadedFromCache = false;
             if (Application.isPlaying) return;
-            if (_groundPending && _groundSource && _groundSource.IsReady) QueueBuild();
+            _loadWait.Step();
+            if (_groundPending && !_buildQueued && _loadWait.Done && TerrainBaseHeights.CheckSettled() && GroundIsComplete)
+            {
+                QueueBuild();
+            }
             CheckGround();
         }
 #endif
