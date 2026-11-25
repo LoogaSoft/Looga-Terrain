@@ -49,12 +49,14 @@ namespace LoogaSoft.Terrain.Grass
 
         /// <summary>Fills tiles with the rings around the camera position on the XZ plane.</summary>
         /// <param name="cellSize">Finest lattice spacing in meters.</param>
-        internal static void Build(Vector2 camera, float cellSize, float fullDensityDistance, float bladeDistance,
+        /// <returns>The world XZ area that holds all tiles, with a margin of one lattice cell.</returns>
+        internal static Rect Build(Vector2 camera, float cellSize, float fullDensityDistance, float bladeDistance,
             List<GrassTile> tiles)
         {
             tiles.Clear();
             int ringCount = RingCount(fullDensityDistance, bladeDistance);
             var inner = new RectInt(0, 0, 0, 0);
+            Vector2 areaMin = camera, areaMax = camera;
             for (int ring = 0; ring < ringCount; ring++)
             {
                 int step = 1 << ring;
@@ -91,7 +93,10 @@ namespace LoogaSoft.Terrain.Grass
                     }
                 }
                 inner = new RectInt(minX, minZ, maxX - minX + 1, maxZ - minZ + 1);
+                areaMin = Vector2.Min(areaMin, new Vector2(minX, minZ) * tileSize);
+                areaMax = Vector2.Max(areaMax, new Vector2(maxX + 1, maxZ + 1) * tileSize);
             }
+            return Rect.MinMaxRect(areaMin.x - cellSize, areaMin.y - cellSize, areaMax.x + cellSize, areaMax.y + cellSize);
         }
 
         /// <summary>Returns the world XZ rectangle of a tile.</summary>

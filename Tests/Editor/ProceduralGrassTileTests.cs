@@ -19,12 +19,14 @@ namespace LoogaSoft.Terrain.Tests
         {
             var tiles = new List<GrassTile>();
             var camera = new Vector2(cameraX, cameraZ);
-            ProceduralGrassTiles.Build(camera, CellSize, FullDensityDistance, BladeDistance, tiles);
+            Rect area = ProceduralGrassTiles.Build(camera, CellSize, FullDensityDistance, BladeDistance, tiles);
             int ringCount = ProceduralGrassTiles.RingCount(FullDensityDistance, BladeDistance);
 
             var visits = new Dictionary<long, int>();
             foreach (GrassTile tile in tiles)
             {
+                Rect rect = ProceduralGrassTiles.WorldRect(tile, CellSize);
+                Assert.IsTrue(area.Contains(rect.min) && area.Contains(rect.max), "A tile is outside the ring area.");
                 int step = 1 << tile.Level;
                 for (int z = 0; z < ProceduralGrassTiles.TileLanes; z++)
                 {

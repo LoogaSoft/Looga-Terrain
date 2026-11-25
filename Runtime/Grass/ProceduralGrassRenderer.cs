@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using LoogaSoft.Terrain.Instances;
 using LoogaSoft.Terrain.Surface;
+using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Profiling;
 using UnityEngine.Rendering;
@@ -128,6 +129,7 @@ namespace LoogaSoft.Terrain.Grass
         private const int CoverageTexelsPerFrame = 4 * 1024 * 1024;
 
         private static readonly List<ProceduralGrassRenderer> ActiveRenderers = new();
+        private static readonly ProfilerMarker PrepareMarker = new("Looga Grass Prepare");
         private static readonly CustomSampler GenerateSampler = CustomSampler.Create("Looga Grass Generate", true);
         private static readonly CustomSampler DrawSampler = CustomSampler.Create("Looga Grass Draw", true);
         private static readonly CustomSampler MotionSampler = CustomSampler.Create("Looga Grass Motion", true);
@@ -144,6 +146,7 @@ namespace LoogaSoft.Terrain.Grass
         private HashSet<UnityEngine.Terrain> _replacedTerrains = new();
         private Texture2D _staging;
         private readonly List<GrassTile> _ringTiles = new();
+        private Rect _ringArea;
         private readonly List<Camera> _destroyedCameras = new();
         private readonly Plane[] _planes = new Plane[6];
         private readonly Vector4[] _planeVectors = new Vector4[6];
@@ -296,6 +299,7 @@ namespace LoogaSoft.Terrain.Grass
         {
             if (camera.cameraType != CameraType.Game && camera.cameraType != CameraType.SceneView) return;
             if (camera.orthographic) return;
+            using ProfilerMarker.AutoScope scope = PrepareMarker.Auto();
             foreach (ProceduralGrassRenderer renderer in ActiveRenderers)
             {
                 renderer.PrepareCamera(camera);
@@ -351,7 +355,7 @@ namespace LoogaSoft.Terrain.Grass
             }
             state.EnsureCapacity(_maximumBlades);
             Vector3 position = camera.transform.position;
-            ProceduralGrassTiles.Build(new Vector2(position.x, position.z), CellSize, _fullDensityDistance,
+            _ringArea = ProceduralGrassTiles.Build(new Vector2(position.x, position.z), CellSize, _fullDensityDistance,
                 _bladeDistance, _ringTiles);
             GeometryUtility.CalculateFrustumPlanes(camera, _planes);
             for (int index = 0; index < 6; index++)
@@ -412,6 +416,8 @@ namespace LoogaSoft.Terrain.Grass
             float bladeDistanceSquared = _bladeDistance * _bladeDistance;
             foreach (TerrainState terrain in _terrainStates)
             {
+                // The rings reach few of the terrains of a large world.
+                if (!terrain.Rect.Overlaps(_ringArea)) continue;
                 if (!terrain.Ready || !terrain.Terrain || !terrain.Terrain.terrainData) continue;
                 int first = state.Tiles.Count;
                 foreach (GrassTile tile in _ringTiles)

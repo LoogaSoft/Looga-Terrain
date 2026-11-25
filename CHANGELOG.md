@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Procedural grass: the tile culling tests only the terrains that the grass rings reach, not every terrain. 49 terrains and 6,084 tiles:
+  main thread 7.8 ms -> 0.7 ms per camera. New profiler marker "Looga Grass Prepare".
+
 - Fixed: a barrier run built its pieces again after each terrain update in its area, also when the ground did not change. A scene load marked the
   scene as changed. The run now keeps the ground of its last build and builds again only when it differs by more than 2 cm.
 
