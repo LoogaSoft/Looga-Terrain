@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Stamps: the saved result for the next load is kept more often. Terrain data that Unity marks as changed after a save, without a stamp update, is
+  saved again. A quit of a settled world without unsaved scene changes writes the result too (before, one load without a result made every later
+  editor start slow). A saved scene copy no longer removes it. The load names the reason for a missing result.
+
 - Removed, with HTrace: `LoogaTerrainAlbedo` and `LoogaRockFace.OutputVersion`. The G-buffer passes use `EvaluateLoogaBakedDiffuse`.
 
 - Fixed: a cave system built on incomplete terrain heights during a scene load, cut other holes and marked the scene as changed. A queued build now

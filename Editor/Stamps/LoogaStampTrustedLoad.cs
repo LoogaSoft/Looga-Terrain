@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using LoogaSoft.Inspector.Editor;
 using Unity.Collections;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -24,12 +25,15 @@ namespace LoogaSoft.Terrain.Stamps.Editor
     /// Without this, each load evaluated the textures and the placements of all terrains again (Kubera World: about 40 s).
     /// The height modifiers that wait at a load already write no heights (LoogaStampWorldUpdater.WaitingAtLoad).
     /// Any difference or a missing file gives the normal load update. The record is deleted at the start of each save,
-    /// so an unsettled save leaves no record.
+    /// so an unsettled save leaves no record, and the next load names the reason. A quit also writes the record when the
+    /// world is settled and its scene has no unsaved changes: a load without a record leaves changed terrain data, which
+    /// Unity writes at the quit, so an older record would not match the files.
     /// </remarks>
     [InitializeOnLoad]
     internal static class LoogaStampTrustedLoad
     {
         private const string RecordName = "record.json";
+        private const string ReasonName = "no-record.txt";
         private const string PlacementsName = "placements.bin";
         private const string DataPrefix = "data_";
 
@@ -65,6 +69,9 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             public Record Record;
             public int Remaining;
             public bool Failed;
+            // True when a stamp update ran after the save: the terrains no longer hold the saved result.
+            public bool Updated;
+            public Action<Rect> OnUpdate;
             public readonly List<AsyncGPUReadbackRequest> Requests = new();
         }
 
@@ -76,18 +83,24 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         private static readonly List<LoogaStampTextureSource> Sources = new();
         private static byte[] _buffer;
         private static Texture2D _upload;
+        // The target path of the scene save that runs now.
+        private static string _savingPath;
 
         static LoogaStampTrustedLoad()
         {
             LoogaStampWorld.LoadBaseHeights = LoadBaseHeights;
+            EditorSceneManager.sceneSaving += (scene, path) => _savingPath = path;
             EditorSceneManager.sceneSaved += OnSceneSaved;
-            EditorApplication.quitting += CompletePendingSaves;
-            AssemblyReloadEvents.beforeAssemblyReload += CompletePendingSaves;
+            EditorApplication.quitting += SaveAtQuit;
+            AssemblyReloadEvents.beforeAssemblyReload += () => CompletePendingSaves(false);
         }
 
         #region Save
         private static void OnSceneSaved(Scene scene)
         {
+            // A saved copy of the scene changes neither the scene file nor the result of the world.
+            if (_savingPath != null && _savingPath != scene.path) return;
+
             foreach (LoogaStampWorld world in new List<LoogaStampWorld>(LoogaStampWorld.EnabledWorlds))
             {
                 if (!world || !world.UpdateInEditor || world.gameObject.scene != scene) continue;
@@ -109,12 +122,29 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             Directory.CreateDirectory(folder);
             // A record of an older save must not stay when this save writes none.
             File.Delete(Path.Combine(folder, RecordName));
-            Pending.Remove(world);
-            if (!LoogaStampWorldUpdater.IsSettled(world) || AnyModifierWaits(world) || !world.HasAllTextureLayers() ||
-                world.StoredPlacements == null) return;
+            RemovePending(world);
+            if (!LoogaStampWorldUpdater.IsSettled(world))
+            {
+                KeepNone(folder, "the last save was not settled");
+                return;
+            }
+            if (AnyModifierWaits(world))
+            {
+                KeepNone(folder, "a stamp waited for its texture source at the last save");
+                return;
+            }
+            if (!world.HasAllTextureLayers() || world.StoredPlacements == null)
+            {
+                KeepNone(folder, "the world had no complete result at the last save");
+                return;
+            }
             var parts = new List<string>();
             string sources = SourceHash(world, parts);
-            if (sources == null) return;
+            if (sources == null)
+            {
+                KeepNone(folder, "a source texture was not readable at the last save");
+                return;
+            }
 
             string data = DataPrefix + DateTime.UtcNow.Ticks;
             string dataFolder = Path.Combine(folder, data);
@@ -125,7 +155,12 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 Data = data,
                 LiveUpdatesOnly = !world.TexturesRebuiltSinceLoad
             };
-            if (!WritePlacements(world, Path.Combine(dataFolder, PlacementsName), record)) return;
+            if (!WritePlacements(world, Path.Combine(dataFolder, PlacementsName), record))
+            {
+                KeepNone(folder, "the placements could not be written at the last save");
+                return;
+            }
+            KeepNone(folder, "the last save did not end");
 
             var save = new PendingSave { World = world, Folder = folder, ScenePath = scenePath, Record = record };
             var tiles = new List<int>();
@@ -161,6 +196,72 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             record.BaseTiles = baseTiles.ToArray();
             record.BaseResolutions = baseResolutions.ToArray();
             Pending[world] = save;
+            save.OnUpdate = _ => save.Updated = true;
+            world.HeightsUpdated += save.OnUpdate;
+            world.TexturesUpdated += save.OnUpdate;
+            world.PlacementsUpdated += save.OnUpdate;
+        }
+
+        private static void RemovePending(LoogaStampWorld world)
+        {
+            if (!Pending.Remove(world, out PendingSave save) || !world) return;
+
+            world.HeightsUpdated -= save.OnUpdate;
+            world.TexturesUpdated -= save.OnUpdate;
+            world.PlacementsUpdated -= save.OnUpdate;
+        }
+
+        // The reason why the folder holds no record, for the next load.
+        private static void KeepNone(string folder, string reason)
+        {
+            File.WriteAllText(Path.Combine(folder, ReasonName), reason);
+        }
+
+        // Unity writes the changed terrain data at the quit. A settled world without unsaved scene changes saves them
+        // first and keeps its result, so the next start does not update all terrains.
+        private static void SaveAtQuit()
+        {
+            CompletePendingSaves(true);
+            // During a load the world can look settled between two updates, with a result that is not complete.
+            if (Application.isPlaying || !LoogaActivity.IsLoadSettled || LoogaActivity.PendingWork.Count > 0) return;
+
+            foreach (LoogaStampWorld world in new List<LoogaStampWorld>(LoogaStampWorld.EnabledWorlds))
+            {
+                if (!world || !world.UpdateInEditor) continue;
+                Scene scene = world.gameObject.scene;
+                if (scene.isDirty || string.IsNullOrEmpty(scene.path) || !LoogaStampWorldUpdater.IsSettled(world)) continue;
+                try
+                {
+                    world.SynchronizeHeights();
+                    world.SynchronizeTextures();
+                    bool changed = SaveTerrains(world);
+                    string recordPath = Path.Combine(FolderOf(world), RecordName);
+                    if (!changed && File.Exists(recordPath) &&
+                        Mismatch(world, JsonUtility.FromJson<Record>(File.ReadAllText(recordPath))) == null) continue;
+
+                    Save(world, scene.path);
+                }
+                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException ||
+                                                  exception is ArgumentException)
+                {
+                    Debug.LogWarning("Looga Stamps: the result could not be kept for the next start (" +
+                        exception.Message + ").", world);
+                }
+            }
+            CompletePendingSaves(true);
+        }
+
+        // Saves the changed terrain data of the world. Returns true when there was one.
+        private static bool SaveTerrains(LoogaStampWorld world)
+        {
+            bool saved = false;
+            foreach (UnityEngine.Terrain terrain in world.Terrains)
+            {
+                if (!terrain || !terrain.terrainData || !EditorUtility.IsDirty(terrain.terrainData)) continue;
+                AssetDatabase.SaveAssetIfDirty(terrain.terrainData);
+                saved = true;
+            }
+            return saved;
         }
 
         // The stamps are written as GlobalObjectIds, which stay the same over an editor start, and the terrains as their
@@ -202,8 +303,9 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         }
 
         // A quit or a script reload soon after a save would drop the open readbacks, and the save would keep no record.
-        // The readback callbacks also run inside WaitForCompletion, so the record is written here.
-        private static void CompletePendingSaves()
+        // The readback callbacks also run inside WaitForCompletion, so the record is written here. A script reload must not
+        // save assets.
+        private static void CompletePendingSaves(bool canSaveTerrains)
         {
             foreach (PendingSave save in new List<PendingSave>(Pending.Values))
             {
@@ -213,6 +315,24 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     {
                         request.WaitForCompletion();
                     }
+                }
+                if (save.Remaining == 0)
+                {
+                    Finish(save, canSaveTerrains);
+                }
+            }
+        }
+
+        // The saves whose readbacks are done. A readback callback can run while a camera renders, so the asset saves wait
+        // for the next editor update.
+        private static void FinishReady()
+        {
+            EditorApplication.update -= FinishReady;
+            foreach (PendingSave save in new List<PendingSave>(Pending.Values))
+            {
+                if (save.Remaining == 0)
+                {
+                    Finish(save, true);
                 }
             }
         }
@@ -241,22 +361,30 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 }
                 if (save.Remaining == 0)
                 {
-                    Finish(save);
+                    EditorApplication.update -= FinishReady;
+                    EditorApplication.update += FinishReady;
                 }
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
             {
                 save.Failed = true;
-                Pending.Remove(save.World);
+                RemovePending(save.World);
             }
         }
 
         // All maps are written. The record names the saved files as they are now, after the scene and asset save.
-        private static void Finish(PendingSave save)
+        private static void Finish(PendingSave save, bool canSaveTerrains)
         {
-            Pending.Remove(save.World);
+            if (!Pending.TryGetValue(save.World, out PendingSave current) || current != save) return;
+            RemovePending(save.World);
             if (save.Failed || !save.World) return;
 
+            // Unity can mark terrain data as changed after the scene save without a stamp update (seen in Kubera World
+            // after a save that also wrote road meshes, cause not found). The data still hold the saved result.
+            if (canSaveTerrains && !save.Updated)
+            {
+                SaveTerrains(save.World);
+            }
             Record record = save.Record;
             IReadOnlyList<UnityEngine.Terrain> terrains = save.World.Terrains;
             record.Terrains = new string[terrains.Count];
@@ -264,11 +392,16 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             {
                 TerrainData data = terrains[index] ? terrains[index].terrainData : null;
                 // A terrain with unsaved changes is not the file on disk.
-                if (data && EditorUtility.IsDirty(data)) return;
+                if (data && EditorUtility.IsDirty(data))
+                {
+                    KeepNone(save.Folder, "the terrain data of " + data.name + " changed after the last save");
+                    return;
+                }
                 record.Terrains[index] = data ? FileStamp(AssetDatabase.GetAssetPath(data)) : string.Empty;
             }
             record.Scene = FileStamp(save.ScenePath);
             File.WriteAllText(Path.Combine(save.Folder, RecordName), JsonUtility.ToJson(record));
+            File.Delete(Path.Combine(save.Folder, ReasonName));
             foreach (string folder in Directory.GetDirectories(save.Folder, DataPrefix + "*"))
             {
                 if (Path.GetFileName(folder) == record.Data) continue;
@@ -387,7 +520,11 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         {
             string folder = FolderOf(world);
             string recordPath = Path.Combine(folder, RecordName);
-            if (!File.Exists(recordPath)) return "no record (the last save was not settled)";
+            if (!File.Exists(recordPath))
+            {
+                string reasonPath = Path.Combine(folder, ReasonName);
+                return "no record" + (File.Exists(reasonPath) ? " (" + File.ReadAllText(reasonPath) + ")" : string.Empty);
+            }
 
             var record = JsonUtility.FromJson<Record>(File.ReadAllText(recordPath));
             string mismatch = Mismatch(world, record);
