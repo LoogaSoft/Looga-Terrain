@@ -549,7 +549,7 @@ LoogaGBufferOutput LoogaTerrainGBufferFragment(LoogaTerrainVaryings input)
     half3 bakedGI;
     half4 shadowMask;
     LOOGA_SAMPLE_BAKED_LIGHTING(input, normalWS, 1.0h - smoothness, modelParameters, bakedGI, shadowMask);
-    half3 ambientDiffuse = EvaluateLoogaGBufferAmbient(diffuseColor, bakedGI, occlusion);
+    half3 ambientDiffuse = EvaluateLoogaBakedDiffuse(diffuseColor, bakedGI, occlusion);
 
     LoogaGBufferOutput output;
     output.GBuffer0 = half4(albedo, PackLoogaMaterialFlags(GetLoogaCommonMaterialFlags()));

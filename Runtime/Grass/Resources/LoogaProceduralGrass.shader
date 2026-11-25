@@ -160,9 +160,8 @@ Shader "Hidden/Looga/Terrain/Procedural Grass"
                 InitializeBRDFData(albedo, 0, half3(0, 0, 0), smoothness, alpha, brdfData);
                 half3 bakedGI = SampleSH9(_GrassAmbientProbe, normal);
                 half3 backGI = SampleSH9(_GrassAmbientProbe, -normal);
-                half3 color = EvaluateLoogaGBufferAmbient(brdfData.diffuse, bakedGI, occlusion);
-                color += EvaluateLoogaLeafAmbientTransmission(albedo * type.tint.a, backGI, occlusion) *
-                    LoogaGBufferAmbientWeight();
+                half3 color = EvaluateLoogaBakedDiffuse(brdfData.diffuse, bakedGI, occlusion);
+                color += EvaluateLoogaLeafAmbientTransmission(albedo * type.tint.a, backGI, occlusion);
 
                 InputData inputData = (InputData)0;
                 inputData.positionWS = input.positionWS;

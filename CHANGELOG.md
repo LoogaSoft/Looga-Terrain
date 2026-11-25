@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed, with HTrace: `LoogaTerrainAlbedo` and `LoogaRockFace.OutputVersion`. The G-buffer passes use `EvaluateLoogaBakedDiffuse`.
+
 - Fixed: a cave system built on incomplete terrain heights during a scene load, cut other holes and marked the scene as changed. A queued build now
   waits until the stamps and the ground rises are complete, and it is work of the load ("Caves" in the editor progress bar).
 

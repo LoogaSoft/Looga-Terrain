@@ -32,7 +32,7 @@ LoogaGBufferOutput RoadGBufferFragment(Varyings input)
     output.GBuffer0 = half4(albedo, PackLoogaMaterialFlags(GetLoogaCommonMaterialFlags()));
     output.GBuffer1 = half4(PackLoogaGBufferSpecular(metallic, specularF0), occlusion);
     output.GBuffer2 = half4(PackGBufferNormal(normalWS), smoothness);
-    output.GBuffer3 = half4(EvaluateLoogaGBufferAmbient(diffuseColor, bakedGI, occlusion), 0.0h);
+    output.GBuffer3 = half4(EvaluateLoogaBakedDiffuse(diffuseColor, bakedGI, occlusion), 0.0h);
     FillLoogaGBufferExtraOutputs(output, input.positionCS.z, shadowMask);
     return output;
 }

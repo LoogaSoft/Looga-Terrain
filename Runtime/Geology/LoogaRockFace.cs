@@ -170,11 +170,6 @@ namespace LoogaSoft.Terrain.Geology
         public float ChunkMilliseconds { get; private set; }
         public Bounds GeneratedBounds { get; private set; }
         public string Diagnostic { get; private set; }
-        /// <summary>
-        /// Changes when the generated meshes are replaced or removed. A reader of GetGeneratedRenderers, such as a ray
-        /// tracing scene, reads the renderers again when this value changes.
-        /// </summary>
-        public int OutputVersion { get; private set; }
 
         /// <summary>Number of rock faces that wait for an edit mode build or build now.</summary>
         public static int PendingCount => PendingBuilds.Count + RunningBuilds.Count;
@@ -832,7 +827,6 @@ namespace LoogaSoft.Terrain.Geology
             }
 
             _output = output;
-            OutputVersion++;
             _meshes.Clear();
             if (output)
             {
@@ -1043,7 +1037,6 @@ namespace LoogaSoft.Terrain.Geology
                 hideFlags = HideFlags.HideAndDontSave,
                 layer = gameObject.layer
             };
-            OutputVersion++;
             int chunkColumns = Mathf.Max(4, Mathf.RoundToInt(_chunkLength / _settings.ColumnSpacing));
             Bounds? bounds = null;
             ChunkCount = 0;
@@ -1293,7 +1286,6 @@ namespace LoogaSoft.Terrain.Geology
             if (!_virtual.Active) return;
 
             _groundRenderers.RemoveAll(entry => !entry.Renderer);
-            OutputVersion++;
             PublishShadowCasters();
         }
 
@@ -1323,7 +1315,6 @@ namespace LoogaSoft.Terrain.Geology
             _groundRenderers.Clear();
             _groundBlocks.Clear();
             _output = null;
-            OutputVersion++;
             ChunkCount = 0;
         }
 
