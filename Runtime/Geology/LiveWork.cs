@@ -24,8 +24,9 @@ namespace LoogaSoft.Terrain.Geology
         public const string GroundRise = "Ground rise";
         public const string RockGround = "Rock ground masks";
         public const string AreaMasks = "Area masks";
+        public const string Caves = "Caves";
 
-        private static readonly string[] AllNames = { KitWalls, KitFormations, GroundRise, RockGround, AreaMasks };
+        private static readonly string[] AllNames = { KitWalls, KitFormations, GroundRise, RockGround, AreaMasks, Caves };
         private static readonly List<ILiveWork> Items = new();
 
         public static IReadOnlyList<string> Names => AllNames;

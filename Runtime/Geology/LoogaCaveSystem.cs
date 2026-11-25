@@ -28,7 +28,7 @@ namespace LoogaSoft.Terrain.Geology
     [ExecuteAlways]
     [DisallowMultipleComponent]
     [AddComponentMenu("Looga Terrain/Cave System")]
-    public sealed class LoogaCaveSystem : MonoBehaviour, IGeneratedMeshSource
+    public sealed class LoogaCaveSystem : MonoBehaviour, IGeneratedMeshSource, ILiveWork
     {
         // Cells along each axis of one mesh chunk.
         private const int ChunkCells = 64;
@@ -198,10 +198,15 @@ namespace LoogaSoft.Terrain.Geology
             }
         }
 
+        string ILiveWork.WorkName => LiveWork.Caves;
+
+        bool ILiveWork.HasPendingWork => _buildQueued && !Application.isPlaying;
+
         #region Built-in
         private void OnEnable()
         {
             Enabled.Add(this);
+            LiveWork.Add(this);
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
             TerrainCallbacks.heightmapChanged += OnHeightmapChanged;
             LoogaTerrainSurfaceBinding.SurfaceChanged += RefreshGround;
@@ -225,12 +230,21 @@ namespace LoogaSoft.Terrain.Geology
             if (adopted && entrances || LoadPlayerMeshes()) return;
 #endif
             if (_shapeEvent.HasValue) ShapeChanged?.Invoke(_shapeEvent.Value);
+#if UNITY_EDITOR
+            // The heights are not complete during a scene load, so the editor tick builds.
+            if (!Application.isPlaying)
+            {
+                _buildQueued = true;
+                return;
+            }
+#endif
             Rebuild();
         }
 
         private void OnDisable()
         {
             Enabled.Remove(this);
+            LiveWork.Remove(this);
             UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
             TerrainCallbacks.heightmapChanged -= OnHeightmapChanged;
             LoogaTerrainSurfaceBinding.SurfaceChanged -= RefreshGround;
@@ -1818,8 +1832,9 @@ namespace LoogaSoft.Terrain.Geology
                 _transformHash = transforms;
                 QueueBuild();
             }
-            if (_buildQueued && Time.realtimeSinceStartupAsDouble >= _buildTime) Rebuild();
-            CheckRockCover();
+            if (_buildQueued && Time.realtimeSinceStartupAsDouble >= _buildTime && GroundIsSettled()) Rebuild();
+            // A queued build reads the rock meshes again.
+            if (!_buildQueued) CheckRockCover();
             foreach (LoogaCaveEntrance entrance in _entrances)
             {
                 if (entrance) entrance.RefreshDestroyedGround();
@@ -1831,6 +1846,13 @@ namespace LoogaSoft.Terrain.Geology
                 RefreshGround(entry.Key);
                 break;
             }
+        }
+
+        // False while the terrain heights are incomplete, for example while the stamps load after a scene load. A build on
+        // incomplete heights cuts other holes and marks the scene as changed.
+        private static bool GroundIsSettled()
+        {
+            return TerrainBaseHeights.AreSettled && LiveWork.CountPending(LiveWork.GroundRise) == 0;
         }
 #endif
 
