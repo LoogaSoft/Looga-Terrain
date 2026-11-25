@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: a barrier run built its pieces again after each terrain update in its area, also when the ground did not change. A scene load marked the
+  scene as changed. The run now keeps the ground of its last build and builds again only when it differs by more than 2 cm.
+
 - Fixed: the rebuild of a ground rise after a scene load marked the scene as changed.
 
 - Fixed: an object stamp with more candidates on a terrain than a texture can hold (a dense stamp that touches a 6 km terrain) failed, and

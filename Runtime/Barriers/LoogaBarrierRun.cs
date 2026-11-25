@@ -66,6 +66,8 @@ namespace LoogaSoft.Terrain.Barriers
     public sealed class LoogaBarrierRun : MonoBehaviour
     {
         private const string GeneratedName = "Generated Barrier";
+        // Ground differences below this need no build (m).
+        private const float GroundTolerance = 0.02f;
         // Gate posts nearer than this distance in meters are one post.
         private const float SharedPostDistance = 0.01f;
 
@@ -102,6 +104,9 @@ namespace LoogaSoft.Terrain.Barriers
         [Tooltip("Gates along the splines. A gate replaces the pieces that it covers.")]
         [SerializeField] private List<BarrierGatePlacement> _gates = new();
         [SerializeField, HideInInspector] private Transform _generated;
+        // The ground of the last build at each point that the build read (x, height, z). Saved with the pieces, so a terrain
+        // update that gives the same ground, for example after a scene load, needs no build.
+        [SerializeField, HideInInspector] private List<Vector3> _groundSamples = new();
 
         private readonly List<LoogaStampWorld> _worlds = new();
         private readonly List<Vector3> _gatePosts = new();
@@ -210,6 +215,7 @@ namespace LoogaSoft.Terrain.Barriers
                 DestroyGenerated(_generated.gameObject);
             }
             _generated = null;
+            _groundSamples.Clear();
             PieceCount = 0;
             PostCount = 0;
             GateCount = 0;
@@ -717,6 +723,13 @@ namespace LoogaSoft.Terrain.Barriers
             if (_ground == BarrierGround.Spline)
                 return position.y;
 
+            float height = SampleTerrain(position);
+            _groundSamples.Add(new Vector3(position.x, height, position.z));
+            return height;
+        }
+
+        private static float SampleTerrain(Vector3 position)
+        {
             foreach (UnityEngine.Terrain terrain in UnityEngine.Terrain.activeTerrains)
             {
                 Vector3 origin = terrain.transform.position;
@@ -790,10 +803,24 @@ namespace LoogaSoft.Terrain.Barriers
 
         private void OnTerrainSettled(Rect region)
         {
-            if (_autoRebuild && _generated && region.Overlaps(GetWorldRect()))
+            if (_autoRebuild && _generated && region.Overlaps(GetWorldRect()) && HasGroundChanged())
             {
                 RequestRebuild();
             }
+        }
+
+        private bool HasGroundChanged()
+        {
+            if (_ground == BarrierGround.Spline)
+                return false;
+
+            foreach (Vector3 sample in _groundSamples)
+            {
+                if (Mathf.Abs(SampleTerrain(sample) - sample.y) > GroundTolerance)
+                    return true;
+            }
+            // A run from before the samples existed builds one time.
+            return _groundSamples.Count == 0;
         }
 
         private Rect GetWorldRect()
