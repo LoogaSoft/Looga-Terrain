@@ -354,6 +354,30 @@ Shader "Looga/Rock Face"
             ENDHLSL
         }
 
+        // The masked clusters of the Looga Shadows static pages (VgShadowCaster.DrawShadowPages).
+        Pass
+        {
+            Name "VgShadowPagesMasked"
+            Tags { "LightMode"="VgShadowPagesMasked" }
+            ZWrite Off
+            ZTest Always
+            ColorMask 0
+            Cull Back
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex RockMaskedVertex
+            #pragma fragment RockMaskedFragment
+            #define LOOGA_ROCK_VG_SHADOW 1
+            #define LOOGA_ROCK_VG_SHADOW_PAGES 1
+            #include "Packages/com.loogasoft.loogagraphicspro/Shadows/Runtime/Shaders/LoogaShadowPageWrite.hlsl"
+            #include "Packages/com.loogasoft.loogagraphicspro/VirtualGeometry/Rendering/ShaderLibrary/LoogaVgData.hlsl"
+            ByteAddressBuffer _VgVisible;
+            #include "Packages/com.loogasoft.loogagraphicspro/VirtualGeometry/Rendering/ShaderLibrary/LoogaVgShadowCaster.hlsl"
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Geology/LoogaRockFaceVgMasked.hlsl"
+            ENDHLSL
+        }
+
         Pass
         {
             Name "ShadowCaster"
