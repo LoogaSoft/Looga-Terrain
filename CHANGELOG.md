@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed: the ground rise built on part of the kit rock while kit walls and formations of a scene load waited for their build (for example in the
+  load after a player build). The ground was wrong for some seconds, and a quit in that time wrote it to the terrain data. The rise now waits for all
+  kit rock.
+- Fixed: live bridges followed the heights of a scene load and marked the scene as changed although the end result was the saved one. The bridges now
+  wait until the rock and the ground rise have no work.
+
 - Fixed: a road slab that the live update built again gave its chunk meshes new file IDs and did not mark the scene as changed. Unity writes the
   changed mesh assets when it closes, so a closed editor without a scene save left roads without meshes. The chunk meshes now keep their IDs, unused
   chunk meshes go only with a scene save, and other chunks than before mark the scene.

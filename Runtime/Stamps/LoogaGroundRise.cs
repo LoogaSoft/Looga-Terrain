@@ -376,6 +376,13 @@ namespace LoogaSoft.Terrain.Stamps
             }
             if (!_queued && !_changedHeights.HasValue || UnityEditor.EditorApplication.timeSinceStartup < _due ||
                 LoogaCliffWall.KitBuildsRunning) return;
+            // Kit rock that waits for its build is not in the rock outputs yet, so the rise waits for all kit rock. A rise
+            // on part of the rock changed the ground for some seconds, and a quit in that time wrote it to the terrain.
+            if (LiveWork.AnyPending(LiveWork.KitRock))
+            {
+                _due = UnityEditor.EditorApplication.timeSinceStartup + Settle;
+                return;
+            }
             // New rocks do not wait for complete heights. The rocks that they change are read again later. A loaded stamp
             // waits, because each build on incomplete heights updates the terrain.
             bool settled = TerrainBaseHeights.AreSettled;

@@ -120,10 +120,6 @@ namespace LoogaSoft.Terrain.Barriers
         private const int LoadChecks = 10;
         private const double LoadCheckInterval = 0.1;
         // The generated rock and the ground around it. Stamps read both.
-        private static readonly string[] HeightWork =
-        {
-            LiveWork.KitWalls, LiveWork.KitFormations, LiveWork.CliffWalls, LiveWork.Formations, LiveWork.GroundRise
-        };
         [System.NonSerialized] private bool _loading;
         [System.NonSerialized] private int _loadChecks;
         [System.NonSerialized] private double _nextLoadCheck;
@@ -855,12 +851,7 @@ namespace LoogaSoft.Terrain.Barriers
                 if (world && world.isActiveAndEnabled && !world.HeightsSynchronized)
                     return false;
             }
-            foreach (string work in HeightWork)
-            {
-                if (LiveWork.CountPending(work) > 0)
-                    return false;
-            }
-            return TerrainBaseHeights.AreSettled;
+            return !LiveWork.AnyPending(LiveWork.HeightWork) && TerrainBaseHeights.AreSettled;
         }
 #endif
 

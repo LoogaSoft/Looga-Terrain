@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using LoogaSoft.Terrain.Geology;
 using LoogaSoft.Terrain.Stamps;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -43,6 +44,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
         // update that the change starts holds the slab update until it settles.
         private static bool _changed;
         private static bool _rebuildAll;
+        // True while the bridges wait for complete heights. They update alone when the heights are complete.
+        private static bool _bridgesWait;
         private static int _tick;
         private static int _changeTick;
         // What marked the last change, for the update history.
@@ -228,9 +231,27 @@ namespace LoogaSoft.Terrain.Roads.Editor
             if (!first)
             {
                 bool ready = _heights.HasValue ? _settled : _rebuildAll || (_changed && _tick > _changeTick + 1);
-                if (!ready || !IsIdle()) return;
+                if (!ready || !IsIdle())
+                {
+                    if (_bridgesWait && !_heights.HasValue && !_changed && CanBuildBridges()) UpdateBridges();
+                    return;
+                }
             }
             Run();
+        }
+
+        // The piers stand on the CPU heights. During a load the rock and the ground rise change the heights for some
+        // time, and bridges that follow them mark the scene as changed although the end result is the saved one.
+        private static bool CanBuildBridges()
+        {
+            return IsIdle() && TerrainBaseHeights.AreSettled && !LiveWork.AnyPending(LiveWork.HeightWork);
+        }
+
+        private static void UpdateBridges()
+        {
+            _bridgesWait = false;
+            LoogaRoadSlabs.Trace("live: bridges");
+            LastBridges = LoogaRoadBridges.UpdateLive(_network);
         }
 
         private static void Run()
@@ -247,15 +268,14 @@ namespace LoogaSoft.Terrain.Roads.Editor
             {
                 LoogaRoadSlabs.Trace("live: update (" + reason + ")");
                 LoogaRoadSlabs.LiveUpdate update = LoogaRoadSlabs.UpdateLive(_network, _state, heights, rebuildAll);
-                // The piers stand on the CPU heights, so the bridges wait for synchronized heights.
-                if (IsIdle())
+                if (CanBuildBridges())
                 {
-                    LoogaRoadSlabs.Trace("live: bridges");
-                    LastBridges = LoogaRoadBridges.UpdateLive(_network);
+                    UpdateBridges();
                 }
                 else
                 {
-                    MarkChanged("bridges waiting");
+                    _bridgesWait = true;
+                    LastBridges = 0;
                 }
                 LoogaRoadSlabs.Trace("live: done");
                 LastUpdate = update?.ToString();
@@ -282,6 +302,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
             _heights = null;
             _settled = false;
             _changed = false;
+            _bridgesWait = false;
             _findNetwork = true;
             Subscribe();
         }

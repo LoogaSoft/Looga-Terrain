@@ -32,6 +32,12 @@ namespace LoogaSoft.Terrain.Geology
         {
             KitWalls, KitFormations, CliffWalls, Formations, GroundRise, RockGround, AreaMasks, Caves
         };
+
+        /// <summary>The kit rock: walls and formations of kit pieces.</summary>
+        public static readonly string[] KitRock = { KitWalls, KitFormations };
+
+        /// <summary>The parts that change the terrain heights or stand on them: rock walls, formations, ground rise.</summary>
+        public static readonly string[] HeightWork = { KitWalls, KitFormations, CliffWalls, Formations, GroundRise };
         private static readonly List<ILiveWork> Items = new();
 
         public static IReadOnlyList<string> Names => AllNames;
@@ -44,6 +50,16 @@ namespace LoogaSoft.Terrain.Geology
         public static void Remove(ILiveWork item)
         {
             Items.Remove(item);
+        }
+
+        /// <summary>True when a part with one of these names has pending work.</summary>
+        public static bool AnyPending(string[] names)
+        {
+            foreach (ILiveWork item in Items)
+            {
+                if (System.Array.IndexOf(names, item.WorkName) >= 0 && item.HasPendingWork) return true;
+            }
+            return false;
         }
 
         /// <summary>The number of parts with this name that have pending work.</summary>
