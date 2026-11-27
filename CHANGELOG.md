@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Changed: `Looga/Rock Face` has a GBuffer pass (Looga Lite contract, stencil 96, as `Kubera/Rock Face`). Deferred
+  renderers draw its meshes through the G-buffer and Looga Lighting, so meshes and virtual geometry get the same
+  lighting (before: a `UniversalForwardOnly` pass lit by URP `UniversalFragmentPBR`, about 11 % darker on lit faces than
+  virtual geometry). The forward pass is now `UniversalForward` (forward renderers) and the depth-normals pass
+  `DepthNormals`. Look change approved by the user. Fine detail from screen derivatives (cracks, edge wear, ridge light)
+  still differs a little between meshes (2 x 2 quad derivatives) and virtual geometry (per-triangle derivatives).
+
 - Fixed: the ground rise built on part of the kit rock while kit walls and formations of a scene load waited for their build (for example in the
   load after a player build). The ground was wrong for some seconds, and a quit in that time wrote it to the terrain data. The rise now waits for all
   kit rock.

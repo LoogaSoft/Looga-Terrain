@@ -5,8 +5,7 @@
 // Looga Graphics Pro draws this pass after the G-buffer pass (contract: LoogaVgResolve.hlsl). For each pixel of a
 // virtual geometry instance, it rebuilds the visible triangle, interpolates the vertex channels of the rock mesh with
 // their pixel steps, runs RockSurface with these analytic derivatives, and writes the Looga Lite G-buffer, as the
-// G-buffer pass of Kubera/Rock Face does. Looga/Rock Face has no G-buffer pass of its own, but its virtual geometry
-// pixels go through the G-buffer too.
+// G-buffer passes of Kubera/Rock Face and Looga/Rock Face do for meshes.
 //
 // The pass includes Lighting.hlsl and LoogaLightingHelpers.hlsl (with LOOGA_LITE_MATERIAL) before this file, and does
 // not include LoogaRockFaceForward.hlsl itself: this file includes it with the resolve derivatives.

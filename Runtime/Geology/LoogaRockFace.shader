@@ -236,11 +236,82 @@ Shader "Looga/Rock Face"
         #include "Packages/com.loogasoft.loogaterrain/Runtime/Geology/LoogaRockFaceInput.hlsl"
         ENDHLSL
 
+        // Deferred renderers draw the mesh path into the G-buffer with the Looga Lite contract (stencil 96), as the
+        // VgResolve pass does for virtual geometry, so meshes and virtual geometry get the same lighting.
+        Pass
+        {
+            Name "GBuffer"
+            Tags { "LightMode"="UniversalGBuffer" }
+            // Looga material class. URP deferred lighting skips these pixels. Looga Lighting lights them.
+            Stencil
+            {
+                Ref 96
+                Comp Always
+                Pass Replace
+                WriteMask 96
+            }
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex RockVertex
+            #pragma fragment RockGBufferFragment
+            #pragma shader_feature_local_fragment _ _GROUND_TERRAIN
+            #pragma shader_feature_local _ _ROCK_UV
+            #pragma multi_compile_fragment _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile _ EVALUATE_SH_MIXED EVALUATE_SH_VERTEX
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
+            #pragma multi_compile _ SHADOWS_SHADOWMASK
+            #pragma multi_compile_fragment _ _RENDER_PASS_ENABLED
+            #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
+            #pragma multi_compile_fragment _ _DBUFFER_MRT1 _DBUFFER_MRT2 _DBUFFER_MRT3
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl"
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ProbeVolumeVariants.hlsl"
+            #pragma multi_compile_instancing
+            // Looga instancing (BatchRendererGroup) draws scattered rocks with this variant.
+            #pragma multi_compile _ DOTS_INSTANCING_ON
+            #pragma require cubearray
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #define LOOGA_DISABLE_MODEL_REFLECTIONS 1
+            #define LOOGA_LITE_MATERIAL 1
+            #include "Packages/com.loogasoft.loogagraphicspro/Includes/LoogaLightingHelpers.hlsl"
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Geology/LoogaRockFaceForward.hlsl"
+
+            LoogaGBufferOutput RockGBufferFragment(Varyings input)
+            {
+                UNITY_SETUP_INSTANCE_ID(input);
+                half3 albedo;
+                half3 normalWS;
+                half smoothness;
+                half occlusion;
+                RockSurface(input, albedo, normalWS, smoothness, occlusion);
+
+                half metallic = 0.0h;
+                half3 specularF0 = kDielectricSpec.rgb;
+                ApplyLoogaDBuffer(input.positionCS, albedo, normalWS, metallic, specularF0, occlusion, smoothness);
+
+                // GBuffer3 gets the diffuse GI only. Looga Lighting adds the indirect specular of marked materials.
+                half3 bakedGI;
+                half4 shadowMask;
+                LOOGA_SAMPLE_BAKED_LIGHTING(input, normalWS, 1.0h - smoothness, GetDefaultLoogaModelParameters(),
+                    bakedGI, shadowMask);
+                half3 diffuseColor = GetLoogaDiffuseColor(albedo, metallic, specularF0);
+
+                LoogaGBufferOutput output;
+                output.GBuffer0 = half4(albedo, PackLoogaMaterialFlags(GetLoogaCommonMaterialFlags()));
+                output.GBuffer1 = half4(PackLoogaGBufferSpecular(metallic, specularF0), occlusion);
+                output.GBuffer2 = half4(PackGBufferNormal(normalWS), smoothness);
+                output.GBuffer3 = half4(EvaluateLoogaBakedDiffuse(diffuseColor, bakedGI, occlusion), 0.0h);
+                FillLoogaGBufferExtraOutputs(output, input.positionCS.z, shadowMask);
+                return output;
+            }
+            ENDHLSL
+        }
+
         Pass
         {
             Name "ForwardLit"
-            // Forward only: the project renders Deferred+, and this pass has no GBuffer version.
-            Tags { "LightMode"="UniversalForwardOnly" }
+            // Forward renderers only. Deferred renderers draw the GBuffer pass above.
+            Tags { "LightMode"="UniversalForward" }
 
             HLSLPROGRAM
             #pragma target 4.5
@@ -272,7 +343,7 @@ Shader "Looga/Rock Face"
         }
 
         // Virtual geometry resolve (Looga Graphics Pro): writes this material into the G-buffer for the pixels of
-        // virtual geometry instances, with the Looga Lite G-buffer contract (stencil 96). LoogaRockFaceVgResolve.hlsl.
+        // virtual geometry instances, as the GBuffer pass above does for meshes. LoogaRockFaceVgResolve.hlsl.
         Pass
         {
             Name "VgResolve"
@@ -442,9 +513,9 @@ Shader "Looga/Rock Face"
 
         Pass
         {
-            Name "DepthNormalsOnly"
-            // Forward-only objects write their normals here for SSAO and the Deferred+ normal texture.
-            Tags { "LightMode"="DepthNormalsOnly" }
+            Name "DepthNormals"
+            // Not DepthNormalsOnly: that pass is for forward-only materials, and this shader has a GBuffer pass.
+            Tags { "LightMode"="DepthNormals" }
             ZWrite On
 
             HLSLPROGRAM
