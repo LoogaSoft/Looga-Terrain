@@ -555,6 +555,12 @@ namespace LoogaSoft.Terrain.Geology
             ChunkCount = 0;
         }
 
+        /// <summary>See <see cref="RockFaceVirtualChunks.MissesEntrances"/>.</summary>
+        public bool MissesEntrances(IReadOnlyList<Bounds> areas)
+        {
+            return _virtual.MissesEntrances(areas);
+        }
+
         /// <summary>
         /// Moves the chunks to virtual geometry when <see cref="LoogaGeneratedVirtualGeometry.Enabled"/> is on. Only the
         /// first call after the build or the load acts (<see cref="RockFaceVirtualChunks.Apply"/>).

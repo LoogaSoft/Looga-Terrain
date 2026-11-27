@@ -348,6 +348,27 @@ namespace LoogaSoft.Terrain.Geology
             _cacheKey = null;
         }
 
+        /// <summary>
+        /// True when a chunk near the cave entrance areas is not as an entrance needs it: it draws as virtual geometry
+        /// (the raster has no entrance clip), or its finest level has no CPU copy (the cave tools read it). This happens
+        /// when the owner loaded before the entrance enabled. The owner then loads again.
+        /// </summary>
+        public bool MissesEntrances(IReadOnlyList<Bounds> areas)
+        {
+            foreach (Chunk chunk in _chunks)
+            {
+                Bounds near = chunk.Bounds;
+                near.Expand(2f * EntranceMargin);
+                if (chunk.Instance >= 0 && Intersects(near, areas)) return true;
+                if (chunk.Levels != null && chunk.Levels[0] && !chunk.Levels[0].isReadable &&
+                    RockFaceChunks.InAreas(chunk.Levels[0].bounds, areas))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // A chunk that stays on the mesh path frees the CPU copies that the build kept for virtual geometry.
         private static void FreeCpuCopies(Chunk chunk, IReadOnlyList<Bounds> entrances)
         {

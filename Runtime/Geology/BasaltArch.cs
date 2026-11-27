@@ -175,6 +175,7 @@ namespace LoogaSoft.Terrain.Geology
             if (!_spline) _spline = GetComponent<SplineContainer>();
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
             LoogaGeneratedVirtualGeometry.Changed += OnVirtualGeometryChanged;
+            LoogaCaveEntrance.DetailAreasChanged += OnCaveEntrancesChanged;
             AdoptChunks();
             if (AdoptAfterReload()) return;
             _rebuildRequested = true;
@@ -185,6 +186,7 @@ namespace LoogaSoft.Terrain.Geology
         {
             UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
             LoogaGeneratedVirtualGeometry.Changed -= OnVirtualGeometryChanged;
+            LoogaCaveEntrance.DetailAreasChanged -= OnCaveEntrancesChanged;
             // A script reload keeps the meshes. The next domain takes them back if the code did not change.
             if (GeneratedReloadHandover.Unloading && StoreForReload()) return;
             ReleaseGeneratedResources();
@@ -365,6 +367,12 @@ namespace LoogaSoft.Terrain.Geology
         private void OnVirtualGeometryChanged()
         {
             if (_construction == BasaltArchConstruction.Blocks) RebuildNow();
+        }
+
+        // A cave entrance that enabled after the blocks were built: the blocks near it build again.
+        private void OnCaveEntrancesChanged(IReadOnlyList<Bounds> areas)
+        {
+            if (_blockOutput != null && _blockOutput.MissesEntrances(areas)) OnVirtualGeometryChanged();
         }
 
         private Material ResolveMaterial()

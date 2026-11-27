@@ -576,7 +576,7 @@ namespace LoogaSoft.Terrain.Geology
             return result;
         }
 
-        private static bool InAreas(Bounds bounds, IReadOnlyList<Bounds> areas)
+        internal static bool InAreas(Bounds bounds, IReadOnlyList<Bounds> areas)
         {
             if (areas == null) return false;
             foreach (Bounds area in areas)

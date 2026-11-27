@@ -137,6 +137,7 @@ namespace LoogaSoft.Terrain.Geology
         private void OnEnable()
         {
             QueueSystemBuild();
+            RaiseDetailAreasChanged();
         }
 
         private void OnDisable()
@@ -151,6 +152,13 @@ namespace LoogaSoft.Terrain.Geology
         private void OnValidate()
         {
             QueueSystemBuild();
+#if UNITY_EDITOR
+            // The generators load again in the handlers, and OnValidate must not destroy objects.
+            UnityEditor.EditorApplication.delayCall += () =>
+            {
+                if (this && isActiveAndEnabled) RaiseDetailAreasChanged();
+            };
+#endif
         }
         #endregion
 
@@ -412,6 +420,18 @@ namespace LoogaSoft.Terrain.Geology
             bounds.Encapsulate(frame.MultiplyPoint3x4(new Vector3(-half, 0f, _outside)));
             bounds.Encapsulate(frame.MultiplyPoint3x4(new Vector3(half, 0f, _outside)));
             return bounds;
+        }
+
+        /// <summary>
+        /// An entrance enabled or changed its box. The argument is <see cref="DetailAreas"/>. Generators that loaded
+        /// before the entrance (for example earlier in a scene load) check their chunks near the areas
+        /// (<see cref="RockFaceVirtualChunks.MissesEntrances"/>) and load again when they miss them.
+        /// </summary>
+        internal static event System.Action<IReadOnlyList<Bounds>> DetailAreasChanged;
+
+        private static void RaiseDetailAreasChanged()
+        {
+            DetailAreasChanged?.Invoke(DetailAreas());
         }
 
         /// <summary>

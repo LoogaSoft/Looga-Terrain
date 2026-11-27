@@ -140,6 +140,7 @@ namespace LoogaSoft.Terrain.Geology
         {
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
             LoogaGeneratedVirtualGeometry.Changed += OnVirtualGeometryChanged;
+            LoogaCaveEntrance.DetailAreasChanged += OnCaveEntrancesChanged;
             TerrainBaseHeights.Changed += OnBaseHeightsChanged;
             WatchGround(_groundSource);
 #if UNITY_EDITOR
@@ -158,6 +159,7 @@ namespace LoogaSoft.Terrain.Geology
         {
             UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
             LoogaGeneratedVirtualGeometry.Changed -= OnVirtualGeometryChanged;
+            LoogaCaveEntrance.DetailAreasChanged -= OnCaveEntrancesChanged;
             TerrainBaseHeights.Changed -= OnBaseHeightsChanged;
             WatchGround(null);
 #if UNITY_EDITOR
@@ -726,6 +728,12 @@ namespace LoogaSoft.Terrain.Geology
         }
 
         // The virtual geometry lever changed: the rock loads again for the other path.
+        // A cave entrance that enabled after this formation loaded: the chunks near it load again.
+        private void OnCaveEntrancesChanged(IReadOnlyList<Bounds> areas)
+        {
+            if (_output != null && _output.MissesEntrances(areas)) OnVirtualGeometryChanged();
+        }
+
         private void OnVirtualGeometryChanged()
         {
             Release();
