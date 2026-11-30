@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Terrain shadow culls bind the heightmap and holes of a tile only after its surface version changes (and once after an
+  editor scene save), and upload the tile errors and neighbors only after a change, with a member index map instead of
+  `List.IndexOf`. Before, each culling callback did both for all tiles (Kubera World, 50 tiles: 0.8 ms per editor frame,
+  0.23-0.28 ms per player frame; now 0.12-0.15 and 0.04 ms; player main thread -0.37 ms). `TerrainBatchedShadows.shader`
+  declares `_ShadowHeight` and `_ShadowHoles`, so a scene save keeps their bindings. `TerrainRenderer.ShadowBindingReuse`
+  (default true) binds and uploads in every cull, for A/B measurements.
 - Fixed: player builds drew no terrain shadows when a `TerrainRenderer` had no **Shadow Shader** reference. Only the
   editor loaded the default `TerrainBatchedShadows.shader` (from the AssetDatabase), so a player skipped the shadow
   group. The shader moved to `Runtime/Shaders/Resources/` (same GUID), and `TerrainRenderer` loads it with

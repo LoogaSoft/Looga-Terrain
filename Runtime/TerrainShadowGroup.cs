@@ -21,6 +21,23 @@ namespace LoogaSoft.Terrain
         private static Camera _shadowGroupCamera;
         private static Shader _defaultShadowShader;
         private static bool _warnedShadowShader;
+        // Increments on each editor scene save. A save cleared texture bindings of the runtime view set materials, so
+        // the view sets bind their textures again after it.
+        private static int _shadowBindEpoch;
+
+        /// <summary>
+        /// True binds the shadow textures of a tile and uploads the tile data only after a change. False binds and
+        /// uploads in every shadow cull, for A/B measurements.
+        /// </summary>
+        public static bool ShadowBindingReuse { get; set; } = true;
+
+#if UNITY_EDITOR
+        [UnityEditor.InitializeOnLoadMethod]
+        private static void WatchSceneSaves()
+        {
+            UnityEditor.SceneManagement.EditorSceneManager.sceneSaved += _ => _shadowBindEpoch++;
+        }
+#endif
 
         private Shader ShadowShader
         {
@@ -314,6 +331,7 @@ namespace LoogaSoft.Terrain
             private float[] _tileErrorValues;
             private Vector4[] _tileNeighborValues;
             private int[] _tileSplitMasks;
+            private Dictionary<TerrainRenderer, int> _memberIndices;
             private int _resetKernel = -1;
             private int _selectKernel = -1;
             private int _groupGeneration;
@@ -336,6 +354,9 @@ namespace LoogaSoft.Terrain
                 public Material[] Materials;
                 public BatchMaterialID[] MaterialIds;
                 public bool[] HoleVariants;
+                // The surface version of each tile and the save epoch of the bound heightmap and holes textures.
+                public int[] BoundVersions;
+                public int BoundEpoch = -1;
                 public GraphicsBuffer BoundNeighbors;
                 public bool InUse;
                 public int LastUsedRender;
@@ -574,6 +595,7 @@ namespace LoogaSoft.Terrain
                 _tileErrorValues = null;
                 _tileNeighborValues = null;
                 _tileSplitMasks = null;
+                _memberIndices = null;
                 _groupGeneration = 0;
                 _groupShader = null;
                 _missingViews.Clear();
@@ -635,8 +657,10 @@ namespace LoogaSoft.Terrain
                     Materials = new Material[members],
                     MaterialIds = new BatchMaterialID[members],
                     HoleVariants = new bool[members],
+                    BoundVersions = new int[members],
                     LastUsedRender = _groupRender
                 };
+                Array.Fill(set.BoundVersions, -1);
                 for (int index = 0; index < members; index++)
                 {
                     var material = new Material(_groupShader) { hideFlags = HideFlags.HideAndDontSave };
@@ -670,25 +694,33 @@ namespace LoogaSoft.Terrain
                 set.Arguments.Dispose();
             }
 
-            // Binds what can change between culls: the neighbor buffer, heightmaps and holes. The textures are set for
-            // each cull: a scene save cleared them from the materials while the terrains kept the same textures, and the
-            // cached level of Looga Shadows then drew the terrain without heights (a large dark area in the Scene view).
+            // Binds what changed since the last cull: the neighbor buffer, and the heightmap and holes of a tile whose
+            // surface version changed. An editor scene save binds all textures again: a save cleared them from the
+            // materials while the terrains kept the same textures, and the cached level of Looga Shadows then drew the
+            // terrain without heights (a large dark area in the Scene view).
             private void BindViewSet(ShadowViewSet set)
             {
                 bool neighbors = set.BoundNeighbors != _tileNeighbors;
                 set.BoundNeighbors = _tileNeighbors;
+                bool saved = set.BoundEpoch != _shadowBindEpoch || !ShadowBindingReuse;
+                set.BoundEpoch = _shadowBindEpoch;
                 for (int index = 0; index < _members.Count; index++)
                 {
                     TerrainRenderer renderer = _members[index];
-                    TerrainData data = renderer.Source.terrainData;
                     Material material = set.Materials[index];
                     if (neighbors)
                     {
                         material.SetBuffer(DrawNeighborsId, _tileNeighbors);
                     }
-                    material.SetInteger(DrawHeightResolutionId, data.heightmapResolution);
-                    material.SetTexture(ShadowHeightId, data.heightmapTexture);
-                    material.SetTexture(ShadowHolesId, data.holesTexture ? data.holesTexture : Texture2D.whiteTexture);
+                    int version = renderer.SurfaceVersion;
+                    if (saved || set.BoundVersions[index] != version)
+                    {
+                        set.BoundVersions[index] = version;
+                        TerrainData data = renderer.Source.terrainData;
+                        material.SetInteger(DrawHeightResolutionId, data.heightmapResolution);
+                        material.SetTexture(ShadowHeightId, data.heightmapTexture);
+                        material.SetTexture(ShadowHolesId, data.holesTexture ? data.holesTexture : Texture2D.whiteTexture);
+                    }
                     // The clip variant stops the fast depth-only path. Only a tile with holes uses it.
                     if (set.HoleVariants[index] != renderer._hasHoles)
                     {
@@ -705,32 +737,45 @@ namespace LoogaSoft.Terrain
                 }
             }
 
-            // Per-tile error limits and neighbor indices for the selection and the edge stitching.
+            // Per-tile error limits and neighbor indices for the selection and the edge stitching. Uploads only values
+            // that changed (the settings asset or a neighbor of a tile).
             private void UploadTileShadowData()
             {
                 int members = _members.Count;
-                if (_tileErrors == null)
+                bool created = _tileErrors == null;
+                if (created)
                 {
                     _tileErrors = new GraphicsBuffer(GraphicsBuffer.Target.Structured, members, 4);
                     _tileNeighbors = new GraphicsBuffer(GraphicsBuffer.Target.Structured, members, 16);
                     _tileErrorValues = new float[members];
                     _tileNeighborValues = new Vector4[members];
                     _tileSplitMasks = new int[members];
+                    // The member list of a selection batch does not change.
+                    _memberIndices = new Dictionary<TerrainRenderer, int>(members);
+                    for (int index = 0; index < members; index++)
+                    {
+                        _memberIndices[_members[index]] = index;
+                    }
                 }
+                bool errors = created || !ShadowBindingReuse;
+                bool neighbors = errors;
                 for (int index = 0; index < members; index++)
                 {
                     TerrainRenderer renderer = _members[index];
-                    _tileErrorValues[index] = renderer.ShadowErrorTexels;
-                    Vector4 neighbors = Vector4.one * -1;
+                    float error = renderer.ShadowErrorTexels;
+                    errors |= _tileErrorValues[index] != error;
+                    _tileErrorValues[index] = error;
+                    Vector4 tile = new(-1, -1, -1, -1);
                     for (int side = 0; side < 4; side++)
                     {
                         TerrainRenderer neighbor = renderer._neighbors[side];
-                        neighbors[side] = neighbor ? _members.IndexOf(neighbor) : -1;
+                        if (neighbor && _memberIndices.TryGetValue(neighbor, out int neighborIndex)) tile[side] = neighborIndex;
                     }
-                    _tileNeighborValues[index] = neighbors;
+                    neighbors |= _tileNeighborValues[index] != tile;
+                    _tileNeighborValues[index] = tile;
                 }
-                _tileErrors.SetData(_tileErrorValues);
-                _tileNeighbors.SetData(_tileNeighborValues);
+                if (errors) _tileErrors.SetData(_tileErrorValues);
+                if (neighbors) _tileNeighbors.SetData(_tileNeighborValues);
             }
 
             private ReadOnlySpan<Vector4> GetSplitPlanes(in BatchCullingContext context,

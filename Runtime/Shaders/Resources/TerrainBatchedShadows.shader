@@ -9,6 +9,10 @@ Shader "Hidden/Looga/Terrain/BatchedShadows"
         [HideInInspector] _DrawHeightResolution ("Height Resolution", Integer) = 1025
         [HideInInspector] _ShadowTile ("Shadow Tile", Integer) = 0
         [HideInInspector] _ShadowLevelStride ("Shadow Level Stride", Integer) = 0
+        // Declared, so an editor scene save keeps the bindings of the runtime materials (TerrainShadowGroup binds them
+        // only when a tile changes).
+        [HideInInspector][NoScaleOffset] _ShadowHeight ("Shadow Height", 2D) = "black" {}
+        [HideInInspector][NoScaleOffset] _ShadowHoles ("Shadow Holes", 2D) = "white" {}
     }
     SubShader
     {
