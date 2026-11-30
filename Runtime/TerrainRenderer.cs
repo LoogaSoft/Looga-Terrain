@@ -293,7 +293,7 @@ namespace LoogaSoft.Terrain
         #region Configuration
         /// <summary>
         /// Assigns rendering assets and rebuilds resources. The source terrain data remains unchanged. Player builds
-        /// need the shadow shader (TerrainBatchedShadows.shader) for terrain shadows.
+        /// use the default shadow shader of the package (Resources/TerrainBatchedShadows.shader) when shadowShader is null.
         /// </summary>
         public void Configure(ComputeShader selection, Material surface, int patchCount = 64, Shader shadowShader = null)
         {

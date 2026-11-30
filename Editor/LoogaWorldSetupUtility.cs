@@ -41,7 +41,7 @@ namespace LoogaSoft.Terrain.Editor
             ComputeShader selection = AssetDatabase.LoadAssetAtPath<ComputeShader>(
                 PackagePath + "/Runtime/Shaders/TerrainSelection.compute");
             Shader shadowShader = AssetDatabase.LoadAssetAtPath<Shader>(
-                PackagePath + "/Runtime/Shaders/TerrainBatchedShadows.shader");
+                PackagePath + "/Runtime/Shaders/Resources/TerrainBatchedShadows.shader");
             if (!selection) context.AddError("TerrainSelection.compute is unavailable.");
             if (!baseSurface) context.AddError("The default terrain surface is unavailable.");
 

@@ -13,28 +13,22 @@ namespace LoogaSoft.Terrain
 {
     public sealed partial class TerrainRenderer
     {
-        private const string DefaultShadowShaderPath =
-            "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/TerrainBatchedShadows.shader";
+        // The default shadow shader (Runtime/Shaders/Resources/TerrainBatchedShadows.shader). The Resources folder puts it
+        // into player builds, so tiles without a Shadow Shader reference also cast shadows there.
+        private const string DefaultShadowShaderName = "TerrainBatchedShadows";
         private static readonly ProfilerMarker ShadowGroupMarker = new(ProfilerCategory.Render, "Looga Terrain.ShadowGroupCull");
         private static ShadowGroup _shadowGroup;
         private static Camera _shadowGroupCamera;
-#if UNITY_EDITOR
         private static Shader _defaultShadowShader;
-#endif
+        private static bool _warnedShadowShader;
 
         private Shader ShadowShader
         {
             get
             {
-#if UNITY_EDITOR
-                if (!_shadowShader && !_defaultShadowShader)
-                {
-                    _defaultShadowShader = UnityEditor.AssetDatabase.LoadAssetAtPath<Shader>(DefaultShadowShaderPath);
-                }
-                return _shadowShader ? _shadowShader : _defaultShadowShader;
-#else
-                return _shadowShader;
-#endif
+                if (_shadowShader) return _shadowShader;
+                if (!_defaultShadowShader) _defaultShadowShader = Resources.Load<Shader>(DefaultShadowShaderName);
+                return _defaultShadowShader;
             }
         }
 
@@ -42,6 +36,12 @@ namespace LoogaSoft.Terrain
         private bool UsesShadowGroup()
         {
             Shader shader = ShadowShader;
+            if (CastShadows && (!shader || !shader.isSupported) && !_warnedShadowShader)
+            {
+                _warnedShadowShader = true;
+                Debug.LogWarning("Looga Terrain: the terrain shadow shader is " + (shader ? "not supported" : "missing") +
+                    ", so the terrain casts no shadows.");
+            }
             return CastShadows && _shadowGroup != null && shader && shader.isSupported;
         }
 

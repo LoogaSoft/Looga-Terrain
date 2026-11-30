@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed: player builds drew no terrain shadows when a `TerrainRenderer` had no **Shadow Shader** reference. Only the
+  editor loaded the default `TerrainBatchedShadows.shader` (from the AssetDatabase), so a player skipped the shadow
+  group. The shader moved to `Runtime/Shaders/Resources/` (same GUID), and `TerrainRenderer` loads it with
+  `Resources.Load` in the editor and in players. A missing or unsupported shadow shader now logs one warning.
 - Changed: `Looga/Rock Face` has a GBuffer pass (Looga Lite contract, stencil 96, as `Kubera/Rock Face`). Deferred
   renderers draw its meshes through the G-buffer and Looga Lighting, so meshes and virtual geometry get the same
   lighting (before: a `UniversalForwardOnly` pass lit by URP `UniversalFragmentPBR`, about 11 % darker on lit faces than
