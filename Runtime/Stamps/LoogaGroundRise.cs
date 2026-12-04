@@ -102,6 +102,11 @@ namespace LoogaSoft.Terrain.Stamps
         private double _waitStart;
         // The first build of a loaded stamp starts at this time also on incomplete heights.
         private double _firstDue;
+        // The inputs of the rise: the settings, the stamp code, the rocks and the raising placements. The reload state and
+        // the chunk file keep it. The first build of a load is not needed when its inputs are the same and no heights
+        // changed.
+        private string _builtKey;
+        [NonSerialized] private string _buildKey;
         private double _due;
 
         public override bool IsReady => _ready;
@@ -121,13 +126,19 @@ namespace LoogaSoft.Terrain.Stamps
             _world = GetComponentInParent<LoogaStampWorld>(true);
             if (_world)
             {
+                // A second OnEnable without OnDisable must not add second handlers, which OnDisable would leave behind.
+                _world.PlacementsUpdated -= OnPlacementsUpdated;
                 _world.PlacementsUpdated += OnPlacementsUpdated;
+                _world.HeightsUpdated -= OnHeightsUpdated;
                 _world.HeightsUpdated += OnHeightsUpdated;
             }
+            RockKitOutput.OutputsChanged -= Queue;
             RockKitOutput.OutputsChanged += Queue;
+            UnityEditor.EditorApplication.update -= Tick;
             UnityEditor.EditorApplication.update += Tick;
             LiveWork.Add(this);
             _firstDue = UnityEditor.EditorApplication.timeSinceStartup + (_applied.Count > 0 ? FirstWait : 0.0);
+            UnityEditor.SceneManagement.EditorSceneManager.sceneSaved -= OnSceneSaved;
             UnityEditor.SceneManagement.EditorSceneManager.sceneSaved += OnSceneSaved;
             if (!TakeAfterReload()) Load();
             Queue();
@@ -170,7 +181,7 @@ namespace LoogaSoft.Terrain.Stamps
         #endregion
 
         #region Load
-        private const int FileFormat = 1;
+        private const int FileFormat = 2;
 
         // The chunk textures survive a script reload, so the terrain writes after it have the rise. The first build compares
         // the chunks with the rocks and the placements, and updates the terrain only where they differ. A scene load reads
@@ -182,6 +193,7 @@ namespace LoogaSoft.Terrain.Stamps
             public int[] Textures;
             // Change that waits for its terrain update. Zero width = none.
             public Rect LateChange;
+            public string InputKey;
         }
 
         private string ReloadKey => "LoogaSoft.Terrain.Stamps.GroundRise." + GetInstanceID();
@@ -198,7 +210,8 @@ namespace LoogaSoft.Terrain.Stamps
             }
             GeneratedReloadHandover.Store(ReloadKey, new Kept
             {
-                Keys = keys.ToArray(), Textures = textures.ToArray(), LateChange = _lateChange ?? default
+                Keys = keys.ToArray(), Textures = textures.ToArray(), LateChange = _lateChange ?? default,
+                InputKey = _builtKey
             });
             _textures.Clear();
         }
@@ -218,7 +231,9 @@ namespace LoogaSoft.Terrain.Stamps
                 _textures[kept.Keys[index]] = texture;
                 if (valid) result.Changed[kept.Keys[index]] = texture.GetPixelData<float>(0).ToArray();
             }
-            bool sameCode = GeneratedReloadHandover.CanAdopt && GeneratedReloadHandover.SameStampCode;
+            // The rise stands on the kit rock of the cliff walls, the formations and the kit faces.
+            bool sameCode = GeneratedReloadHandover.CanAdoptForTypes(nameof(LoogaCliffWall),
+                nameof(LoogaRockFormation), nameof(LoogaRockKitFace)) && GeneratedReloadHandover.SameStampCode;
             if (!valid || !sameCode && !IsApplied(result.Changed))
             {
                 foreach (Texture2D texture in _textures.Values) DestroyImmediate(texture);
@@ -227,6 +242,7 @@ namespace LoogaSoft.Terrain.Stamps
             }
             _map.Take(result);
             _ready = true;
+            _builtKey = kept.InputKey;
             if (kept.LateChange.width > 0f) _lateChange = kept.LateChange;
             return true;
         }
@@ -252,9 +268,11 @@ namespace LoogaSoft.Terrain.Stamps
             if (scene != gameObject.scene || !_ready || ((ILiveWork)this).HasPendingWork) return;
             // A build replaces changed arrays, so the worker reads arrays that do not change.
             var chunks = new List<KeyValuePair<Vector2Int, float[]>>(_map.Chunks);
+            string inputs = _builtKey ?? string.Empty;
             GeneratedMeshCache.WriteFile(FilePath, FileKey, writer =>
             {
                 var bytes = new byte[GroundRiseMap.Nodes * GroundRiseMap.Nodes * sizeof(float)];
+                writer.Write(inputs);
                 writer.Write(chunks.Count);
                 foreach (KeyValuePair<Vector2Int, float[]> chunk in chunks)
                 {
@@ -271,10 +289,12 @@ namespace LoogaSoft.Terrain.Stamps
         {
             if (_applied.Count == 0) return;
             var result = new GroundRiseMap.Result();
+            string inputs;
             try
             {
                 using System.IO.BinaryReader reader = GeneratedMeshCache.OpenFile(FilePath, FileKey);
                 if (reader == null) return;
+                inputs = reader.ReadString();
                 int count = reader.ReadInt32();
                 if (count != _applied.Count) return;
                 int length = GroundRiseMap.Nodes * GroundRiseMap.Nodes * sizeof(float);
@@ -297,6 +317,7 @@ namespace LoogaSoft.Terrain.Stamps
             _map.Take(result);
             Upload(result);
             _ready = true;
+            _builtKey = inputs.Length > 0 ? inputs : null;
         }
         #endregion
 
@@ -359,6 +380,12 @@ namespace LoogaSoft.Terrain.Stamps
 
         private void Tick()
         {
+            // A scene close can destroy the component without OnDisable for every subscription.
+            if (!this)
+            {
+                UnityEditor.EditorApplication.update -= Tick;
+                return;
+            }
             if (_task != null)
             {
                 if (_task.IsCompleted) Finish();
@@ -399,6 +426,13 @@ namespace LoogaSoft.Terrain.Stamps
         // Finds the rocks that changed and starts the reads of their ground heights.
         private void Begin(bool settled)
         {
+            if (!_built && _ready && settled && !_changedHeights.HasValue && !_lateChange.HasValue && !_missed.HasValue &&
+                TryInputKey(out string key) && key == _builtKey)
+            {
+                // The kept rise has these inputs. The next change reads all rocks again.
+                _built = true;
+                return;
+            }
             var current = new HashSet<RockKitOutput>();
             Rect? read = null;
             Rect? changed = settled ? _changedHeights : null;
@@ -482,6 +516,7 @@ namespace LoogaSoft.Terrain.Stamps
             GroundRiseMap map = _map;
             var rocks = new List<RockGroundMask.Rocks>(_footprints.Values);
             List<GroundRiseMap.Disc> discs = FindDiscs();
+            if (!TryInputKey(out _buildKey)) _buildKey = null;
             var band = new GroundRiseMap.RockBand
             {
                 Height = _rockHeight, Width = _rockWidth, TallRock = _tallRock, Profile = _profile, Variation = _variation,
@@ -504,6 +539,30 @@ namespace LoogaSoft.Terrain.Stamps
         internal void NoteMissed(Rect tile)
         {
             if (!_ready) _missed = _missed.HasValue ? Union(_missed.Value, tile) : tile;
+        }
+
+        // The key of the current inputs. False while the placements of the raising objects are not there yet.
+        private bool TryInputKey(out string key)
+        {
+            key = null;
+            if (HasObjectSources() && _world.StoredPlacements == null) return false;
+            var shapes = new List<ulong>();
+            foreach (RockKitOutput output in RockKitOutput.Outputs)
+            {
+                if (_rocks && output.Count > 0 && Uses(output.Owner)) shapes.Add(output.ShapeHash());
+            }
+            shapes.Sort();
+            var hash = new Hash128();
+            hash.Append(GeneratedReloadHandover.StampCodeVersion);
+            hash.Append(string.Join(",", _rocks, _objects, _rockHeight.x, _rockHeight.y, _rockWidth.x, _rockWidth.y,
+                _tallRock, _profile, _variation, _variationSize));
+            foreach (ulong shape in shapes) hash.Append(shape.ToString());
+            foreach (GroundRiseMap.Disc disc in FindDiscs())
+            {
+                hash.Append(string.Join(",", disc.Center.x, disc.Center.y, disc.Radius, disc.Height, disc.Width));
+            }
+            key = hash.ToString();
+            return true;
         }
 
         private List<GroundRiseMap.Disc> FindDiscs()
@@ -552,6 +611,7 @@ namespace LoogaSoft.Terrain.Stamps
             bool grown = GrowArea();
             _ready = true;
             _built = true;
+            _builtKey = _buildKey;
             Rect? changed = NoteApplied();
             if (_missed.HasValue) changed = changed.HasValue ? Union(changed.Value, _missed.Value) : _missed;
             _missed = null;

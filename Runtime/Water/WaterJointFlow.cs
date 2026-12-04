@@ -22,6 +22,13 @@ namespace LoogaSoft.Terrain.Water
         // Reach of the pull around an outlet mouth, in half widths and at least in metres.
         private const float OutletReach = 4f;
         private const float MinimumOutletReach = 10f;
+        // In a lake (a body without ocean waves) a jet is a plume that loses its speed: the speed falls by e over this
+        // many half widths, and the plume fades out over the last part of three decay lengths. Lakes stay still away
+        // from their inflows.
+        private const float LakeJetDecay = 8f;
+        private const float LakeJetLength = 3f;
+        // In a lake the flow out of a plunge decays over at most this length, in metres.
+        private const float LakePlungeDecay = 25f;
         // Half angle of the plunge spread, in degrees. The water that a plunge pushes up spreads wider than a jet.
         private const float PlungeSpreadAngle = 20f;
         // The plunge flow fades out from the first to the second distance, in decay lengths.
@@ -77,15 +84,17 @@ namespace LoogaSoft.Terrain.Water
 
         /// <summary>
         /// Blends the joint flow into the flow at a world XZ point. The regime values (x = turbulence, y = aeration)
-        /// take the larger of their value and the joint values, which fade with the joint flow.
+        /// take the larger of their value and the joint values, which fade with the joint flow. lake: the body is a lake
+        /// (no ocean waves), where jets and plunges are short plumes.
         /// </summary>
-        public void Apply(Vector2 point, ref Vector2 flow, ref Vector2 regime)
+        public void Apply(Vector2 point, ref Vector2 flow, ref Vector2 regime, bool lake)
         {
             if (HalfWidth <= 0f || Speed <= 0f) return;
 
+            float plungeDecay = lake ? Mathf.Min(Decay, LakePlungeDecay) : Decay;
             if (Crest && Plunge)
             {
-                ApplyCrestPlunge(point, ref flow, ref regime);
+                ApplyCrestPlunge(point, plungeDecay, ref flow, ref regime);
             }
             else if (Crest)
             {
@@ -93,11 +102,11 @@ namespace LoogaSoft.Terrain.Water
             }
             else if (Plunge)
             {
-                ApplyPlunge(point, ref flow, ref regime);
+                ApplyPlunge(point, plungeDecay, ref flow, ref regime);
             }
             else if (Inflow)
             {
-                ApplyJet(point, ref flow, ref regime);
+                ApplyJet(point, lake, ref flow, ref regime);
             }
             else
             {
@@ -106,8 +115,9 @@ namespace LoogaSoft.Terrain.Water
         }
 
         // A plane jet keeps its momentum (speed squared times width), so its speed falls as it widens. The flow turns
-        // out toward the jet edges, as if it came from a point behind the crossing.
-        private void ApplyJet(Vector2 point, ref Vector2 flow, ref Vector2 regime)
+        // out toward the jet edges, as if it came from a point behind the crossing. In a lake the jet also loses its
+        // speed along its run (LakeJetDecay).
+        private void ApplyJet(Vector2 point, bool lake, ref Vector2 flow, ref Vector2 regime)
         {
             Vector2 offset = point - Point;
             float along = Vector2.Dot(offset, Direction);
@@ -116,7 +126,8 @@ namespace LoogaSoft.Terrain.Water
             float run = Mathf.Max(along, 0f);
             float tangent = Mathf.Tan(SpreadAngle * Mathf.Deg2Rad);
             float width = HalfWidth + run * tangent;
-            float length = JetLength * HalfWidth;
+            float decay = LakeJetDecay * HalfWidth;
+            float length = lake ? LakeJetLength * decay : JetLength * HalfWidth;
             float weight = Fade(Mathf.Abs(side) - width) * Fade(-along) *
                 (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(JetFadeStart * length, length, run)));
             if (weight <= 0f) return;
@@ -126,10 +137,11 @@ namespace LoogaSoft.Terrain.Water
             float cosine = Mathf.Cos(angle);
             var direction = new Vector2(cosine * Direction.x - sine * Direction.y,
                 sine * Direction.x + cosine * Direction.y);
-            float speed = Speed * Mathf.Sqrt(HalfWidth / width);
+            float loss = lake ? Mathf.Exp(-run / decay) : 1f;
+            float speed = Speed * Mathf.Sqrt(HalfWidth / width) * loss;
             flow = Vector2.Lerp(flow, direction * speed, weight);
             // The jet energy falls with the square of its speed, and the white water with it.
-            float energy = HalfWidth / width;
+            float energy = HalfWidth / width * loss * loss;
             regime = Vector2.Max(regime, new Vector2(Turbulence, Aeration) * (weight * energy));
         }
 
@@ -137,14 +149,14 @@ namespace LoogaSoft.Terrain.Water
         // jet, but it loses most of its speed within a few decay lengths, and the current solve takes over. The white
         // water is full at the plunge and thins out much faster than the speed, so the flow carries the foam of the
         // boil out in streaks.
-        private void ApplyPlunge(Vector2 point, ref Vector2 flow, ref Vector2 regime)
+        private void ApplyPlunge(Vector2 point, float plungeDecay, ref Vector2 flow, ref Vector2 regime)
         {
             Vector2 offset = point - Point;
             float along = Vector2.Dot(offset, Direction);
             // Positive to the left of the flow.
             float side = Direction.x * offset.y - Direction.y * offset.x;
             float run = Mathf.Max(along, 0f);
-            float decay = Mathf.Max(Decay, 0.1f);
+            float decay = Mathf.Max(plungeDecay, 0.1f);
             float tangent = Mathf.Tan(PlungeSpreadAngle * Mathf.Deg2Rad);
             float width = HalfWidth + run * tangent;
             float weight = Fade(Mathf.Abs(side) - width) * Fade(-along) *
@@ -184,14 +196,14 @@ namespace LoogaSoft.Terrain.Water
         // direction and does not spread like the plunge of one fall. Neighbour pieces have almost the same direction
         // and speed, and the field has no edges between them. Between the fall face and the landing line the water
         // also flows out, slower toward the face, so no water moves toward the fall.
-        private void ApplyCrestPlunge(Vector2 point, ref Vector2 flow, ref Vector2 regime)
+        private void ApplyCrestPlunge(Vector2 point, float plungeDecay, ref Vector2 flow, ref Vector2 regime)
         {
             Vector2 offset = point - Point;
             float along = Vector2.Dot(offset, Direction);
             float side = Mathf.Abs(Direction.x * offset.y - Direction.y * offset.x);
             float run = Mathf.Max(along, 0f);
             float behind = Mathf.Max(-along, 0f);
-            float decay = Mathf.Max(Decay, 0.1f);
+            float decay = Mathf.Max(plungeDecay, 0.1f);
             float weight = Fade(side - HalfWidth) * Fade(behind - CrestPlungeBehind) *
                 (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(PlungeFadeStart * decay, PlungeLength * decay, run)));
             if (weight <= 0f) return;

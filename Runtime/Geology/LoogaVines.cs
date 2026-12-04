@@ -276,8 +276,11 @@ namespace LoogaSoft.Terrain.Geology
         #region Built-in
         private void OnEnable()
         {
+            // A second OnEnable without OnDisable must not add second handlers, which OnDisable would leave behind.
+            UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
 #if UNITY_EDITOR
+            UnityEditor.EditorApplication.update -= EditorTick;
             UnityEditor.EditorApplication.update += EditorTick;
 #endif
             Show();
@@ -796,6 +799,12 @@ namespace LoogaSoft.Terrain.Geology
         // dragged. With unchanged inputs it only shows the saved meshes.
         private void EditorTick()
         {
+            // A scene close can destroy the vines without OnDisable for every subscription.
+            if (!this)
+            {
+                UnityEditor.EditorApplication.update -= EditorTick;
+                return;
+            }
             if (!_buildQueued || Application.isPlaying) return;
             if (UnityEditor.EditorApplication.timeSinceStartup - _queuedTime < RebuildDelay) return;
             _buildQueued = false;

@@ -192,12 +192,12 @@ namespace LoogaSoft.Terrain.Geology
         /// Takes the output of the last domain. Returns null when there is none, or when this domain cannot use it. The
         /// objects of an output that this domain cannot use are destroyed.
         /// </summary>
-        public static RockFaceOutput TakeAfterReload(string key, out ulong shapeHash)
+        public static RockFaceOutput TakeAfterReload(Component owner, string key, out ulong shapeHash)
         {
             shapeHash = 0;
             if (!GeneratedReloadHandover.TryTake(key, out ReloadState state)) return null;
             var root = GeneratedReloadHandover.Find<GameObject>(state.Root);
-            if (!root || !GeneratedReloadHandover.CanAdopt || state.Meshes == null || state.Renderers == null ||
+            if (!root || !GeneratedReloadHandover.CanAdoptFor(owner) || state.Meshes == null || state.Renderers == null ||
                 state.Terrains == null)
             {
                 if (root) Destroy(root);

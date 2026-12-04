@@ -62,6 +62,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
             EditorApplication.hierarchyChanged += () => _findNetwork = true;
             EditorApplication.update += Subscribe;
             AssemblyReloadEvents.beforeAssemblyReload += Release;
+            TakeAfterReload();
             Subscribe();
         }
 
@@ -309,8 +310,112 @@ namespace LoogaSoft.Terrain.Roads.Editor
 
         private static void Release()
         {
-            _state.Dispose();
+            if (!StoreForReload()) _state.Dispose();
             Unsubscribe();
+        }
+        #endregion
+
+        #region Script Reload
+        private const string ReloadKey = "LoogaSoft.Terrain.Roads.LiveState";
+
+        // The live state of the last domain. The masks stay as textures, so their texels come back from the textures.
+        [Serializable]
+        private sealed class ReloadState
+        {
+            public string Code;
+            public string[] SlabNames;
+            public ulong[] SlabSignatures;
+            public string[] PartNames;
+            public ulong[] PartShapes;
+            public Rect[] PartAreas;
+            public Rect GridBox;
+            public float GridCell;
+            public int GridWidth;
+            public int GridDepth;
+            public int Shoulder;
+            public int Clear;
+        }
+
+        // The road code of this domain. A change of the editor or runtime road assemblies builds the state again.
+        private static string CodeVersion =>
+            typeof(LoogaRoadSlabs).Assembly.ManifestModule.ModuleVersionId + "|" +
+            typeof(LoogaRoadNetwork).Assembly.ManifestModule.ModuleVersionId;
+
+        // Keeps the state of a complete update over a script reload. The scene does not change in a reload, so the next
+        // domain needs no first update. Returns false when the state must be released.
+        private static bool StoreForReload()
+        {
+            LoogaRoadSlabs.LiveState state = _state;
+            if (state.Slabs == null || state.MaskParts == null || state.Grid == null || !state.ShoulderTexture ||
+                !state.ClearTexture || _changed || _rebuildAll || _heights.HasValue || _bridgesWait) return false;
+            var kept = new ReloadState
+            {
+                Code = CodeVersion, SlabNames = new string[state.Slabs.Count],
+                SlabSignatures = new ulong[state.Slabs.Count], PartNames = new string[state.MaskParts.Count],
+                PartShapes = new ulong[state.MaskParts.Count], PartAreas = new Rect[state.MaskParts.Count],
+                GridBox = state.Grid.Box, GridCell = state.Grid.Cell, GridWidth = state.Grid.Width,
+                GridDepth = state.Grid.Depth, Shoulder = state.ShoulderTexture.GetInstanceID(),
+                Clear = state.ClearTexture.GetInstanceID()
+            };
+            int index = 0;
+            foreach (KeyValuePair<string, ulong> slab in state.Slabs)
+            {
+                kept.SlabNames[index] = slab.Key;
+                kept.SlabSignatures[index] = slab.Value;
+                index++;
+            }
+            index = 0;
+            foreach (KeyValuePair<string, (ulong shape, Rect area)> part in state.MaskParts)
+            {
+                kept.PartNames[index] = part.Key;
+                kept.PartShapes[index] = part.Value.shape;
+                kept.PartAreas[index] = part.Value.area;
+                index++;
+            }
+            SessionState.SetString(ReloadKey, JsonUtility.ToJson(kept));
+            return true;
+        }
+
+        // Takes the state of the last domain when the road code is the same and both mask textures still exist.
+        private static void TakeAfterReload()
+        {
+            string json = SessionState.GetString(ReloadKey, string.Empty);
+            SessionState.EraseString(ReloadKey);
+            if (json.Length == 0) return;
+            var kept = JsonUtility.FromJson<ReloadState>(json);
+            var shoulder = EditorUtility.InstanceIDToObject(kept.Shoulder) as Texture2D;
+            var clear = EditorUtility.InstanceIDToObject(kept.Clear) as Texture2D;
+            int size = kept.GridWidth * kept.GridDepth;
+            bool valid = kept.Code == CodeVersion && shoulder && clear && size > 0 &&
+                shoulder.width == kept.GridWidth && shoulder.height == kept.GridDepth &&
+                clear.width == kept.GridWidth && clear.height == kept.GridDepth && shoulder.isReadable &&
+                clear.isReadable;
+            if (!valid)
+            {
+                if (shoulder) Object.DestroyImmediate(shoulder);
+                if (clear) Object.DestroyImmediate(clear);
+                return;
+            }
+            var state = new LoogaRoadSlabs.LiveState
+            {
+                Slabs = new Dictionary<string, ulong>(), MaskParts = new Dictionary<string, (ulong, Rect)>(),
+                Grid = new LoogaRoadSlabs.MaskGrid
+                {
+                    Box = kept.GridBox, Cell = kept.GridCell, Width = kept.GridWidth, Depth = kept.GridDepth
+                },
+                Shoulder = shoulder.GetPixelData<byte>(0).ToArray(), Clear = clear.GetPixelData<byte>(0).ToArray(),
+                NextShoulder = new byte[size], NextClear = new byte[size], ShoulderTexture = shoulder,
+                ClearTexture = clear
+            };
+            for (int index = 0; index < kept.SlabNames.Length; index++)
+            {
+                state.Slabs[kept.SlabNames[index]] = kept.SlabSignatures[index];
+            }
+            for (int index = 0; index < kept.PartNames.Length; index++)
+            {
+                state.MaskParts[kept.PartNames[index]] = (kept.PartShapes[index], kept.PartAreas[index]);
+            }
+            _state = state;
         }
         #endregion
     }

@@ -34,7 +34,7 @@ RWTexture2DArray<float4> _BufferB;
 // surface folds over a crest).
 RWTexture2DArray<float4> _Displacement;
 // xy = slope of the height along x and z, divided by 1 + the horizontal compression, so the crests stay sharp. zw =
-// choppiness times dDx/dx and dDz/dz.
+// the squares of these slopes. The mips average them, so a mip gives the slope variance that it lost.
 RWTexture2DArray<float4> _Derivatives;
 // Whitecap foam from 0 to 1. The previous step is read with filtering, for the wind drift.
 RWTexture2DArray<float> _Foam;
@@ -49,9 +49,13 @@ float4 _CascadeShape[4];
 // For each cascade. Foam: x = whitecap (Jacobian below which foam grows), y = growth of this step, z = decay factor of
 // this step.
 float4 _CascadeFoam[4];
+// For each cascade: xy = cosine and sine of the turn of the tile in world XZ (see LoogaOceanWaves).
+float4 _CascadeTurn[4];
 // x = water depth in metres, y = height scale, z = choppiness, w = seed.
 float4 _Ocean;
 float _WaveTime;
+// First cascade of a dispatch. A dispatch can update some of the cascades (see the update rate of LoogaOceanWaves).
+uint _CascadeFirst;
 // x = streak share of this step, w = 0 to clear the foam.
 float4 _FoamStep;
 // xy = drift of this step along world X and Z in metres, zw = wind direction (unit vector in world XZ).
@@ -147,6 +151,7 @@ float2 Amplitude(uint2 texel, uint cascade, float2 k)
 [numthreads(8, 8, 1)]
 void Init(uint3 id : SV_DispatchThreadID)
 {
+    id.z += _CascadeFirst;
     float2 k = WaveVector(id.xy, _CascadeShape[id.z].z);
     uint2 opposite = (SIZE - id.xy) % SIZE;
     // The middle texel is k = 0: no wave.
@@ -170,6 +175,7 @@ float2 Pack(float2 a, float2 b)
 [numthreads(8, 8, 1)]
 void Evolve(uint3 id : SV_DispatchThreadID)
 {
+    id.z += _CascadeFirst;
     float2 k = WaveVector(id.xy, _CascadeShape[id.z].z);
     float kLength = length(k);
     float4 spectrum = _Spectrum[id];
@@ -233,6 +239,7 @@ uint Reverse(uint value)
 [numthreads(SIZE, 1, 1)]
 void FFTRows(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 {
+    group.z += _CascadeFirst;
     uint3 texel = uint3(thread.x, group.y, group.z);
     _SharedA[Reverse(thread.x)] = _BufferA[texel];
     _SharedB[Reverse(thread.x)] = _BufferB[texel];
@@ -244,6 +251,7 @@ void FFTRows(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 [numthreads(SIZE, 1, 1)]
 void FFTColumns(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 {
+    group.z += _CascadeFirst;
     uint3 texel = uint3(group.y, thread.x, group.z);
     _SharedA[Reverse(thread.x)] = _BufferA[texel];
     _SharedB[Reverse(thread.x)] = _BufferB[texel];
@@ -255,6 +263,7 @@ void FFTColumns(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 [numthreads(8, 8, 1)]
 void Assemble(uint3 id : SV_DispatchThreadID)
 {
+    id.z += _CascadeFirst;
     // The spectrum is centred on texel SIZE / 2, which shifts every result by (-1)^(x + y).
     float sign = ((id.x + id.y) & 1) ? -1.0 : 1.0;
     float4 a = _BufferA[id] * sign;
@@ -265,7 +274,8 @@ void Assemble(uint3 id : SV_DispatchThreadID)
     float dxz = chop * a.w;
     float jacobian = (1.0 + dxx) * (1.0 + dzz) - dxz * dxz;
     _Displacement[id] = float4(chop * a.x, a.z, chop * a.y, jacobian);
-    _Derivatives[id] = float4(b.xy / (1.0 + abs(float2(dxx, dzz))), dxx, dzz);
+    float2 slope = b.xy / (1.0 + abs(float2(dxx, dzz)));
+    _Derivatives[id] = float4(slope, slope * slope);
 }
 
 // Foam grows where the Jacobian is below the whitecap value of the cascade and decays everywhere. It drifts with the
@@ -273,10 +283,15 @@ void Assemble(uint3 id : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void Foam(uint3 id : SV_DispatchThreadID)
 {
+    id.z += _CascadeFirst;
     float size = _CascadeShape[id.z].z;
     float4 foam = _CascadeFoam[id.z];
-    float2 uv = (id.xy + 0.5) / SIZE - _FoamDrift.xy / size;
-    float2 streak = _FoamDrift.zw / SIZE;
+    // The drift and the wind are world XZ vectors. They turn with the tile of the cascade.
+    float2 turn = _CascadeTurn[id.z].xy;
+    float2 drift = float2(turn.x * _FoamDrift.x - turn.y * _FoamDrift.y, turn.y * _FoamDrift.x + turn.x * _FoamDrift.y);
+    float2 wind = float2(turn.x * _FoamDrift.z - turn.y * _FoamDrift.w, turn.y * _FoamDrift.z + turn.x * _FoamDrift.w);
+    float2 uv = (id.xy + 0.5) / SIZE - drift / size;
+    float2 streak = wind / SIZE;
     float previous = _FoamPrevious.SampleLevel(sampler_linear_repeat, float3(uv, id.z), 0);
     float along = 0.5 * (_FoamPrevious.SampleLevel(sampler_linear_repeat, float3(uv + streak, id.z), 0) +
         _FoamPrevious.SampleLevel(sampler_linear_repeat, float3(uv - streak, id.z), 0));

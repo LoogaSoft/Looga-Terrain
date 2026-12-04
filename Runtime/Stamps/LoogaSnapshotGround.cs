@@ -108,6 +108,17 @@ namespace LoogaSoft.Terrain.Stamps
             KeptTiles.Clear();
         }
 
+#if UNITY_EDITOR
+        // A script reload or the editor exit releases all tiles (8 MB each), also the tiles of a prefetch or a read that no
+        // build kept: else the reload leaks them. The rock face queue calls it after its worker builds ended.
+        [UnityEditor.InitializeOnLoadMethod]
+        private static void ReleaseTilesBeforeUnload()
+        {
+            Geology.LoogaRockFace.ReleaseBeforeUnload -= KeptTiles.Clear;
+            Geology.LoogaRockFace.ReleaseBeforeUnload += KeptTiles.Clear;
+        }
+#endif
+
         private struct Tile
         {
             public Vector3 Position;

@@ -309,7 +309,7 @@ namespace LoogaSoft.Terrain.Geology
             if (!GeneratedReloadHandover.TryTake(ReloadKey, out ReloadState state)) return false;
             var root = GeneratedReloadHandover.Find<GameObject>(state.Root);
             var mesh = GeneratedReloadHandover.Find<Mesh>(state.Mesh);
-            if (!GeneratedReloadHandover.CanAdopt || state.Root != 0 && (!root || !mesh))
+            if (!GeneratedReloadHandover.CanAdoptFor(this) || state.Root != 0 && (!root || !mesh))
             {
                 if (root && root.TryGetComponent(out MeshCollider meshCollider) && meshCollider.sharedMesh)
                 {

@@ -41,10 +41,12 @@ TEXTURE2D_ARRAY(_LoogaOceanDerivatives);
 SAMPLER(sampler_LoogaOceanDerivatives);
 TEXTURE2D_ARRAY(_LoogaOceanFoam);
 SAMPLER(sampler_LoogaOceanFoam);
-// x = cascade count (0 = no ocean waves), y = texels along each side of a cascade tile.
+// x = cascade count (0 = no ocean waves), y = texels along each side of a cascade tile, z = 1 to break the tile repeat.
 float4 _LoogaOceanParams;
 // For each cascade: x = 1 / tile size, y = displacement scale, z = normal scale, w = tile size in meters.
 float4 _LoogaOceanCascades[4];
+// For each cascade: xy = cosine and sine of the turn of the tile in world XZ, zw = tile offset of the second sample.
+float4 _LoogaOceanCascadeTurn[4];
 // xy = wind direction (unit vector in world XZ), zw = total wind drift of the foam in world XZ, in meters.
 float4 _LoogaOceanWind;
 // _LoogaOceanGrid (LoogaShoreSwash.hlsl): inside its radius the near grid draws the water and the surface
@@ -68,6 +70,12 @@ static const float CurrentFoamClumps = 0.3;
 // sharpens the blend between the cells.
 static const float HexFoamCells = 0.6;
 static const float HexFoamSharpness = 4.0;
+// Far flow layer: its size doubles each time the view distance doubles past this distance, in meters.
+static const float FarFlowDistance = 150.0;
+// The far flow pattern moves this share of its size in each flow cycle, within these cycle limits in seconds. A short
+// cycle on a large pattern faded it in place before it had moved, so far water looked still.
+static const float FarFlowTravel = 0.3;
+static const float2 FarFlowCycle = float2(2.0, 40.0);
 // Cell size of the noise that shifts the flow phase over the surface, in meters.
 static const float FlowJitterSize = 48.0;
 // Flow cycle of the current foam detail in seconds, and the contrast of the detail.
@@ -90,6 +98,7 @@ CBUFFER_START(UnityPerMaterial)
     float _OceanCrestHeight;
     float _OceanFoam;
     float _OceanNormalFalloff;
+    float _OceanSlopeVariance;
     float _OceanFoamFalloff;
     float _ShoreWaveHeight;
     float _ShoreWavePeriod;
@@ -129,6 +138,8 @@ CBUFFER_START(UnityPerMaterial)
     float _DetailFadeDistance;
     float _FarDetail;
     float _FarDetailScale;
+    float _FarFlow;
+    float _FarFlowSpeed;
     float _SlickSize;
     float _SlickStrength;
     float _WaveWarp;
@@ -145,6 +156,13 @@ CBUFFER_START(UnityPerMaterial)
     float _ScreenReflection;
     float _SunStrength;
     float _FresnelNormalFlatten;
+    float _FresnelPower;
+    float _FresnelMax;
+    float _NormalAA;
+    float _NormalAALimit;
+    float _ScreenReflectionDetail;
+    float _ScreenReflectionDistortion;
+    float _ReflectionLimit;
     half4 _SSSColor;
     float _SSSStrength;
     float _SSSPower;
@@ -774,6 +792,66 @@ PlungeWave PlungeWaveAt(float2 grid, float footprint)
     return wave;
 }
 
+// Smooth value noise from 0 to 1 with cells of one unit. The integer hash keeps its precision at large world
+// coordinates.
+float OceanBlendNoise(float2 position)
+{
+    float2 cell = floor(position);
+    float2 f = position - cell;
+    f = f * f * (3 - 2 * f);
+    uint2 c = (uint2)(int2)cell;
+    uint4 h = uint4(c.x, c.x + 1, c.x, c.x + 1) * 0x8da6b343u ^ uint4(c.y, c.y, c.y + 1, c.y + 1) * 0xd8163841u;
+    h = (h ^ (h >> 16)) * 0x7feb352du;
+    h = (h ^ (h >> 15)) * 0x846ca68bu;
+    h ^= h >> 16;
+    float4 v = (h & 0xFFFFFF) / 16777215.0;
+    return lerp(lerp(v.x, v.y, f.x), lerp(v.z, v.w, f.x), f.y);
+}
+
+// Sample positions of a cascade at a world point. Each cascade tile turns by its own angle (LoogaOceanWaves turns the
+// wind of its spectrum the other way), so the tile grids of the cascades do not line up. A second sample, offset in
+// the tile, mixes in by a world noise of a few tiles, so the repeat of one tile breaks up. The weights keep the
+// variance of zero-mean fields (histogram-preserving blend, Heitz and Neyret 2018).
+struct OceanTaps
+{
+    float2 uvA;
+    float2 uvB;
+    // Weights of the two samples. Zero-mean fields use them as they are, positive fields use weight / norm.
+    float weightA;
+    float weightB;
+    float norm;
+};
+
+OceanTaps OceanTapsAt(float2 grid, int cascade)
+{
+    float4 turn = _LoogaOceanCascadeTurn[cascade];
+    float4 info = _LoogaOceanCascades[cascade];
+    OceanTaps taps;
+    taps.uvA = float2(turn.x * grid.x - turn.y * grid.y, turn.y * grid.x + turn.x * grid.y) * info.x;
+    taps.uvB = taps.uvA + turn.zw;
+    float b = _LoogaOceanParams.z > 0.5 ?
+        smoothstep(0.3, 0.7, OceanBlendNoise(grid * (info.x / 3.1) + cascade * 17.3)) : 0;
+    float a = 1 - b;
+    taps.norm = rsqrt(a * a + b * b);
+    taps.weightA = a * taps.norm;
+    taps.weightB = b * taps.norm;
+    return taps;
+}
+
+// A vector in the turned tile of a cascade, in world XZ.
+float2 OceanTileToWorld(float2 value, int cascade)
+{
+    float4 turn = _LoogaOceanCascadeTurn[cascade];
+    return float2(turn.x * value.x + turn.y * value.y, turn.x * value.y - turn.y * value.x);
+}
+
+// A world XZ vector in the turned tile of a cascade.
+float2 OceanWorldToTile(float2 value, int cascade)
+{
+    float4 turn = _LoogaOceanCascadeTurn[cascade];
+    return float2(turn.x * value.x - turn.y * value.y, turn.y * value.x + turn.x * value.y);
+}
+
 // Ocean displacement at a vertex. Each cascade reads the mip level whose texels are about one vertex
 // spacing wide, so the mesh moves only with the waves that its vertices resolve. A wider texel blurs the
 // crests and makes them round. Each cascade fades in shallow water with its own depth weight.
@@ -786,9 +864,20 @@ float3 OceanDisplacement(float2 grid, float spacing, float depth)
         [branch] if (cascade < _LoogaOceanParams.x && info.y > 0)
         {
             float mip = max(0, log2(spacing * _LoogaOceanParams.y * info.x));
-            displacement += SAMPLE_TEXTURE2D_ARRAY_LOD(_LoogaOceanDisplacement,
-                sampler_LoogaOceanDisplacement, grid * info.x, cascade, mip).xyz *
-                (info.y * OceanDepthWeight(depth, info.w));
+            OceanTaps taps = OceanTapsAt(grid, cascade);
+            float3 tileDisplacement = 0;
+            [branch] if (taps.weightA > 0.001)
+            {
+                tileDisplacement += SAMPLE_TEXTURE2D_ARRAY_LOD(_LoogaOceanDisplacement, sampler_LoogaOceanDisplacement,
+                    taps.uvA, cascade, mip).xyz * taps.weightA;
+            }
+            [branch] if (taps.weightB > 0.001)
+            {
+                tileDisplacement += SAMPLE_TEXTURE2D_ARRAY_LOD(_LoogaOceanDisplacement, sampler_LoogaOceanDisplacement,
+                    taps.uvB, cascade, mip).xyz * taps.weightB;
+            }
+            tileDisplacement.xz = OceanTileToWorld(tileDisplacement.xz, cascade);
+            displacement += tileDisplacement * (info.y * OceanDepthWeight(depth, info.w));
         }
     }
     return displacement;
@@ -845,6 +934,22 @@ void OceanGridClip(float2 grid, float4 positionCS, float waterHeight, float2 wel
     {
         clip(inside ? -1 : 1);
     }
+}
+
+// Share of the near grid radius over which the waves calm at the handover, on each side of the radius.
+static const float GridHandoverBand = 0.15;
+
+// Share of the wave displacement at the handover between the near grid and the surface mesh. The two meshes resolve
+// different waves, so their edges at the radius moved apart and opened gaps. Both calm to the rest surface at the
+// radius and meet there: the grid over its outer band, the surface mesh over a band just outside the radius that is
+// at least two vertex spacings wide, so its long triangles across the radius also arrive calm.
+float OceanGridHandoverCalm(float2 grid, float spacing)
+{
+    if (_LoogaOceanGrid.w <= 0) return 1;
+    float radius = max(_LoogaOceanGrid.z, 1.0);
+    float distanceToCentre = distance(grid, _LoogaOceanGrid.xy);
+    if (_OceanGridMesh > 0.5) return 1 - smoothstep(radius * (1 - GridHandoverBand), radius, distanceToCentre);
+    return smoothstep(radius, radius + max(radius * GridHandoverBand, 2 * spacing), distanceToCentre);
 }
 
 Varyings BodyVertex(Attributes input)
@@ -912,6 +1017,12 @@ Varyings BodyVertex(Attributes input)
     float weldCalm = WeldDisplacementCalm(WeldLipDistance(WaterWeld(grid)));
     offset *= weldCalm;
     vertexShoreHeight *= weldCalm;
+    #if defined(_OCEAN_WAVES)
+    // At the near grid radius both meshes calm to the rest surface, so their cut edges meet without a gap.
+    float handoverCalm = OceanGridHandoverCalm(grid, spacing);
+    offset *= handoverCalm;
+    vertexShoreHeight *= handoverCalm;
+    #endif
     positionWS += offset;
 
     output.positionWS = positionWS;
@@ -1004,6 +1115,31 @@ float2 FastDetailSlope(float2 grid, FastPhases phases, float2 drift, float size,
     return slope;
 }
 
+// One size of the far flow layer, with a flow cycle that fits the size (FarFlowTravel).
+float2 FarFlowOctave(float2 grid, float2 flow, float time, float size, float strength)
+{
+    float cycle = clamp(FarFlowTravel * size / max(length(flow), 0.01), FarFlowCycle.x, FarFlowCycle.y);
+    FlowPhases phases = GetFlowPhases(flow, grid, time, cycle);
+    return FlowDetailSlope(grid, phases, 0, size, strength, 1.13);
+}
+
+// Far flow layer: a large copy of detail A that doubles its size each time the view distance doubles past
+// FarFlowDistance, so it stays about the same size on the screen. Two sizes blend by the distance. It moves with the
+// flow times the Far Flow Speed scale.
+float2 FarFlowSlope(float2 grid, float2 flow, float time, float distance, float strength)
+{
+    float octave = log2(max(distance / FarFlowDistance, 1));
+    float size = _DetailSizeA * _FarDetailScale * exp2(floor(octave));
+    float2 farFlow = flow * _FarFlowSpeed;
+    float2 slope = FarFlowOctave(grid, farFlow, time, size, strength);
+    float blend = frac(octave);
+    [branch] if (blend > 0.01)
+    {
+        slope = lerp(slope, FarFlowOctave(grid, farFlow, time, size * 2, strength), blend);
+    }
+    return slope;
+}
+
 // Smooth large-scale offsets, -1 to 1, from two turned samples of the foam mask.
 float2 WaveWarp(float2 grid)
 {
@@ -1048,11 +1184,63 @@ half3 WaveNormal(float2 grid, float time, float strength, float calm, out float 
 // weight, like the vertices. The slopes fade only at the water edge, so shallow water keeps its ripples.
 // The gradients come from the grid once, so the samples in the cascade branch need no derivatives of their
 // own.
-half3 OceanNormal(float2 grid, float strength, float weight, float depth, out float crest, out float foam)
+// Cubic B-spline weights for the texel fraction a (GodotOceanWaves, after GPU Gems 2, chapter 20).
+float4 CubicWeights(float a)
+{
+    float a2 = a * a;
+    float a3 = a2 * a;
+    return float4(-a3 + 3 * a2 - 3 * a + 1, 3 * a3 - 6 * a2 + 4, -3 * a3 + 3 * a2 + 3 * a + 1, a3) / 6;
+}
+
+// Foam of one cascade, read as GodotOceanWaves reads it. Where a texel covers more than 0.1 m, the read is bicubic.
+// Where the texels are dense, the read is bilinear. The mips stay, so far foam does not alias.
+float OceanFoamAt(float2 uv, int cascade, float2 uvDx, float2 uvDy, float texelsPerMetre)
+{
+    float bilinear = SAMPLE_TEXTURE2D_ARRAY_GRAD(_LoogaOceanFoam, sampler_LoogaOceanFoam, uv, cascade, uvDx, uvDy).r;
+    float share = min(1, texelsPerMetre * 0.1);
+    float foam = bilinear;
+    [branch] if (share < 1)
+    {
+        float size = _LoogaOceanParams.y;
+        float2 texel = uv * size + 0.5;
+        float2 fraction = frac(texel);
+        float4 wx = CubicWeights(fraction.x);
+        float4 wy = CubicWeights(fraction.y);
+        float4 g = float4(wx.xz + wx.yw, wy.xz + wy.yw);
+        float4 h = (float4(wx.yw, wy.yw) / g + float2(-1.5, 0.5).xyxy + floor(texel).xxyy) / size;
+        float2 w = g.xz / (g.xz + g.yw);
+        float bicubic = lerp(
+            lerp(SAMPLE_TEXTURE2D_ARRAY_GRAD(_LoogaOceanFoam, sampler_LoogaOceanFoam, h.yw, cascade, uvDx, uvDy).r,
+                SAMPLE_TEXTURE2D_ARRAY_GRAD(_LoogaOceanFoam, sampler_LoogaOceanFoam, h.xw, cascade, uvDx, uvDy).r,
+                w.x),
+            lerp(SAMPLE_TEXTURE2D_ARRAY_GRAD(_LoogaOceanFoam, sampler_LoogaOceanFoam, h.yz, cascade, uvDx, uvDy).r,
+                SAMPLE_TEXTURE2D_ARRAY_GRAD(_LoogaOceanFoam, sampler_LoogaOceanFoam, h.xz, cascade, uvDx, uvDy).r,
+                w.x),
+            w.y);
+        foam = lerp(bicubic, bilinear, share);
+    }
+    return foam;
+}
+
+// Fresnel of GodotOceanWaves (after the 'Atlas' GDC talk) for its material roughness of 0.65. Its foam roughness
+// uses this value.
+half GodotFresnel(half3 normal, half3 view)
+{
+    const half roughness = 0.65;
+    half nv = saturate(dot(normal, view));
+    return lerp(pow(1 - nv, 5 * exp(-2.69 * roughness)) / (1 + 22.7 * pow(roughness, 1.5)), 1, 0.02);
+}
+
+// Ocean normal from all cascades. fade (0 to 1) scales the slopes with the distance. variance is the slope variance
+// that the normal lost to the mips and to the fade (sum of both axes). The light lobe takes it back (LEAN mapping;
+// Bruneton, Neyret and Holzschuch 2010), so far waves stay visible as a wider highlight and not as a flat mirror.
+half3 OceanNormal(float2 grid, float strength, float fade, float weight, float depth, out float crest, out float foam,
+    out float variance)
 {
     float2 slope = 0;
     float height = 0;
     foam = 0;
+    variance = 0;
     float2 gridDx = ddx(grid);
     float2 gridDy = ddy(grid);
     [unroll] for (int cascade = 0; cascade < 4; cascade++)
@@ -1060,21 +1248,45 @@ half3 OceanNormal(float2 grid, float strength, float weight, float depth, out fl
         float4 info = _LoogaOceanCascades[cascade];
         [branch] if (cascade < _LoogaOceanParams.x)
         {
-            float2 uv = grid * info.x;
-            float2 uvDx = gridDx * info.x;
-            float2 uvDy = gridDy * info.x;
+            OceanTaps taps = OceanTapsAt(grid, cascade);
+            float2 uvDx = OceanWorldToTile(gridDx, cascade) * info.x;
+            float2 uvDy = OceanWorldToTile(gridDy, cascade) * info.x;
             float depthWeight = OceanDepthWeight(depth, info.w);
-            slope += SAMPLE_TEXTURE2D_ARRAY_GRAD(_LoogaOceanDerivatives, sampler_LoogaOceanDerivatives, uv,
-                cascade, uvDx, uvDy).xy * info.z;
-            height += SAMPLE_TEXTURE2D_ARRAY_GRAD(_LoogaOceanDisplacement, sampler_LoogaOceanDisplacement,
-                uv, cascade, uvDx, uvDy).y * (info.y * depthWeight);
-            foam += SAMPLE_TEXTURE2D_ARRAY_GRAD(_LoogaOceanFoam, sampler_LoogaOceanFoam, uv, cascade, uvDx,
-                uvDy).r * depthWeight;
+            float texelsPerMetre = _LoogaOceanParams.y * info.x;
+            // The squared slopes (zw) blend with the squared weights, so the blend keeps their mean.
+            float4 derivatives = 0;
+            float waveHeight = 0;
+            float cascadeFoam = 0;
+            [branch] if (taps.weightA > 0.001)
+            {
+                float4 tap = SAMPLE_TEXTURE2D_ARRAY_GRAD(_LoogaOceanDerivatives, sampler_LoogaOceanDerivatives,
+                    taps.uvA, cascade, uvDx, uvDy);
+                derivatives += float4(tap.xy * taps.weightA, tap.zw * (taps.weightA * taps.weightA));
+                waveHeight += SAMPLE_TEXTURE2D_ARRAY_GRAD(_LoogaOceanDisplacement, sampler_LoogaOceanDisplacement,
+                    taps.uvA, cascade, uvDx, uvDy).y * taps.weightA;
+                cascadeFoam += OceanFoamAt(taps.uvA, cascade, uvDx, uvDy, texelsPerMetre) * taps.weightA / taps.norm;
+            }
+            [branch] if (taps.weightB > 0.001)
+            {
+                float4 tap = SAMPLE_TEXTURE2D_ARRAY_GRAD(_LoogaOceanDerivatives, sampler_LoogaOceanDerivatives,
+                    taps.uvB, cascade, uvDx, uvDy);
+                derivatives += float4(tap.xy * taps.weightB, tap.zw * (taps.weightB * taps.weightB));
+                waveHeight += SAMPLE_TEXTURE2D_ARRAY_GRAD(_LoogaOceanDisplacement, sampler_LoogaOceanDisplacement,
+                    taps.uvB, cascade, uvDx, uvDy).y * taps.weightB;
+                cascadeFoam += OceanFoamAt(taps.uvB, cascade, uvDx, uvDy, texelsPerMetre) * taps.weightB / taps.norm;
+            }
+            slope += OceanTileToWorld(derivatives.xy, cascade) * info.z;
+            variance += info.z * info.z * max(0, derivatives.z + derivatives.w - fade * fade * dot(derivatives.xy,
+                derivatives.xy));
+            height += waveHeight * (info.y * depthWeight);
+            foam += cascadeFoam * depthWeight;
         }
     }
     crest = clamp(height * weight / max(_OceanCrestHeight, 0.01), -1, 1);
     foam *= saturate(weight);
-    slope *= weight * strength * saturate(depth / max(_OceanRippleDepth, 0.01));
+    float scale = weight * strength * saturate(depth / max(_OceanRippleDepth, 0.01));
+    slope *= scale * fade;
+    variance *= scale * scale;
     return normalize(half3(-slope.x, 1, -slope.y));
 }
 
@@ -1087,10 +1299,11 @@ float WindSlickAt(float2 grid)
     return smoothstep(0.3, 0.7, mask);
 }
 
-// The slicks drift with the wind on still water and with the flow on moving water.
-float WindSlick(float2 grid, float2 flow, float fast, float time)
+// The slicks move with the flow. On the ocean they also drift with the wind. Inland they stay in place on still
+// water: a drift in one direction made the whole lake march one way.
+float WindSlick(float2 grid, float2 flow, float fast, float time, bool windDrift)
 {
-    float2 wind = float2(0.7, 0.4) * time * (1 - fast);
+    float2 wind = windDrift ? float2(0.7, 0.4) * time * (1 - fast) : 0;
     FlowPhases phases = GetFlowPhases(flow, grid, time, max(_FlowCycle, 0.1) * 6);
     return WindSlickAt(grid + wind - phases.offset0) * phases.weight0 +
         WindSlickAt(grid + wind - phases.offset1) * phases.weight1;
@@ -1428,6 +1641,8 @@ struct WaterLightInput
     half3 normal;
     half3 reflectionNormal;
     half3 fresnelNormal;
+    // Normal of the screen-space reflection ray: the mirror normal with less small detail.
+    half3 traceNormal;
     // The scene behind, refracted, and the length of the light path through the water in meters.
     float2 refractedUV;
     float path;
@@ -1466,7 +1681,8 @@ half3 WaterLight(WaterLightInput input, Light light, half3 sun)
     half3 reflection = GlossyEnvironmentReflection(reflectDir, input.positionWS, input.perceptualRoughness, 1,
         input.screenUV);
     const half f0 = 0.02;
-    half fresnel = f0 + (1 - f0) * pow(1 - saturate(dot(input.fresnelNormal, input.view)), 5);
+    half fresnel = min(f0 + (1 - f0) * pow(1 - saturate(dot(input.fresnelNormal, input.view)), _FresnelPower),
+        _FresnelMax);
     // Screen-space reflection of the opaque scene. The probe reflection stays where the ray misses. No ray
     // is traced where the reflection is almost invisible: steep views (low Fresnel) and dense foam.
     // The screen reflection fades in above the limit, so the edge of the traced area does not show.
@@ -1475,11 +1691,17 @@ half3 WaterLight(WaterLightInput input, Light light, half3 sun)
     half visibleReflection = _ScreenReflection * fresnel * (1 - input.foam);
     [branch] if (_LoogaWaterHiZSize.w > 0 && visibleReflection > MinimumScreenReflection && input.planar < 1)
     {
-        float3 screenHit = TraceScreenReflection(input.positionWS, reflectDir);
+        half3 traceDir = reflect(-input.view, input.traceNormal);
+        traceDir.y = abs(traceDir.y);
+        float3 screenHit = TraceScreenReflection(input.positionWS, traceDir);
         [branch] if (screenHit.z > 0)
         {
+            // The detail that the ray did not follow distorts the mirrored image, as on a planar mirror.
+            half3 detailTilt = input.reflectionNormal - input.traceNormal;
+            float3 tilt = mul((float3x3)UNITY_MATRIX_V, float3(detailTilt.x, 0, detailTilt.z));
+            float2 hitUV = saturate(screenHit.xy + tilt.xy * _ScreenReflectionDistortion);
             half fadeIn = saturate(visibleReflection / MinimumScreenReflection - 1);
-            reflection = lerp(reflection, SampleSceneColor(screenHit.xy),
+            reflection = lerp(reflection, SampleSceneColor(hitUV),
                 screenHit.z * _ScreenReflection * fadeIn * (1 - input.foamArea * 0.6));
         }
     }
@@ -1493,6 +1715,16 @@ half3 WaterLight(WaterLightInput input, Light light, half3 sun)
         reflection = lerp(reflection, mirrored, input.planar * (1 - input.foamArea * 0.6));
     }
     reflection *= _ReflectionStrength;
+    [branch] if (_ReflectionLimit > 0)
+    {
+        // Soft limit: the reflection is unchanged up to half the limit and rolls off toward the limit above it.
+        half limit = _ReflectionLimit * max(Luminance(SampleSH(half3(0, 1, 0))), 1e-3);
+        half knee = 0.5 * limit;
+        half luminance = Luminance(reflection);
+        half rolled = luminance <= knee ? luminance :
+            knee + (limit - knee) * (1 - exp(-(luminance - knee) / (limit - knee)));
+        reflection *= rolled / max(luminance, 1e-4);
+    }
     half3 color = lerp(refracted, reflection, fresnel * input.gloss);
     color += SunSpecular(input.reflectionNormal, input.view, light, input.perceptualRoughness, f0) *
         (_SunStrength * input.gloss);
@@ -1530,7 +1762,13 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
     float far = saturate(distance / max(_DetailFadeDistance, 1));
     float2 flow = input.flow;
     float fast = max(saturate(length(flow) / max(_FastSpeed, 0.01)), input.regime.x * _RegimeTurbulence);
-    float slickMask = WindSlick(grid, flow, fast, time);
+    // The ocean waves give every slope from their spectra, so the ocean path has no tiling detail
+    // normals. Their fixed patterns made the sea look lumpy.
+    bool oceanWaves = false;
+    #if defined(_OCEAN_WAVES)
+    oceanWaves = _LoogaOceanParams.x > 0;
+    #endif
+    float slickMask = WindSlick(grid, flow, fast, time, oceanWaves);
     // Toward the brink of a welded fall the waves calm, the same on the body and on the sheet.
     float normalCalm = WeldNormalCalm(input.lipDistance);
     float displacementCalm = WeldDisplacementCalm(input.lipDistance);
@@ -1542,24 +1780,28 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
     FastPhases phases = GetFastPhases(flow, grid, time, cycle, _DetailSizeA);
     float slick = lerp(1 - _SlickStrength, 1, slickMask);
     float detailFade = lerp(1, _FarDetail, far) * lerp(1, _FastNormal, fast) * slick;
-    // The ocean waves give every slope from their spectra, so the ocean path has no tiling detail
-    // normals. Their fixed patterns made the sea look lumpy.
-    bool oceanWaves = false;
-    #if defined(_OCEAN_WAVES)
-    oceanWaves = _LoogaOceanParams.x > 0;
-    #endif
     float2 slope = 0;
     [branch] if (!oceanWaves)
     {
-        float4 drift = _DetailDrift * time * (1 - fast);
-        slope = FastDetailSlope(grid, phases, drift.xy, _DetailSizeA, _DetailStrengthA, 0);
-        slope += FastDetailSlope(grid, phases, drift.zw, _DetailSizeB, _DetailStrengthB, 0.61);
-        // Far away the near layers blend into the large copy of layer A.
+        // The two layers drift in opposite directions at the same speed (half the difference of their drifts), so
+        // the ripples change in place and the surface has no net drift. On fast water only the flow moves them.
+        float2 drift = 0.5 * (_DetailDrift.xy - _DetailDrift.zw) * time * (1 - fast);
+        slope = FastDetailSlope(grid, phases, drift, _DetailSizeA, _DetailStrengthA, 0);
+        slope += FastDetailSlope(grid, phases, -drift, _DetailSizeB, _DetailStrengthB, 0.61);
+        // Far away the near layers blend into the large copy of layer A, or into the far flow layer, which keeps its
+        // own strength and moves visibly downstream.
         float farBlend = smoothstep(0.1, 0.8, far);
-        float2 farSlope = FastDetailSlope(grid, phases, drift.xy, _DetailSizeA * _FarDetailScale,
-            _DetailStrengthA, 1.13);
-        slope = lerp(slope, farSlope, farBlend);
-        slope *= detailFade;
+        [branch] if (_FarFlow > 0)
+        {
+            float2 farSlope = FarFlowSlope(grid, flow, time, distance, _FarFlow) * lerp(1, _FastNormal, fast) * slick;
+            slope = lerp(slope * detailFade, farSlope, farBlend);
+        }
+        else
+        {
+            float2 farSlope = FastDetailSlope(grid, phases, drift, _DetailSizeA * _FarDetailScale,
+                _DetailStrengthA, 1.13);
+            slope = lerp(slope, farSlope, farBlend) * detailFade;
+        }
         // The large layers move at the full flow speed over a longer cycle.
         FastPhases macroPhases = GetFastPhases(flow, grid, time, cycle * 2, _MacroSize);
         slope += FastDetailSlope(grid, macroPhases, 0, _MacroSize, _MacroStrength, -0.43) *
@@ -1577,6 +1819,8 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
     // Height of the water at the pixel above the interpolated mesh, in meters (see the edge lift).
     float edgeHeight = 0;
     float waveStrength = lerp(1, _FarWaveNormal, smoothstep(0.1, 0.8, far)) * lerp(0.6, 1, slickMask);
+    // Ocean slope variance that the normal lost (see OceanNormal). 0 off the ocean path.
+    float oceanVariance = 0;
     float waveWeight = FlowWaveWeight(flow, input.regime.x) * normalCalm;
     half3 waveNormal;
     #if defined(_OCEAN_WAVES)
@@ -1585,8 +1829,8 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
         // The slopes fade with the distance to a small share, and the whitecaps fade too.
         float oceanFade = lerp(0.015, 1, exp(-_OceanNormalFalloff * distance));
         float cascadeFoam;
-        waveNormal = OceanNormal(grid, oceanFade * lerp(0.6, 1, slickMask) * _OceanNormalStrength,
-            waveWeight * _OceanHeight, OceanWaterDepth(grid), crestHeight, cascadeFoam);
+        waveNormal = OceanNormal(grid, lerp(0.6, 1, slickMask) * _OceanNormalStrength, oceanFade,
+            waveWeight * _OceanHeight, OceanWaterDepth(grid), crestHeight, cascadeFoam, oceanVariance);
         oceanCoverage = smoothstep(0, 1, 0.75 * cascadeFoam) * exp(-_OceanFoamFalloff * distance) *
             _OceanFoam;
         // The shore waves add their slope, their height to the crest light and their surf foam.
@@ -1615,11 +1859,14 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
     else
     {
         waveNormal = WaveNormal(grid, time, waveStrength, waveWeight, crestHeight);
-        crestFoamHeight = crestHeight;
+        // Inland water has no foam on the wave crests: lake waves are too small to break, and the white crests
+        // marched over the whole lake in one direction. Its foam comes from the shores, the contacts, the inflows
+        // and the falls.
+        crestFoamHeight = -1;
     }
     #else
     waveNormal = WaveNormal(grid, time, waveStrength, waveWeight, crestHeight);
-    crestFoamHeight = crestHeight;
+    crestFoamHeight = -1;
     #endif
     float2 waveSlope = waveNormal.xz / max(waveNormal.y, 0.2);
     // The waves that run out from the plunge of a fall tilt the surface and carry surf foam.
@@ -1637,6 +1884,12 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
             (1 - smoothstep(BoilFadeStart, BoilFadeEnd, distance));
     }
     half3 normal = normalize(float3(waveSlope.x + slope.x, 1, waveSlope.y + slope.y));
+    // Normal variance across the pixel footprint (screen-space derivatives), as GGX alpha^2. The ocean path has
+    // its own slope variance.
+    float3 normalDx = ddx(normal);
+    float3 normalDy = ddy(normal);
+    float normalVariance = oceanWaves ? 0 : min(2 * _NormalAA * (dot(normalDx, normalDx) + dot(normalDy, normalDy)),
+        _NormalAALimit * _NormalAALimit);
     // The ocean keeps its full normal for the Fresnel term, so the slopes facing the sky stay bright.
     half3 fresnelNormal = normalize(lerp(normal, waveNormal, oceanWaves ? 0 : _FresnelNormalFlatten));
 
@@ -1682,6 +1935,9 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
     half subFoam = 0;
     // Far away the detail becomes its average.
     half foamFar = smoothstep(0.2, 1, distance / max(_FoamFadeDistance, 1));
+    // Share of the foam with the Looga detail look, 0 to 1. The rest has the flat look of GodotOceanWaves, which
+    // has no foam texture. The sea foam has the flat look, except in a current and in the rush before a brink.
+    half detailLook = oceanWaves ? 0 : 1;
     [branch] if (coverage > 0.003 && oceanWaves)
     {
         // On the ocean the shore and contact foam rides the water surface, which moves up the shore with
@@ -1695,7 +1951,9 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
         {
             foamDetail = lerp(foamDetail, CurrentFoamDetail(grid, currentPhases), streak);
         }
-        foam = lerp(FoamFromDetail(foamDetail, coverage), coverage * 0.6, foamFar);
+        detailLook = max(streak, saturate(rush));
+        // The flat foam is the coverage itself. The detail texture is rank-equalized, so its mean is the coverage.
+        foam = lerp(coverage, lerp(FoamFromDetail(foamDetail, coverage), coverage * 0.6, foamFar), detailLook);
         float2 subGrid = grid - view.xz / max(view.y, 0.25) * _SubFoamDepth;
         half subDetail = SAMPLE_TEXTURE2D_BIAS(_FoamDetailMap, sampler_FoamDetailMap,
             Rotate(subGrid, 1.21) / (_FoamDetailSize * 1.7), 2).r;
@@ -1709,7 +1967,8 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
                 currentPhases.weight1;
             subDetail = lerp(subDetail, flowing, streak);
         }
-        subFoam = saturate((subDetail - 1 + coverage * 1.2) / 0.5) * coverage * _SubFoam;
+        // GodotOceanWaves has no foam under the surface. Only foam with the detail look keeps it.
+        subFoam = saturate((subDetail - 1 + coverage * 1.2) / 0.5) * coverage * _SubFoam * detailLook;
     }
     else if (coverage > 0.003)
     {
@@ -1752,18 +2011,8 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
         subFoam = saturate((subDetail - 1 + coverage * 1.2) / 0.5) * coverage * _SubFoam;
     }
     #if defined(_OCEAN_WAVES)
-    // Whitecaps: the shapes come from the cascade foam, the look from the shared foam detail. Far away the
-    // foam is its coverage. The detail drifts with the foam. Bubbles under dense foam make the water below
-    // it light.
-    [branch] if (oceanCoverage > 0.003)
-    {
-        half4 whitecapDetail = FoamDetail(grid - _LoogaOceanWind.zw);
-        half coverageNow = saturate(oceanCoverage);
-        half whitecap = lerp(FoamFromDetail(whitecapDetail, coverageNow), coverageNow * 0.7, foamFar);
-        foamDetail.a = whitecap > foam ? whitecapDetail.a : foamDetail.a;
-        foam = max(foam, whitecap);
-        subFoam = max(subFoam, coverageNow * coverageNow * _SubFoam * 0.5);
-    }
+    // Whitecaps as GodotOceanWaves draws them: the coverage from the cascade foam is the foam, with no texture.
+    foam = max(foam, saturate(oceanCoverage));
     #endif
     // Rushing water before a brink is milky all through, near as far. Its white water is thin, so near the camera
     // the detail showed only a few bubbles, and the band was lighter only far away, where the foam is its average.
@@ -1788,6 +2037,7 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
     #endif
     half3 sun = light.color * (light.shadowAttenuation * light.distanceAttenuation);
     half3 ambient = SampleSH(litNormal);
+    half godotFresnel = GodotFresnel(litFresnelNormal, view);
 
     WaterLightInput lightInput;
     lightInput.positionWS = positionWS;
@@ -1803,20 +2053,32 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
     lightInput.subFoam = subFoam;
     // Light from the surface.
     float perceptualRoughness = 1 - lerp(_Smoothness, _FarSmoothness, far);
+    // The lost ocean slope variance widens the GGX lobe: alpha^2 = alpha0^2 + variance (Beckmann m^2 = 2 sigma^2 per
+    // axis, and the variance is the sum of both axes).
+    float ggxAlpha = perceptualRoughness * perceptualRoughness;
+    perceptualRoughness = sqrt(min(1, sqrt(ggxAlpha * ggxAlpha + _OceanSlopeVariance * oceanVariance +
+        normalVariance)));
     // Foam breaks up the reflection. Between the bubbles the water is rough and tilts in all directions,
     // so the mirror image there is blurred and distorted, and dense foam hides it.
     half foamArea = saturate(max(coverage, oceanCoverage)) * (1 - foamFar * 0.5);
-    lightInput.perceptualRoughness = lerp(perceptualRoughness, 0.5, foamArea);
-    half2 foamTilt = (foamDetail.rg - 0.5) * (foamArea * 0.6);
+    // GodotOceanWaves adds (1 - Fresnel) x foam to the roughness and keeps the reflection under the foam.
+    lightInput.perceptualRoughness = lerp(min(1, perceptualRoughness + (1 - godotFresnel) * foam),
+        lerp(perceptualRoughness, 0.5, foamArea), detailLook);
+    half2 foamTilt = (foamDetail.rg - 0.5) * (foamArea * 0.6 * detailLook);
     half3 reflectionNormal = normalize(half3(normal.x + foamTilt.x, normal.y, normal.z + foamTilt.y));
     #if defined(_WATER_FALL)
     reflectionNormal = RotateFromUp(reflectionNormal, input.up);
     #endif
     lightInput.reflectionNormal = reflectionNormal;
+    half3 traceUp = half3(0, 1, 0);
+    #if defined(_WATER_FALL)
+    traceUp = input.up;
+    #endif
+    lightInput.traceNormal = normalize(lerp(traceUp, reflectionNormal, _ScreenReflectionDetail));
     lightInput.foamArea = foamArea;
     lightInput.foam = foam;
     // Foam is matte: dense foam covers the reflection and the sun highlight of the water below it.
-    lightInput.gloss = 1 - saturate(foam * 1.5);
+    lightInput.gloss = lerp(1, 1 - saturate(foam * 1.5), detailLook);
     #if defined(_WATER_FALL)
     // On a sheet the planar mirror fades out smoothly as the water drops below the reflection plane.
     float planarOffset = abs(input.surfaceHeight - _LoogaPlanarReflectionParams.x);
@@ -1834,7 +2096,12 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
     half wrap = saturate((dot(litNormal, light.direction) + 0.5) / 1.5);
     half backLight = pow(saturate(dot(view, -light.direction)), 4) * (1 - foam) * _FoamTranslucency;
     half3 foamLit = _FoamColor.rgb * ((ambient + sun * wrap) * foamOcclusion + sun * backLight);
-    color = lerp(color, foamLit, foam);
+    half3 detailColor = lerp(color, foamLit, foam);
+    // GodotOceanWaves foam: the albedo and the diffuse light both mix to the foam colour, so thin foam is faint.
+    // Its diffuse foam light has no N dot L term and is scaled by 1 - Fresnel.
+    half3 flatColor = color * (1 - foam) +
+        _FoamColor.rgb * foam * (ambient + sun * ((1 - godotFresnel) * foam) * _FoamColor.rgb);
+    color = lerp(flatColor, detailColor, detailLook);
 
     // Foam floats on top, so it stays visible where the thin water at the edge fades out.
     // On a gentle beach a few centimeters of water are a meter of sand, so the foam fades only over the last
@@ -2494,6 +2761,7 @@ half3 ShadeFall(Varyings input, FallSurface fall)
     lightInput.normal = normal;
     lightInput.reflectionNormal = normal;
     lightInput.fresnelNormal = normal;
+    lightInput.traceNormal = normal;
     lightInput.refractedUV = fall.screenUV + fall.detail.xy * _FallRefraction * (1 - fall.aeration);
     // At the brink the sheet shows the same shallow water over the crest as the water beside it.
     // Past the brink, thin glassy water is a layer with air behind it, so the light path through it is short.

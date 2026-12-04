@@ -88,6 +88,12 @@ Shader "Looga/Rock Face"
         [Header(Generated Rock)]
         // Weathering from the masks of LoogaRockGenerator meshes. Turn this on only on materials of generated rocks.
         [ToggleUI] _RockMasks("Generated Rock Masks", Float) = 0
+        // Asset UV Textures only: the masks come from the vertex colors instead of UV2. Many vendor rocks bake ambient
+        // occlusion into red and curvature into green. Curvature gives the edge and ridge, occlusion gives the crevice.
+        [ToggleUI] _AssetVertexMasks("Masks From Vertex Colors (R AO, G Curvature)", Float) = 0
+        // Gain of the vertex color masks: x on the occlusion (crevice), y on the curvature (edge). Vendor materials
+        // often amplify weak baked masks.
+        _AssetVertexMaskGain("Vertex Mask Gain (X AO, Y Curvature)", Vector) = (1, 1, 0, 0)
         _EdgeWear("Edge Wear", Range(0, 1)) = 0.5
         _EdgeColor("Edge Color (Multiply)", Color) = (1.5, 1.45, 1.35, 1)
         _EdgeBreakup("Edge Breakup", Range(0, 1)) = 0.6
@@ -224,6 +230,32 @@ Shader "Looga/Rock Face"
         [NoScaleOffset] _RockDetailAreaMap("Tiled Rock Area (A, Asset UV)", 2D) = "white" {}
         _RockDetailUV("Tiled Rock UV Scale (XY) And Offset (ZW)", Vector) = (8, 8, 0, 0)
         _RockDetailColor("Tiled Rock Tint", Color) = (1, 1, 1, 1)
+        // On: the tiled rock layer uses UV1, for example the original UV of an asset whose UV0 is a bake atlas. The
+        // tiled normal then turns from the UV1 frame into the frame of the asset maps.
+        [ToggleUI] _RockDetailUVSet("Tiled Rock On UV1", Float) = 0
+        // Off: the asset normal and the tiled rock normal add their slopes everywhere (whiteout). On: as the Unreal
+        // M_Rock macro normal, the asset normal shows only on faces that do not look up, and the tiled normal goes on
+        // top with reoriented normal mapping. Over Detail sets the base under the asset normal (tiled or flat).
+        [ToggleUI] _AssetPlanarNormal("Asset Normal As Macro Normal (Planar)", Float) = 0
+        [ToggleUI] _AssetPlanarNormalOverDetail("Macro Normal Over Tiled Normal", Float) = 0
+        // Top layer: a second surface (for example moss or a dark wet coat) over the asset, with the blend of the
+        // Unreal M_Rock top layer. A world projected mask holds the layer back, faces that look up take it, and the
+        // height in the alpha of the layer albedo breaks its edge. The layer smoothness is a mask value (A), so the
+        // smoothness range above still applies.
+        [ToggleUI] _TopLayer("Top Layer", Float) = 0
+        [NoScaleOffset] _TopLayerMap("Top Layer Albedo (A Height)", 2D) = "white" {}
+        [Normal][NoScaleOffset] _TopLayerNormalMap("Top Layer Normal", 2D) = "bump" {}
+        _TopLayerColor("Top Layer Tint", Color) = (1, 1, 1, 1)
+        _TopLayerSmoothness("Top Layer Smoothness (Mask A)", Range(0, 1)) = 0.1
+        _TopLayerNormalStrength("Top Layer Normal Strength", Range(0, 2)) = 1
+        _TopLayerUV("Top Layer UV Scale (XY) And Offset (ZW)", Vector) = (8, 8, 0, 0)
+        // The mask projects on the world plane of the dominant axis of the geometry normal, with the axes of an
+        // Unreal level (x forward, y right, z up): front faces (z) use (x, y), top faces (y) use (x, -z), side faces
+        // use (-z, y). V sign -1 reads a texture with the Unreal V direction.
+        [NoScaleOffset] _TopLayerMaskMap("Top Layer Mask (World Projection)", 2D) = "black" {}
+        _TopLayerMaskChannel("Top Layer Mask Channel Weights (RGBA)", Vector) = (0, 1, 0, 0)
+        _TopLayerMaskParams("Top Layer Mask: Size (Meters), V Sign, Gain, Power", Vector) = (40, -1, 2, 1)
+        _TopLayerUpParams("Top Layer Up Faces: Sharpness, Bias, Height Gain, Height Power", Vector) = (15, -2, 3, 1)
         // Virtual geometry clips this material in its rasters (VgScene.IsMasked), for chunks with cut-aways.
         [ToggleUI] _VgMasked("Virtual Geometry Masked", Float) = 0
     }

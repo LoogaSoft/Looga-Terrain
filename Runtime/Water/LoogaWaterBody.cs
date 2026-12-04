@@ -112,8 +112,9 @@ namespace LoogaSoft.Terrain.Water
         [SerializeField, Min(0f)] private float _detailReach = 800f;
 
         [Header("Flow")]
-        [Tooltip("Speed of the water in metres per second. River: downstream, first knot to last. Area: drift. In a " +
-                 "water network, a river uses the solved speed instead.")]
+        [Tooltip("Speed of the water in metres per second. River: downstream, first knot to last. Area: drift of an " +
+                 "ocean area (a lake has no drift; use a flow zone for a current). In a water network, a river uses " +
+                 "the solved speed instead.")]
         [SerializeField, Min(0f)] private float _flowSpeed = 0.3f;
         [Tooltip("Area: drift direction in degrees. 0 = world +Z, 90 = world +X.")]
         [SerializeField] private float _flowDirection;
@@ -190,6 +191,12 @@ namespace LoogaSoft.Terrain.Water
         private readonly List<Vector4> _flowData = new();
         // UV1: x = turbulence, y = aeration of the flow regime of a water network, 0 to 1.
         private readonly List<Vector2> _regimeData = new();
+        // River coordinates (UV2): the rows of each ribbon, the distance across of each vertex, and the share of each
+        // vertex that takes the flow of a body it flows into or out of.
+        private readonly List<RiverRow> _riverRows = new();
+        private readonly List<float> _riverAcross = new();
+        private readonly List<float> _riverInBody = new();
+        private readonly List<Vector4> _riverData = new();
         private readonly List<LoogaStampWorld> _worlds = new();
         private readonly WaterShoreField _shore = new();
         // Where the area has water, for the ocean near grid outside the shore map.
@@ -280,6 +287,9 @@ namespace LoogaSoft.Terrain.Water
 #endif
             SubscribeWorlds();
             RenderPipelineManager.beginCameraRendering += OnBeginCamera;
+#if UNITY_EDITOR
+            UnityEditor.SceneManagement.EditorSceneManager.sceneSaved += OnSceneSaved;
+#endif
             if (AdoptAfterReload() || LoadShipped()) return;
 
             // In play mode the first build waits for Start, so the water network and the flow zones of the scene are
@@ -307,6 +317,7 @@ namespace LoogaSoft.Terrain.Water
             LoogaWaterFlow.Changed -= OnFlowChanged;
 #if UNITY_EDITOR
             UnityEditor.Undo.undoRedoPerformed -= OnUndoRedo;
+            UnityEditor.SceneManagement.EditorSceneManager.sceneSaved -= OnSceneSaved;
 #endif
             UnsubscribeWorlds();
             RenderPipelineManager.beginCameraRendering -= OnBeginCamera;
@@ -322,7 +333,7 @@ namespace LoogaSoft.Terrain.Water
         protected override void OnValidate()
         {
             base.OnValidate();
-            if (!GeneratedReloadHandover.KeepsOutputOnLoad) QueueBuild();
+            if (!GeneratedReloadHandover.KeepsOutputOnLoadFor(this)) QueueBuild();
         }
 
         // A moved spline changes the surface. A body that moves with its spline keeps its mesh.
@@ -434,6 +445,8 @@ namespace LoogaSoft.Terrain.Water
             _worldPoints.Clear();
             _baseFlow.Clear();
             _vertexKnots.Clear();
+            _riverRows.Clear();
+            _riverAcross.Clear();
             _vertexSplines.Clear();
             _alpha.Clear();
             _localSpacing.Clear();
@@ -577,6 +590,7 @@ namespace LoogaSoft.Terrain.Water
                 float openRight = inEnd ? OpenSide(centre + right * halfWidth, height) : 0f;
 
                 int row = _positions.Count;
+                _riverRows.Add(new RiverRow { Start = row, Count = columns + 1, Station = travelled, Spline = splineIndex });
                 for (int column = 0; column <= columns; column++)
                 {
                     float across = column / (float)columns * 2f - 1f;
@@ -590,6 +604,7 @@ namespace LoogaSoft.Terrain.Water
                     _vertexKnots.Add(sample.Knot);
                     _vertexSplines.Add(splineIndex);
                     _alpha.Add(alpha * taper);
+                    _riverAcross.Add(across * halfWidth);
                 }
                 if (previousRow >= 0) Stitch(previousRow, previousColumns, row, columns);
                 previousRow = row;
@@ -744,18 +759,27 @@ namespace LoogaSoft.Terrain.Water
             if (_currents.IsBuilt) _flowZones.RemoveAll(IsInlet);
             _flowData.Clear();
             _regimeData.Clear();
+            _riverInBody.Clear();
+            bool lake = IsLake();
             for (int index = 0; index < _positions.Count; index++)
             {
                 Vector2 regime = Vector2.zero;
+                float inBody = 0f;
                 Vector2 flow = _shape == WaterShape.River
-                    ? RiverFlow(index, ref regime)
-                    : AreaFlow(_worldPoints[index], _baseFlow[index], ref regime);
+                    ? RiverFlow(index, ref regime, ref inBody)
+                    : AreaFlow(_worldPoints[index], _baseFlow[index], lake, ref regime);
+                _riverInBody.Add(inBody);
                 _flowData.Add(new Vector4(flow.x, flow.y, _alpha[index],
                     _localSpacing.Count > 0 ? _localSpacing[index] : spacing));
                 _regimeData.Add(regime);
             }
             _mesh.SetUVs(0, _flowData);
             _mesh.SetUVs(1, _regimeData);
+            if (_shape == WaterShape.River && _riverAcross.Count == _positions.Count)
+            {
+                WriteRiverCoordinates();
+                _mesh.SetUVs(2, _riverData);
+            }
             // The channels that flow into or out of this area read its flow where they overlap it.
             if (_network && _shape == WaterShape.Area) _network.QueueJoinedChannels(this);
         }
@@ -770,16 +794,26 @@ namespace LoogaSoft.Terrain.Water
             if (_shape != WaterShape.Area) return Vector2.zero;
 
             Vector2 regime = Vector2.zero;
-            return AreaFlow(point, LoogaWaterFlow.DirectionVector(_flowDirection) * _flowSpeed, ref regime);
+            return AreaFlow(point, LoogaWaterFlow.DirectionVector(_flowDirection) * _flowSpeed, IsLake(), ref regime);
+        }
+
+        // A body without ocean waves is a lake for its joint flows.
+        private bool IsLake()
+        {
+            var meshRenderer = GetComponent<MeshRenderer>();
+            Material material = meshRenderer ? meshRenderer.sharedMaterial : null;
+            return !(material && material.IsKeywordEnabled("_OCEAN_WAVES"));
         }
 
         // The regime values of an area come from the joints: a jet carries the white water of a river into the area.
-        private Vector2 AreaFlow(Vector2 point, Vector2 drift, ref Vector2 regime)
+        // A lake (no ocean waves) has no area drift, and its jets and plunges are short plumes, so the lake is still away
+        // from them. A drift in one direction moved the whole lake one way. Flow zones still set currents in a lake.
+        private Vector2 AreaFlow(Vector2 point, Vector2 drift, bool lake, ref Vector2 regime)
         {
-            Vector2 flow = _currents.IsBuilt ? _currents.Sample(point) : drift;
+            Vector2 flow = _currents.IsBuilt ? _currents.Sample(point) : lake ? Vector2.zero : drift;
             foreach (WaterJointFlow joint in _joints)
             {
-                if (!joint.Crest) joint.Apply(point, ref flow, ref regime);
+                if (!joint.Crest) joint.Apply(point, ref flow, ref regime, lake);
             }
             foreach (LoogaWaterFlow zone in _flowZones)
             {
@@ -788,7 +822,7 @@ namespace LoogaSoft.Terrain.Water
             // The water speeds up toward a crest lip, also where a zone sets a slower flow.
             foreach (WaterJointFlow joint in _joints)
             {
-                if (joint.Crest) joint.Apply(point, ref flow, ref regime);
+                if (joint.Crest) joint.Apply(point, ref flow, ref regime, lake);
             }
             return flow;
         }
@@ -796,7 +830,7 @@ namespace LoogaSoft.Terrain.Water
         // A river vertex moves at the solved speed of the network, or at the river speed, and takes the regime values
         // of the network. Inside a body that it flows into or out of, it takes the body flow, blended in over a band at
         // the body outline.
-        private Vector2 RiverFlow(int index, ref Vector2 regime)
+        private Vector2 RiverFlow(int index, ref Vector2 regime, ref float inBody)
         {
             Vector2 point = _worldPoints[index];
             int spline = _vertexSplines[index];
@@ -813,7 +847,7 @@ namespace LoogaSoft.Terrain.Water
             {
                 if (joint.Channel != element) continue;
 
-                BlendBodyFlow(joint, point, ref flow);
+                inBody = Mathf.Max(inBody, BlendBodyFlow(joint, point, ref flow));
             }
             foreach (LoogaWaterFlow zone in _flowZones)
             {
@@ -829,20 +863,94 @@ namespace LoogaSoft.Terrain.Water
         private const float OverlapBand = 0.5f;
         private const float MinimumOverlapBand = 2f;
 
-        private void BlendBodyFlow(WaterJointFlow joint, Vector2 point, ref Vector2 flow)
+        // Returns the share of the body flow, 0 to 1.
+        private float BlendBodyFlow(WaterJointFlow joint, Vector2 point, ref Vector2 flow)
         {
             float reach = OverlapReach + joint.HalfWidth;
-            if ((point - joint.Point).sqrMagnitude > reach * reach) return;
+            if ((point - joint.Point).sqrMagnitude > reach * reach) return 0f;
 
             LoogaWaterBody body = _graph.Elements[joint.Body].Body;
-            if (!body) return;
+            if (!body) return 0f;
 
             float band = Mathf.Max(OverlapBand * joint.HalfWidth, MinimumOverlapBand);
             float inside = _graph.SignedOutlineDistance(joint.Body, point);
             float weight = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-band, band, inside));
-            if (weight <= 0f) return;
+            if (weight <= 0f) return 0f;
 
             flow = Vector2.Lerp(flow, body.SampleFlow(point), weight);
+            return weight;
+        }
+
+        private struct RiverRow
+        {
+            public int Start;
+            public int Count;
+            // Distance along the centreline from the spline start, in metres.
+            public float Station;
+            public int Spline;
+        }
+
+        // Rows slower than this speed count as this speed for the travel time, in metres per second.
+        private const float MinimumTravelSpeed = 0.05f;
+        private static readonly List<float> RowSpeeds = new();
+        private static readonly List<float> SortedSpeeds = new();
+
+        // UV2 of a river: x = travel coordinate along the flow in metres, y = distance across from the centreline in
+        // metres, z = 1 on the river (0 where it takes the flow of a body), w = reference speed in metres per second.
+        // The travel coordinate is the travel time of the water from the spline start times the reference speed (the
+        // median row speed of the spline). The shader moves its textures along it at the reference speed, so they move
+        // with the water and never restart. They stretch where the water is faster than the reference speed.
+        private void WriteRiverCoordinates()
+        {
+            _riverData.Clear();
+            for (int index = 0; index < _positions.Count; index++)
+            {
+                _riverData.Add(Vector4.zero);
+            }
+            int first = 0;
+            while (first < _riverRows.Count)
+            {
+                int spline = _riverRows[first].Spline;
+                int end = first;
+                RowSpeeds.Clear();
+                while (end < _riverRows.Count && _riverRows[end].Spline == spline)
+                {
+                    RowSpeeds.Add(Mathf.Max(RowSpeed(_riverRows[end]), MinimumTravelSpeed));
+                    end++;
+                }
+                SortedSpeeds.Clear();
+                SortedSpeeds.AddRange(RowSpeeds);
+                SortedSpeeds.Sort();
+                float reference = SortedSpeeds[SortedSpeeds.Count / 2];
+                float travel = 0f;
+                for (int row = first; row < end; row++)
+                {
+                    if (row > first)
+                    {
+                        float run = _riverRows[row].Station - _riverRows[row - 1].Station;
+                        travel += run / (0.5f * (RowSpeeds[row - first] + RowSpeeds[row - first - 1]));
+                    }
+                    RiverRow data = _riverRows[row];
+                    for (int vertex = data.Start; vertex < data.Start + data.Count; vertex++)
+                    {
+                        _riverData[vertex] = new Vector4(travel * reference, _riverAcross[vertex],
+                            1f - _riverInBody[vertex], reference);
+                    }
+                }
+                first = end;
+            }
+        }
+
+        // Mean flow speed of a row, in metres per second.
+        private float RowSpeed(RiverRow row)
+        {
+            float sum = 0f;
+            for (int vertex = row.Start; vertex < row.Start + row.Count; vertex++)
+            {
+                Vector4 flow = _flowData[vertex];
+                sum += new Vector2(flow.x, flow.y).magnitude;
+            }
+            return sum / Mathf.Max(row.Count, 1);
         }
 
         // Reads the joint flows of this body and the network elements of its river splines.
@@ -916,6 +1024,8 @@ namespace LoogaSoft.Terrain.Water
             return zone.Shape == LoogaWaterFlow.FlowShape.Inlet;
         }
 
+        private static readonly List<WaterJointFlow> NoJoints = new();
+
         private static bool IsCurrentBoundary(LoogaWaterFlow zone)
         {
             return zone.Shape == LoogaWaterFlow.FlowShape.Inlet || zone.Shape == LoogaWaterFlow.FlowShape.Outlet;
@@ -927,8 +1037,11 @@ namespace LoogaSoft.Terrain.Water
         {
             bool was = _currents.IsBuilt;
             ReadNetwork();
-            // The joints of a water network are sources and sinks of the current, so they turn the solve on.
-            if (!_solvedCurrents && _joints.Count == 0 || !_shore.IsBuilt || _shape != WaterShape.Area)
+            // The joints of a water network are sources and sinks of the current, so they turn the solve on. Not in a
+            // lake: its water is deep and moves only in the plumes of its joints (WaterJointFlow). A solve carried the
+            // whole discharge of a fall across a lake at metres per second.
+            bool lake = IsLake();
+            if (!_solvedCurrents && (_joints.Count == 0 || lake) || !_shore.IsBuilt || _shape != WaterShape.Area)
             {
                 _currents.Clear();
                 return was;
@@ -941,7 +1054,8 @@ namespace LoogaSoft.Terrain.Water
                     CurrentZones.Add(zone);
                 }
             }
-            if (!_currents.Build(_shore.Texture, _shore.TexelSize, _shore.Origin, CurrentZones, _joints))
+            if (!_currents.Build(_shore.Texture, _shore.TexelSize, _shore.Origin, CurrentZones,
+                    lake ? NoJoints : _joints))
             {
                 _currents.Clear();
             }
@@ -1489,7 +1603,10 @@ namespace LoogaSoft.Terrain.Water
         private void QueueFlow()
         {
             // The flow zones report a change when they load after a script reload. The mesh already has their flow.
-            if (_flowQueued || _buildQueued || GeneratedReloadHandover.KeepsOutputOnLoad) return;
+            // They also report one when they unload before it. The scene does not change in a reload, and a queued
+            // flow would stop StoreForReload, so the body would build again after the reload.
+            if (_flowQueued || _buildQueued || GeneratedReloadHandover.KeepsOutputOnLoadFor(this) ||
+                GeneratedReloadHandover.Unloading) return;
 
             _flowQueued = true;
 #if UNITY_EDITOR
@@ -1568,7 +1685,7 @@ namespace LoogaSoft.Terrain.Water
             var regime = GeneratedReloadHandover.Find<Texture2D>(state.Regime);
             var coverage = GeneratedReloadHandover.Find<Texture2D>(state.Coverage);
             if (!mesh || state.Shore != 0 && !shore || state.Coverage != 0 && !coverage ||
-                !GeneratedReloadHandover.CanAdopt)
+                !GeneratedReloadHandover.CanAdoptFor(this))
             {
                 if (mesh) DestroyImmediate(mesh);
                 if (shore) DestroyImmediate(shore);

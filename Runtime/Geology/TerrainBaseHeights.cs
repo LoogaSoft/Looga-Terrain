@@ -22,6 +22,14 @@ namespace LoogaSoft.Terrain.Geology
 
         internal static bool AreSettled => Settled == null || Settled();
 
+        /// <summary>
+        /// True when the editor load took the heights of a saved result whose scene file, terrain files and stamp code are
+        /// the same as at the save, and no heights were written after the load. The heights are then the saved heights.
+        /// </summary>
+        internal static Func<bool> MatchesSave;
+
+        internal static bool HeightsMatchSave => MatchesSave != null && MatchesSave();
+
 #if UNITY_EDITOR
         private const double RecheckInterval = 0.1;
         private static double _nextCheck;

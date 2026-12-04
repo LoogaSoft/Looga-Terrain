@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+- Editor load time (Kubera World 2026-12-04: scene reopen 9.2 -> 4.5 s, editor start 98 -> 50 s):
+  - Geology: the reload handover and the generated mesh cache use a code version for each generator group
+    (`GeneratedReloadHandover.CodeVersionOf`; groups Arch, Escarpment, Cave, CliffWall, Formation, KitFace, Slate, Vines,
+    Water). A code change rebuilds only the generators of its group. Render-only `.shader` and `.hlsl` files are not
+    part of a version, except files that a compute shader includes.
+  - `LoogaRockGround` and `LoogaGroundRise` keep an input key (stamp code, settings, the shape hash of the used rock
+    outputs) in their kept state and files (`.rocks` / `.rise` format 2). The first build after a load or a script
+    reload is skipped when the key is the same and no height change arrived.
+  - `LoogaRockFormation` writes its ground hash at a scene save (`.ground` file) and skips the ground check after a load
+    when the file belongs to the saved scene file and the heights match the saved heights
+    (`TerrainBaseHeights.HeightsMatchSave`, set by `LoogaStampTrustedLoad`).
+  - `LoogaWaterBody`: a scene save writes the built output of each body (the shipped player format, `.water` file). An
+    open of the same saved scene file, with the same body inputs and water code, loads it in place of the surface,
+    shore and flow builds. Flow zones that raise a change during a script reload no longer queue a flow build, so the
+    body keeps its reload handover.
+  - `LoogaRoadLive` keeps its live state (slab signatures, mask parts, grid and masks) over a script reload. A full mask
+    fill reads and writes a `.roadmasks` file keyed by the grid, the shape and area of every mask part and the road
+    code, so the first update after a scene open does not fill the masks again (0.62 -> 0.03 s).
+- Added: `BasaltArch` construction `Kit` (`RockKitArchBuilder`, `RockArchKit` settings): arches built from kit rock
+  prefabs along the arch path, with rings, size falloff, layered steps, a taper with an optional break gap and detail
+  rocks. The rocks draw through the instancing rule and ship as a generated mesh cache file.
+- Fixed: `LoogaOceanWaves` logged "Missing Profiler.EndSample" and "Non-matching Profiler.EndSample" for
+  `Looga Ocean.Simulate` in each frame while the Profiler recorded. The sample began and ended in two command buffers.
+  One command buffer now holds the sample, the simulation dispatches, the parameters that change between them, the foam
+  copies and the mips.
+- `ProceduralGrassRenderer` **Contact Shadow Distance** (default 0 = off): the leaf contact shadow ends at this camera
+  distance and fades out over its last 40 % (global `_LoogaLeafContactShadowFade`, read by Looga Lighting). The march
+  finds a hit or a miss in each pixel, so on far blades only a few pixels wide the shadow flickered as the blades or the
+  camera moved, most of all without temporal antialiasing. Needs Looga Graphics Pro with the fade.
+- `ProceduralGrassRenderer` **Thin Blade Smoothing Height** (default 0.6): smoothed blades take the color, occlusion
+  and canopy shadow at this point along the blade (was fixed mixes at about 0.6 and the mean canopy shadow). The upper
+  part of the blades covers most of the view, so the old mix darkened the far field.
+- `ProceduralGrassRenderer` **Scene View Uses Game Widths** (default on, editor only): Scene views use the pixel size and
+  the minimum pixel width of the Game view: the main camera at the Game view resolution
+  (`PlayModeWindow.GetRenderingResolution`), with its antialiasing. The blades have the same width in meters in both
+  views, also before the Game view draws. Before, the minimum width was in the pixels of the Scene view, and its
+  multiplier for cameras without temporal antialiasing applied (Kubera World: Scene view 1290 x 574, Game view
+  2560 x 1440, blades 4.2 times wider in the Scene view after each load until the Game view was shown once). Capture
+  cameras (with a target texture) keep their own widths.
+- `ProceduralGrassRenderer` **Minimum Pixel Width** range is now 0 to 6 pixels (was 0 to 3).
+- `LoogaRockFormation` ground check: the prefetch of the snapshot ground heights (native memory, 8 MB for each terrain
+  tile) now keeps its ground source in the rock face queue (`LoogaRockFace.KeepGroundUntilIdle`), so a script reload or
+  the editor exit before the next check releases the heights. Before, such a reload left them ("Leak Detected :
+  Persistent allocates N individual allocations", stack `LoogaSnapshotGround.KeptTiles.Start` from
+  `LoogaRockFormation.CheckGround`). Also, before a script reload and at the editor exit, after the rock face builds
+  end, `LoogaSnapshotGround` releases all its tiles (`LoogaRockFace.ReleaseBeforeUnload`), also tiles that no
+  registered source keeps: the release no longer depends on the queue knowing the source.
 - Terrain shadow culls bind the heightmap and holes of a tile only after its surface version changes (and once after an
   editor scene save), and upload the tile errors and neighbors only after a change, with a member index map instead of
   `List.IndexOf`. Before, each culling callback did both for all tiles (Kubera World, 50 tiles: 0.8 ms per editor frame,
@@ -12,6 +59,65 @@
   editor loaded the default `TerrainBatchedShadows.shader` (from the AssetDatabase), so a player skipped the shadow
   group. The shader moved to `Runtime/Shaders/Resources/` (same GUID), and `TerrainRenderer` loads it with
   `Resources.Load` in the editor and in players. A missing or unsupported shadow shader now logs one warning.
+- Fixed: `LoogaAreaMask` and `LoogaVines` logged a MissingReferenceException after a scene with them closed. Their
+  editor update could stay subscribed after the component was destroyed; a second OnEnable no longer adds a second
+  subscription, and the update removes itself when its component is gone. `LoogaGroundRise`, `LoogaRockGround`,
+  `LoogaCliffWall`, `LoogaRockFormation`, `LoogaCaveMouth`, `LoogaCaveSystem` and `LoogaRoadPad` had the same pattern
+  and get the same guards (every handler that OnEnable adds).
+- Changed: `Looga/Water` with Ocean Waves draws its foam as GodotOceanWaves (2Retr0, MIT) does. Whitecaps are the
+  cascade foam coverage with no foam texture. The albedo and the diffuse light both mix to the foam colour, the
+  diffuse foam light has no N dot L term and is scaled by 1 - Fresnel, and the roughness grows by (1 - Fresnel) x
+  foam. The reflection stays under the foam. The cascade foam is read bicubic where a texel covers more than 0.1 m.
+  Shore, contact and surf foam on the sea have the same flat look. Foam in a current and in the rush before a brink
+  keeps the detail look. Lakes, rivers and fall sheets do not change.
+- Added: `LoogaOceanWaves` `Updates Per Second` (default 50), the update scheme of GodotOceanWaves. Each update
+  spreads its cascades over the next frames, one cascade per frame, and first finishes the cascades of the previous
+  update. 0 = all cascades every frame (the earlier behaviour). A restart and a frozen ocean run all cascades. The
+  compute kernels take a first cascade (`_CascadeFirst`), and the foam step copies its new slice into the previous
+  foam instead of swapping the two arrays. Measured in the editor (RTX 5080, about 20 fps): 512 every frame 0.21 ms,
+  1024 every frame 0.99 ms, 1024 at 50 updates per second 0.77 ms. The saving grows with the frame rate.
+- Added: `Looga/Water` `Ocean Slope Variance` (default 1). The ocean derivatives keep the squared slopes (zw, unused
+  before), so a mip gives the slope variance that it lost. That variance, and the slope that the distance falloff
+  removes, widen the GGX lobe of the sun and the reflection (LEAN mapping; Bruneton, Neyret and Holzschuch 2010).
+  Far water shows a wide highlight instead of a flat mirror. With `Ocean Normal Distance Falloff` 0 the far waves keep
+  their shape.
+- Added: `LoogaOceanWaves` `Break Repeat` (default on). Each cascade tile turns by its own angle in world XZ (the
+  spectrum wind turns the other way, so the wave direction stays), and a second sample at a tile offset mixes in by a
+  world noise of about three tiles, with a variance-preserving blend (Heitz and Neyret 2018). Displacement, slopes,
+  slope variance, crest height and foam read the same two samples. The foam drift turns with each tile.
+- Added: `LoogaOceanWaves` `Half Precision FFT` (default on). The FFT buffers between the passes are 16-bit floats;
+  the FFT still computes in 32-bit floats in group shared memory. Measured at 1024 with 4 cascades every frame (RTX
+  5080, editor, two interleaved runs each): 1.38 / 1.40 ms in 32-bit, 0.98 / 0.98 ms in 16-bit. Field error against
+  32-bit: 0.04 to 0.21 % RMS, largest slope error 0.001.
+- Fixed: after a reimport of `LoogaOceanFFT.compute`, `LoogaOceanWaves` set cached keywords that "come from a different
+  shader", so the FFT ran the wrong size variant. The keywords now come from the current shader at each step.
+- Fixed: Ocean Waves showed gaps on a circle around the camera, where the near grid hands over to the surface mesh. The
+  two meshes resolve different waves, so their cut edges moved apart. Both now calm to the rest surface at the grid
+  radius (the grid over its outer 15 %, the surface mesh over a band outside the radius of at least two vertex
+  spacings), so the edges meet. The pixel normals keep all waves.
+- Added: `Looga/Rock Face` (Asset UV Textures) `Tiled Rock On UV1`: the tiled rock layer can use UV1, for example the
+  original UV of an asset whose UV0 is a bake atlas. The tiled normal turns from the UV1 frame into the frame of the
+  asset maps. The asset UV interpolator carries UV1 in zw; the virtual geometry resolve reads UV1 only then.
+- Added: `Looga/Rock Face` (Asset UV Textures) `Asset Normal As Macro Normal (Planar)`: the asset normal shows only
+  where the geometry does not look up, over a flat or the tiled normal, and the tiled rock normal goes on top with
+  reoriented normal mapping, as the Unreal M_Rock macro normal. Off by default (whiteout blend).
+- Added: `Looga/Rock Face` (Asset UV Textures) `Top Layer`: a second surface (albedo with height in alpha, normal,
+  tint, smoothness) over the asset with the blend of an Unreal M_Rock top layer. A planar world projection of a mask
+  texture (Unreal level axes, channel weights, size, V sign, gain, power) holds the layer back, faces that look up take it
+  (sharpness, bias on the pixel normal), and the layer height breaks its edge (HeightLerp without contrast). Off by
+  default.
+
+- Fixed: `Looga/Rock Face` (Asset UV Textures) lost its normal maps (asset normal and tiled rock normal) near the
+  camera on large assets with small UV islands. The derivative tangent frame had a floor of 1e-12 on its squared
+  length; there the real value is about 1e-14, so the frame shrank and the geometry normal hid the maps. The floor is
+  now 1e-30. Measured on an imported 10 m rock at 3 m: fine detail energy 3.8 before, 10.5 after, the same as
+  `LoogaSoft/Lit` with the same textures.
+
+- Added: `Looga/Rock Face` (Asset UV Textures) `Masks From Vertex Colors`. With `Generated Rock Masks` on, the weathering
+  masks come from the vertex colors instead of UV2: curvature (G) gives the edge and the ridge, ambient occlusion (R)
+  gives the crevice. `Vertex Mask Gain` amplifies both. Many vendor rocks bake these masks into the vertex colors (for
+  example the Unreal Scifi Jungle rocks). Mesh and virtual geometry paths read the same masks. Off by default.
+
 - Changed: `Looga/Rock Face` has a GBuffer pass (Looga Lite contract, stencil 96, as `Kubera/Rock Face`). Deferred
   renderers draw its meshes through the G-buffer and Looga Lighting, so meshes and virtual geometry get the same
   lighting (before: a `UniversalForwardOnly` pass lit by URP `UniversalFragmentPBR`, about 11 % darker on lit faces than

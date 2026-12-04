@@ -39,6 +39,11 @@ SAMPLER(sampler_RockDetailMap);
 TEXTURE2D(_RockDetailNormalMap);
 TEXTURE2D(_RockDetailMaskMap);
 TEXTURE2D(_RockDetailAreaMap);
+// Asset texture mode: the top layer surface (albedo with height in A, normal) and its world projected mask. The layer
+// textures use sampler_RockDetailMap. The mask uses sampler_MaskMap.
+TEXTURE2D(_TopLayerMap);
+TEXTURE2D(_TopLayerNormalMap);
+TEXTURE2D(_TopLayerMaskMap);
 
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainGroundInput.hlsl"
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Geology/LoogaCaveEntranceClip.hlsl"
@@ -114,6 +119,10 @@ half _MossSunAvoid;
 // Weathering from the masks of a generated rock (RockGeneratedWeathering). 1 in _RockMasks turns it on. Other meshes have
 // no masks, so they keep 0.
 half _RockMasks;
+// Asset texture mode: 1 reads the masks from the vertex colors (R ambient occlusion, G curvature) instead of UV2.
+half _AssetVertexMasks;
+// Gain of the vertex color masks: x on the occlusion, y on the curvature.
+half4 _AssetVertexMaskGain;
 half _EdgeWear;
 half4 _EdgeColor;
 half _EdgeBreakup;
@@ -219,6 +228,22 @@ half4 _RockDetailColor;
 float4 _RockDetailUV;
 half _RockDetailStrength;
 half _RockDetailNormalStrength;
+// Asset texture mode: 1 blends the asset normal as the Unreal M_Rock macro normal (planar mask, reoriented detail).
+// Over detail: 1 puts the asset normal over the tiled normal on faces that look up, 0 over a flat normal.
+half _AssetPlanarNormal;
+// Asset texture mode: 1 places the tiled rock layer on UV1 instead of the asset UV (UV0).
+half _RockDetailUVSet;
+half _AssetPlanarNormalOverDetail;
+// Asset texture mode: the top layer. 1 in _TopLayer turns it on. UV: scale of the asset UV in xy, offset in zw. Mask
+// params: projection size in meters, V sign, gain, power. Up params: sharpness, bias, height gain, height power.
+half _TopLayer;
+half4 _TopLayerColor;
+half _TopLayerSmoothness;
+half _TopLayerNormalStrength;
+float4 _TopLayerUV;
+half4 _TopLayerMaskChannel;
+float4 _TopLayerMaskParams;
+half4 _TopLayerUpParams;
 // Asset texture mode: moss and soil tint of the rock around the ground. Strength 0 = off. The mip of the mask sets the
 // width.
 half4 _GroundFringeColor;

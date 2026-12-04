@@ -2659,6 +2659,66 @@ namespace LoogaSoft.Terrain.Roads.Editor
             return parts;
         }
 
+        #region Mask Cache
+        private static string MaskCachePath =>
+            Path.ChangeExtension(LoogaSoft.Terrain.Geology.GeneratedMeshCache.PathOf(_network), ".roadmasks");
+
+        // The grid, the shape and area of each mask part, and the road code. Equal keys fill equal masks.
+        private static Hash128 MaskCacheKey(MaskGrid grid, Dictionary<string, (ulong shape, Rect area)> parts)
+        {
+            var text = new StringBuilder("Road masks 1|" + typeof(LoogaRoadSlabs).Assembly.ManifestModule.ModuleVersionId +
+                "|" + grid.Box + "|" + grid.Cell.ToString("R") + "|" + grid.Width + "|" + grid.Depth);
+            foreach (KeyValuePair<string, (ulong shape, Rect area)> part in parts.OrderBy(part => part.Key,
+                         StringComparer.Ordinal))
+            {
+                text.Append('|').Append(part.Key).Append(':').Append(part.Value.shape).Append(':')
+                    .Append(part.Value.area);
+            }
+            return Hash128.Compute(text.ToString());
+        }
+
+        private static bool ReadMaskCache(Hash128 key, byte[] shoulder, byte[] clear)
+        {
+            try
+            {
+                using BinaryReader reader = LoogaSoft.Terrain.Geology.GeneratedMeshCache.OpenFile(MaskCachePath, key);
+                if (reader == null) return false;
+                return ReadMask(reader, shoulder) && ReadMask(reader, clear);
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        }
+
+        private static bool ReadMask(BinaryReader reader, byte[] mask)
+        {
+            if (reader.ReadInt32() != mask.Length) return false;
+            int read = 0;
+            while (read < mask.Length)
+            {
+                int part = reader.Read(mask, read, mask.Length - read);
+                if (part == 0) return false;
+                read += part;
+            }
+            return true;
+        }
+
+        // Copies the masks; a worker thread writes the file.
+        private static void WriteMaskCache(Hash128 key, byte[] shoulder, byte[] clear)
+        {
+            var shoulderCopy = (byte[])shoulder.Clone();
+            var clearCopy = (byte[])clear.Clone();
+            LoogaSoft.Terrain.Geology.GeneratedMeshCache.WriteFile(MaskCachePath, key, writer =>
+            {
+                writer.Write(shoulderCopy.Length);
+                writer.Write(shoulderCopy);
+                writer.Write(clearCopy.Length);
+                writer.Write(clearCopy);
+            });
+        }
+        #endregion
+
         // Fills the changed mask parts again, or the whole masks when the grid changed. Returns true when a stamp
         // moved.
         private static bool UpdateMasks(LiveState state, Network network, Transform stampRoot, LiveUpdate update)
@@ -2680,7 +2740,14 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 state.Clear = new byte[size];
                 state.NextShoulder = new byte[size];
                 state.NextClear = new byte[size];
-                FillMasks(grid, shapes, new RectInt(0, 0, grid.Width, grid.Depth), state.Shoulder, state.Clear);
+                // The first fill after a scene open or an editor start reads the masks of the same shapes from the
+                // cache, as Unreal reads derived data.
+                Hash128 maskKey = MaskCacheKey(grid, parts);
+                if (!ReadMaskCache(maskKey, state.Shoulder, state.Clear))
+                {
+                    FillMasks(grid, shapes, new RectInt(0, 0, grid.Width, grid.Depth), state.Shoulder, state.Clear);
+                    WriteMaskCache(maskKey, state.Shoulder, state.Clear);
+                }
                 state.ShoulderTexture = CreateMask("Road shoulder (live)", grid, state.Shoulder);
                 state.ClearTexture = CreateMask("Road clear (live)", grid, state.Clear);
                 state.Grid = grid;

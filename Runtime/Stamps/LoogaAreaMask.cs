@@ -58,6 +58,8 @@ namespace LoogaSoft.Terrain.Stamps
         private void OnEnable()
         {
             if (Application.isPlaying) return;
+            // A second OnEnable without OnDisable must not add a second Tick, which OnDisable would leave behind.
+            UnityEditor.EditorApplication.update -= Tick;
             UnityEditor.EditorApplication.update += Tick;
             LiveWork.Add(this);
         }
@@ -84,6 +86,12 @@ namespace LoogaSoft.Terrain.Stamps
 
         private void Tick()
         {
+            // A scene close can destroy the mask without OnDisable for every subscription.
+            if (!this)
+            {
+                UnityEditor.EditorApplication.update -= Tick;
+                return;
+            }
             if (_task != null)
             {
                 if (_task.IsCompleted) Finish();

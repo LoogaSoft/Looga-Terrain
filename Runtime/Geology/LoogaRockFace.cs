@@ -719,7 +719,15 @@ namespace LoogaSoft.Terrain.Geology
             RunningBuilds.Clear();
             PendingBuilds.Clear();
             EndBuildsIfIdle();
+            ReleaseBeforeUnload?.Invoke();
         }
+
+        /// <summary>
+        /// Runs before a script reload and at the editor exit, after the running rock face builds ended: the ground
+        /// sources release all native heights that they keep, also heights that no build kept (a prefetch of a source
+        /// that is not in the queue). Main thread.
+        /// </summary>
+        internal static event Action ReleaseBeforeUnload;
 #endif
 
         #region Script Reload
@@ -820,7 +828,7 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
             if (!GeneratedReloadHandover.TryTake(ReloadKey, out ReloadState state)) return false;
             var output = GeneratedReloadHandover.Find<GameObject>(state.Output);
-            bool valid = GeneratedReloadHandover.CanAdopt && (state.Output == 0 || output) &&
+            bool valid = GeneratedReloadHandover.CanAdoptFor(this) && (state.Output == 0 || output) &&
                 state.Renderers != null && state.Terrains != null;
             if (!valid)
             {

@@ -102,26 +102,28 @@ Shader "Hidden/Looga/Terrain/Procedural Grass"
                 tipColor = lerp(tipColor, tipColor * type.tint.rgb, saturate(input.surface.z * 0.5 + 0.5));
                 half3 albedo = lerp(baseColor * type.shade.x, tipColor, smoothstep(0, 0.85, t));
                 half detail = input.detail;
-                // Thin blade smoothing: a blade only one to four pixels wide reaches the pixels only through temporal
-                // antialiasing, which shows its root to tip contrast as static. Its color and occlusion move to the
-                // average of the blade, as the mip levels of a texture average its texels. Only these linear inputs
-                // are averaged: averaged normals and gloss removed the sun sheen of the field and darkened it.
+                // Thin blade smoothing: on a blade only one to four pixels wide, the root to tip contrast shows as
+                // static under temporal antialiasing and as shimmer without it. Its color, occlusion and canopy shadow
+                // move to their values at the smoothing height, as the mip levels of a texture average its texels. The
+                // upper part of the blades covers most of the view, so a height near the tip keeps the field
+                // brightness. Only these linear inputs change: averaged normals and gloss removed the sun sheen.
                 half smoothing = (1.0h - detail) * (half)_GrassDrawParameters2.y;
-                albedo = lerp(albedo, lerp(baseColor * type.shade.x, tipColor, 0.6h), smoothing);
+                half smoothingHeight = (half)saturate(_GrassDrawParameters3.x);
+                albedo = lerp(albedo, lerp(baseColor * type.shade.x, tipColor, smoothstep(0, 0.85, smoothingHeight)),
+                    smoothing);
                 albedo *= (1 + input.surface.z * type.wind.z) * lerp(1.0, lerp(1.06, 0.9, across), detail);
                 half luminance = dot(albedo, half3(0.2126, 0.7152, 0.0722));
                 albedo = saturate(lerp(luminance.xxx, albedo, type.shade.z));
                 // Dense grass shades its lower part more, because the other blades hide the sky there.
                 half rootOcclusion = lerp(1, type.wind.w, saturate(input.baseColor.a));
                 half occlusion = lerp(rootOcclusion, 1, pow(t, 0.6));
-                occlusion = lerp(occlusion, lerp(rootOcclusion, 1, 0.6h), smoothing);
+                occlusion = lerp(occlusion, lerp(rootOcclusion, 1, pow(smoothingHeight, 0.6h)), smoothing);
                 // The grass above a blade point hides the sun from it (Beer-Lambert through the canopy). The path runs
                 // from the point to the canopy top toward the sun, so the lower part of dense grass is in shade. Thin
-                // blades take the mean visibility of the blade, as the occlusion above.
+                // blades take the visibility at the smoothing height, as the occlusion above.
                 half canopyDepth = (half)(type.detail.z * saturate(input.baseColor.a) / max(_MainLightPosition.y, 0.2));
                 half sunVisibility = exp(-canopyDepth * (1.0h - (half)t));
-                half meanVisibility = canopyDepth > 0.001h ? (1.0h - exp(-canopyDepth)) / canopyDepth : 1.0h;
-                sunVisibility = lerp(sunVisibility, meanVisibility, smoothing);
+                sunVisibility = lerp(sunVisibility, exp(-canopyDepth * (1.0h - smoothingHeight)), smoothing);
                 // The midrib is glossy and the edges are dull. Far blades lose gloss, so they do not glitter.
                 half smoothness = saturate(type.base.a * input.smoothnessScale) * lerp(1.0, lerp(1.0, 0.65, across), detail) *
                     lerp(1.0, 0.6, distanceBlend);

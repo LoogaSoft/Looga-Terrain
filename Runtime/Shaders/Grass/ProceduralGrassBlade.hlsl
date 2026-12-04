@@ -10,6 +10,7 @@ StructuredBuffer<GrassType> _GrassTypes;
 StructuredBuffer<uint> _GrassCounters;
 float4 _GrassDrawParameters; // World size of one pixel per meter, minimum pixels, view widening, far offset.
 float4 _GrassDrawParameters2; // Level of detail distance, thin blade smoothing, sway coherence, minimum screen width.
+float4 _GrassDrawParameters3; // Thin blade smoothing height, unused, unused, unused.
 int _GrassLevel;
 
 // One vertex of a blade strip.

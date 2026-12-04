@@ -72,6 +72,11 @@ namespace LoogaSoft.Terrain.Stamps
         // True after the first build of this domain or scene load.
         private bool _built;
         private double _firstDue;
+        // The inputs of the mask: the settings, the stamp code and the rocks. It survives a script reload with the private
+        // fields, and the mask file keeps it. The first build of a load is not needed when its inputs are the same and no
+        // heights changed.
+        private string _builtKey;
+        [NonSerialized] private string _buildKey;
 
         string ILiveWork.WorkName => LiveWork.RockGround;
 
@@ -82,10 +87,15 @@ namespace LoogaSoft.Terrain.Stamps
         {
             if (Application.isPlaying) return;
             _world = GetComponentInParent<LoogaStampWorld>(true);
+            // A second OnEnable without OnDisable must not add second handlers, which OnDisable would leave behind.
+            if (_world) _world.HeightsUpdated -= OnHeightsUpdated;
             if (_world) _world.HeightsUpdated += OnHeightsUpdated;
+            RockKitOutput.OutputsChanged -= Queue;
             RockKitOutput.OutputsChanged += Queue;
+            UnityEditor.EditorApplication.update -= Tick;
             UnityEditor.EditorApplication.update += Tick;
             LiveWork.Add(this);
+            UnityEditor.SceneManagement.EditorSceneManager.sceneSaved -= OnSceneSaved;
             UnityEditor.SceneManagement.EditorSceneManager.sceneSaved += OnSceneSaved;
             if (!_mask) Load();
             _firstDue = UnityEditor.EditorApplication.timeSinceStartup + (_mask ? FirstWait : 0.0);
@@ -119,7 +129,7 @@ namespace LoogaSoft.Terrain.Stamps
         #endregion
 
         #region Load
-        private const int FileFormat = 1;
+        private const int FileFormat = 2;
 
         private static Hash128 FileKey => Hash128.Compute("Rock ground " + FileFormat);
 
@@ -129,6 +139,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             if (scene != gameObject.scene || !_mask || ((ILiveWork)this).HasPendingWork) return;
             byte[] texels = _mask.GetPixelData<byte>(0).ToArray();
+            string inputs = _builtKey ?? string.Empty;
             int width = _mask.width;
             int height = _mask.height;
             Vector3 position = transform.position;
@@ -137,6 +148,7 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 WriteVector(writer, position);
                 WriteVector(writer, size);
+                writer.Write(inputs);
                 writer.Write(width);
                 writer.Write(height);
                 writer.Write(texels);
@@ -152,6 +164,7 @@ namespace LoogaSoft.Terrain.Stamps
                 using System.IO.BinaryReader reader = GeneratedMeshCache.OpenFile(FilePath, FileKey);
                 if (reader == null || !ReadVector(reader).Equals(transform.position) ||
                     !ReadVector(reader).Equals(transform.lossyScale)) return;
+                string inputs = reader.ReadString();
                 int width = reader.ReadInt32();
                 int height = reader.ReadInt32();
                 byte[] texels = reader.ReadBytes(width * height);
@@ -159,6 +172,7 @@ namespace LoogaSoft.Terrain.Stamps
                 CreateMask(width, height);
                 Upload(texels);
                 GetComponent<LoogaStampTextureSource>().SetFalloffTexture(_mask);
+                _builtKey = inputs.Length > 0 ? inputs : null;
             }
             catch (System.IO.IOException)
             {
@@ -201,6 +215,12 @@ namespace LoogaSoft.Terrain.Stamps
 
         private void Tick()
         {
+            // A scene close can destroy the component without OnDisable for every subscription.
+            if (!this)
+            {
+                UnityEditor.EditorApplication.update -= Tick;
+                return;
+            }
             if (_task != null)
             {
                 if (_task.IsCompleted) Finish();
@@ -235,6 +255,16 @@ namespace LoogaSoft.Terrain.Stamps
             }
             // The stamp waits without a mask, for example while the walls of a new scene load.
             if (!area.HasValue) return;
+
+            _buildKey = InputKey(current);
+            if (!_built && _mask && !_changedHeights.HasValue && _buildKey == _builtKey)
+            {
+                // The kept mask has these inputs. The next change reads all rocks again, on a new grid.
+                _built = true;
+                _rocks.Clear();
+                _grid = default;
+                return;
+            }
 
             RockGroundMask.Grid grid = GridFor(area.Value);
             if (!grid.Equals(_grid))
@@ -322,7 +352,21 @@ namespace LoogaSoft.Terrain.Stamps
             // The rocks changed while the worker ran. The next update has all of them.
             if (_queued) return;
             _built = true;
+            _builtKey = _buildKey;
             Apply(task.Result);
+        }
+
+        private string InputKey(HashSet<RockKitOutput> outputs)
+        {
+            var shapes = new List<ulong>();
+            foreach (RockKitOutput output in outputs) shapes.Add(output.ShapeHash());
+            shapes.Sort();
+            var key = new Hash128();
+            key.Append(GeneratedReloadHandover.StampCodeVersion);
+            key.Append(string.Join(",", _width.x, _width.y, _tallRock, _core, _variation, _variationSize, _slopeWidth.x,
+                _slopeWidth.y, _fullSlope, _texelSize));
+            foreach (ulong shape in shapes) key.Append(shape.ToString());
+            return key.ToString();
         }
 
         // The worker reads the ground copy, so it must stop before the copy is released.

@@ -207,10 +207,15 @@ namespace LoogaSoft.Terrain.Geology
         {
             Enabled.Add(this);
             LiveWork.Add(this);
+            // A second OnEnable without OnDisable must not add second handlers, which OnDisable would leave behind.
+            UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
+            TerrainCallbacks.heightmapChanged -= OnHeightmapChanged;
             TerrainCallbacks.heightmapChanged += OnHeightmapChanged;
+            LoogaTerrainSurfaceBinding.SurfaceChanged -= RefreshGround;
             LoogaTerrainSurfaceBinding.SurfaceChanged += RefreshGround;
 #if UNITY_EDITOR
+            UnityEditor.EditorApplication.update -= EditorTick;
             UnityEditor.EditorApplication.update += EditorTick;
 #endif
             bool adopted = AdoptAfterReload();
@@ -277,7 +282,7 @@ namespace LoogaSoft.Terrain.Geology
         public void QueueBuild()
         {
             // The passages and the entrances also queue when a script reload disables and enables them.
-            if (GeneratedReloadHandover.Unloading || GeneratedReloadHandover.KeepsOutputOnLoad) return;
+            if (GeneratedReloadHandover.Unloading || GeneratedReloadHandover.KeepsOutputOnLoadFor(this)) return;
             // The system builds in its OnEnable, so the passages and the entrances that enable after it add nothing.
             if (_enabledThisLoad) return;
             _buildQueued = true;
@@ -427,7 +432,7 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
             if (!GeneratedReloadHandover.TryTake(ReloadKey, out ReloadState state)) return false;
             var root = GeneratedReloadHandover.Find<GameObject>(state.Root);
-            if (!root || !GeneratedReloadHandover.CanAdopt || state.Meshes == null || state.Renderers == null ||
+            if (!root || !GeneratedReloadHandover.CanAdoptFor(this) || state.Meshes == null || state.Renderers == null ||
                 state.Terrains == null)
             {
                 if (root) DestroyGenerated(root);
@@ -1824,6 +1829,12 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
         private void EditorTick()
         {
+            // A scene close can destroy the component without OnDisable for every subscription.
+            if (!this)
+            {
+                UnityEditor.EditorApplication.update -= EditorTick;
+                return;
+            }
             if (Application.isPlaying) return;
             _enabledThisLoad = false;
             int transforms = PassageTransformHash();

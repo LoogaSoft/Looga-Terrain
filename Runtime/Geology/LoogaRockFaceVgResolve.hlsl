@@ -35,7 +35,20 @@ LoogaGBufferOutput RockVgResolveFragment(float4 pixel : SV_POSITION, out float d
     [branch]
     if (_RockMasks > 0.5h)
     {
-        masks = VgResolveAttribute(p, VG_CHANNEL_UV2);
+#if defined(_ROCK_UV)
+        // Asset vertex masks come from the color channel, which is already read. The edge derivative is the one of
+        // curvature (green).
+        if (_AssetVertexMasks > 0.5h)
+        {
+            masks.value = (float4)RockAssetVertexMasks((half4)color.value);
+            masks.dx.x = color.dx.y * _AssetVertexMaskGain.y;
+            masks.dy.x = color.dy.y * _AssetVertexMaskGain.y;
+        }
+        else
+#endif
+        {
+            masks = VgResolveAttribute(p, VG_CHANNEL_UV2);
+        }
     }
     VgAttribute cave = (VgAttribute)0;
     cave.value = float4(0.0, 10.0, 0.0, 0.0);
@@ -65,9 +78,18 @@ LoogaGBufferOutput RockVgResolveFragment(float4 pixel : SV_POSITION, out float d
 #endif
 #if defined(_ROCK_UV)
     VgAttribute uv = VgResolveAttribute(p, VG_CHANNEL_UV0);
-    input.uv = uv.value.xy;
+    input.uv = float4(uv.value.xy, 0.0, 0.0);
     RockVgDerivatives.uvDx = uv.dx.xy;
     RockVgDerivatives.uvDy = uv.dy.xy;
+    // The tiled rock layer can use UV1 (_RockDetailUVSet). The channel is read only then.
+    [branch]
+    if (_RockDetailUVSet > 0.5h)
+    {
+        VgAttribute uv1 = VgResolveAttribute(p, VG_CHANNEL_UV1);
+        input.uv.zw = uv1.value.xy;
+        RockVgDerivatives.uv1Dx = uv1.dx.xy;
+        RockVgDerivatives.uv1Dy = uv1.dy.xy;
+    }
     input.color = half4(0.5h, 0.5h, 0.5h, 0.0h);
     input.groundOffset = _RockGroundCenter.w > 0.0 ? _RockGroundCenter.xz - p.positionWS.xz : float2(0, 0);
 #endif

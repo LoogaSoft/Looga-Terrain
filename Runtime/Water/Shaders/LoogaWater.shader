@@ -35,6 +35,9 @@ Shader "Looga/Water"
         _OceanFoam("Ocean Whitecap Foam", Range(0, 2)) = 1
         // The ocean slopes fade to 1.5 % with the distance at this rate, per meter. The far sea becomes smooth.
         _OceanNormalFalloff("Ocean Normal Distance Falloff", Range(0, 0.1)) = 0.006
+        // The slope variance that the ocean normal loses to the distance (mips and falloff) widens the highlight and
+        // the reflection by this share. 0 = off (the far sea is a smooth mirror).
+        _OceanSlopeVariance("Ocean Slope Variance", Range(0, 2)) = 1
         // The whitecap foam fades with the distance at this rate, per meter.
         _OceanFoamFalloff("Ocean Foam Distance Falloff", Range(0, 0.05)) = 0.0075
         // Waves that come to the shore along the arrival field of the water body (LoogaWaterBody Shore Waves). They
@@ -110,7 +113,8 @@ Shader "Looga/Water"
         _DetailSizeB("Detail B Size (Meters)", Float) = 2.7
         _DetailStrengthA("Detail A Strength", Range(0, 2)) = 0.7
         _DetailStrengthB("Detail B Strength", Range(0, 2)) = 0.5
-        // The detail layers drift on their own as well as with the flow, in meters per second.
+        // The detail layers drift on their own as well as with the flow, in meters per second. Inland the two layers drift
+        // in opposite directions at half the difference of these values, so the surface has no net drift.
         _DetailDrift("Detail Drift (A XZ, B XZ)", Vector) = (0.25, 0.1, -0.12, 0.22)
         _MacroSize("Macro Size (Meters)", Float) = 40
         _MacroStrength("Macro Strength", Range(0, 2)) = 0.35
@@ -122,6 +126,12 @@ Shader "Looga/Water"
         _FarDetail("Far Detail Strength", Range(0, 1)) = 0.35
         // Far away the small layers give way to a copy of layer A this many times larger, so tiles do not repeat.
         _FarDetailScale("Far Detail Scale", Range(1, 8)) = 4
+        // Far flow layer (inland water): the far copy of layer A gets bigger with the view distance, so it keeps about
+        // the same size on the screen, and its flow cycle grows with its size, so it travels downstream instead of
+        // fading in place. Strength 0 = off (the plain far copy). A speed scale above 1 moves it faster than the water,
+        // so slow rivers show their direction from far away.
+        _FarFlow("Far Flow Strength", Range(0, 2)) = 0
+        _FarFlowSpeed("Far Flow Speed Scale", Range(1, 4)) = 1
         // Calm and rough patches on a large scale, like wind slicks on open water. They break up repetition.
         _SlickSize("Wind Slick Size (Meters)", Float) = 260
         _SlickStrength("Wind Slick Strength", Range(0, 1)) = 0.45
@@ -143,13 +153,30 @@ Shader "Looga/Water"
         [Header(Surface Light)]
         _Smoothness("Smoothness", Range(0, 1)) = 0.94
         _FarSmoothness("Far Smoothness", Range(0, 1)) = 0.8
+        // Normal antialiasing off the ocean path: the change of the normal across a pixel widens the highlight,
+        // so detail normals that are smaller than a pixel do not sparkle. 0 turns it off. The limit caps the
+        // added roughness (GGX alpha).
+        _NormalAA("Normal AA", Range(0, 2)) = 0
+        _NormalAALimit("Normal AA Limit", Range(0, 1)) = 0.3
         _ReflectionStrength("Environment Reflection", Range(0, 2)) = 1
+        // Brightness limit of the reflection as a multiple of the mean sky light. Bright clouds and haze roll off
+        // above it, so the water keeps its colour. The sun highlight is not limited. 0 turns it off.
+        _ReflectionLimit("Reflection Limit (x Sky)", Range(0, 4)) = 0
         // Share of the screen-space reflection over the probe reflection where a ray finds a surface. The renderer
         // needs a LoogaWaterReflectionFeature for screen-space reflections.
         _ScreenReflection("Screen-Space Reflection", Range(0, 1)) = 1
+        // Share of the surface normal detail that the screen-space ray follows. Rays of small ripples hit other
+        // objects in neighbouring pixels and sparkle. The ripple tilt that the ray does not follow moves the hit
+        // sample on the screen instead (as a share of the screen).
+        _ScreenReflectionDetail("SSR Normal Detail", Range(0, 1)) = 1
+        _ScreenReflectionDistortion("SSR Distortion", Range(0, 0.2)) = 0.04
         _SunStrength("Sun Highlight", Range(0, 4)) = 1
         // Normals for the Fresnel term are this much flatter. This keeps small ripples from reflecting the ground.
         _FresnelNormalFlatten("Fresnel Normal Flatten", Range(0, 1)) = 0.5
+        // Curve and limit of the reflection share. Power 5 and maximum 1 are the physical Schlick curve. A lower
+        // maximum keeps the water colour at grazing views.
+        _FresnelPower("Fresnel Power", Range(1, 5)) = 5
+        _FresnelMax("Fresnel Max", Range(0, 1)) = 1
 
         [Header(Light Through Crests)]
         _SSSColor("Crest Light Color", Color) = (0.1, 0.45, 0.4, 1)

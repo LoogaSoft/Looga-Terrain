@@ -107,6 +107,11 @@ namespace LoogaSoft.Terrain.Geology
         private const float GroundHashStep = 1f;
         private static double _nextGroundCheck;
         [System.NonSerialized] private TerrainBaseHeights.LoadWait _loadWait;
+        // True when the ground below the kit has the ground hash: after a build on complete ground, after a check that
+        // found the same ground, or after a load that kept the check. A scene save then writes the ground file.
+        [System.NonSerialized] private bool _groundVerified;
+        // True from a load until the first ground check, when the ground file of the scene save has the ground hash.
+        [System.NonSerialized] private bool _groundFileMatches;
 #endif
         // True from a cache load until the next editor update. OnValidate of the load then queues no build.
         [System.NonSerialized] private bool _loadedFromCache;
@@ -138,14 +143,22 @@ namespace LoogaSoft.Terrain.Geology
         #region Built-in
         private void OnEnable()
         {
+            // A second OnEnable without OnDisable must not add second handlers, which OnDisable would leave behind.
+            UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
+            LoogaGeneratedVirtualGeometry.Changed -= OnVirtualGeometryChanged;
             LoogaGeneratedVirtualGeometry.Changed += OnVirtualGeometryChanged;
+            LoogaCaveEntrance.DetailAreasChanged -= OnCaveEntrancesChanged;
             LoogaCaveEntrance.DetailAreasChanged += OnCaveEntrancesChanged;
+            TerrainBaseHeights.Changed -= OnBaseHeightsChanged;
             TerrainBaseHeights.Changed += OnBaseHeightsChanged;
             WatchGround(_groundSource);
 #if UNITY_EDITOR
             _loadWait = default;
+            UnityEditor.EditorApplication.update -= EditorTick;
             UnityEditor.EditorApplication.update += EditorTick;
+            UnityEditor.SceneManagement.EditorSceneManager.sceneSaved -= OnSceneSaved;
+            UnityEditor.SceneManagement.EditorSceneManager.sceneSaved += OnSceneSaved;
             LiveWork.Add(this);
 #endif
             // The first build after a load is no change. The saved terrain already has the result of stamps that read
@@ -164,6 +177,7 @@ namespace LoogaSoft.Terrain.Geology
             WatchGround(null);
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.update -= EditorTick;
+            UnityEditor.SceneManagement.EditorSceneManager.sceneSaved -= OnSceneSaved;
             LiveWork.Remove(this);
             if (GeneratedReloadHandover.Unloading && _kitOutput != null && !((ILiveWork)this).HasPendingWork)
             {
@@ -185,7 +199,7 @@ namespace LoogaSoft.Terrain.Geology
         private void OnValidate()
         {
             _settings.FillTop = true;
-            if (GeneratedReloadHandover.KeepsOutputOnLoad || _loadedFromCache) return;
+            if (GeneratedReloadHandover.KeepsOutputOnLoadFor(this) || _loadedFromCache) return;
             _shapeChanged = true;
             QueueBuild();
         }
@@ -321,6 +335,7 @@ namespace LoogaSoft.Terrain.Geology
                 writer.Write(shape);
                 writer.Write(groundText);
             });
+            _groundVerified = true;
 #endif
         }
 
@@ -359,11 +374,70 @@ namespace LoogaSoft.Terrain.Geology
                 _groundChange = -1.0;
                 return;
             }
+            if (_groundFileMatches)
+            {
+                _groundFileMatches = false;
+                // The heights are those of the save, and the kit had this ground at the save. The ground check of a
+                // ground source evaluates the stamps, which takes seconds after a load.
+                if (TerrainBaseHeights.HeightsMatchSave)
+                {
+                    _groundChange = -1.0;
+                    _groundVerified = true;
+                    return;
+                }
+            }
 
             Rect region = OutlineRect(SampleOutline(out _), 10f);
+            // A prefetch keeps heights (native memory) before the check reads them. The rock face queue keeps the source,
+            // so a script reload or the editor exit before the next check still releases them.
+            if (_groundSource) LoogaRockFace.KeepGroundUntilIdle(_groundSource);
             if (_groundSource && !_groundSource.Prefetch(region)) return;
             _groundChange = -1.0;
-            if (GroundDiffers(region)) QueueBuild();
+            if (GroundDiffers(region))
+            {
+                QueueBuild();
+                return;
+            }
+            _groundVerified = true;
+        }
+
+        private string GroundFilePath => System.IO.Path.ChangeExtension(GeneratedMeshCache.PathOf(this), ".ground");
+
+        private static Hash128 GroundFileKey => Hash128.Compute("Rock formation ground 1");
+
+        // The size and the write time of the scene file, so a ground file belongs to one scene save.
+        private static string SceneStamp(string path)
+        {
+            var info = new System.IO.FileInfo(path);
+            return info.Exists ? info.Length + ":" + info.LastWriteTimeUtc.Ticks : string.Empty;
+        }
+
+        // Writes the ground of the kit at a scene save, when the kit has the ground of its build.
+        private void OnSceneSaved(UnityEngine.SceneManagement.Scene scene)
+        {
+            if (scene != gameObject.scene || _mode != RockFormationMode.Kit || _kitOutput == null || !_groundVerified ||
+                _groundChange >= 0.0 || _groundPending || _buildQueued) return;
+            string ground = _groundHash.ToString();
+            string stamp = SceneStamp(scene.path);
+            GeneratedMeshCache.WriteFile(GroundFilePath, GroundFileKey, writer =>
+            {
+                writer.Write(ground);
+                writer.Write(stamp);
+            });
+        }
+
+        private bool GroundFileMatches()
+        {
+            try
+            {
+                using System.IO.BinaryReader reader = GeneratedMeshCache.OpenFile(GroundFilePath, GroundFileKey);
+                return reader != null && reader.ReadString() == _groundHash.ToString() &&
+                    reader.ReadString() == SceneStamp(gameObject.scene.path);
+            }
+            catch (System.IO.IOException)
+            {
+                return false;
+            }
         }
 
         private bool GroundDiffers(Rect region)
@@ -447,7 +521,10 @@ namespace LoogaSoft.Terrain.Geology
                 _shapeChanged = false;
                 _loadedFromCache = true;
 #if UNITY_EDITOR
-                CheckGroundLater(!GeneratedReloadHandover.TakeCheckedGround(ReloadKey, _groundHash));
+                bool kept = GeneratedReloadHandover.TakeCheckedGround(this, ReloadKey, _groundHash);
+                _groundVerified = kept;
+                _groundFileMatches = !kept && GroundFileMatches();
+                CheckGroundLater(!kept);
 #endif
                 return true;
             }
@@ -574,7 +651,7 @@ namespace LoogaSoft.Terrain.Geology
         private bool AdoptAfterReload()
         {
 #if UNITY_EDITOR
-            _output = RockFaceOutput.TakeAfterReload(ReloadKey, out _shapeHash);
+            _output = RockFaceOutput.TakeAfterReload(this, ReloadKey, out _shapeHash);
             return _output != null;
 #else
             return false;
@@ -584,6 +661,12 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
         private void EditorTick()
         {
+            // A scene close can destroy the component without OnDisable for every subscription.
+            if (!this)
+            {
+                UnityEditor.EditorApplication.update -= EditorTick;
+                return;
+            }
             _loadedFromCache = false;
             if (Application.isPlaying) return;
             _loadWait.Step();
@@ -614,7 +697,12 @@ namespace LoogaSoft.Terrain.Geology
             if (Application.isPlaying || _mode != RockFormationMode.Kit || _kitOutput == null) return;
             Bounds bounds = _kitOutput.Bounds;
             var area = Rect.MinMaxRect(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z);
-            if (area.Overlaps(worldRegion)) _groundChange = Time.realtimeSinceStartupAsDouble;
+            if (!area.Overlaps(worldRegion)) return;
+            _groundChange = Time.realtimeSinceStartupAsDouble;
+#if UNITY_EDITOR
+            _groundVerified = false;
+            _groundFileMatches = false;
+#endif
         }
 
         private void QueueBuild()

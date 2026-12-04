@@ -125,14 +125,21 @@ namespace LoogaSoft.Terrain.Geology
         #region Built-in
         private void OnEnable()
         {
+            // A second OnEnable without OnDisable must not add second handlers, which OnDisable would leave behind.
+            UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
+            LoogaCaveSystem.ShapeChanged -= OnCaveShapeChanged;
             LoogaCaveSystem.ShapeChanged += OnCaveShapeChanged;
+            LoogaGeneratedVirtualGeometry.Changed -= OnVirtualGeometryChanged;
             LoogaGeneratedVirtualGeometry.Changed += OnVirtualGeometryChanged;
+            LoogaCaveEntrance.DetailAreasChanged -= OnCaveEntrancesChanged;
             LoogaCaveEntrance.DetailAreasChanged += OnCaveEntrancesChanged;
+            TerrainBaseHeights.Changed -= OnBaseHeightsChanged;
             TerrainBaseHeights.Changed += OnBaseHeightsChanged;
             WatchGround(_groundSource);
 #if UNITY_EDITOR
             _loadWait = default;
+            UnityEditor.EditorApplication.update -= EditorTick;
             UnityEditor.EditorApplication.update += EditorTick;
             LiveWork.Add(this);
 #endif
@@ -178,7 +185,7 @@ namespace LoogaSoft.Terrain.Geology
         // OnValidate must not create objects, so it only queues the build.
         private void OnValidate()
         {
-            if (!GeneratedReloadHandover.KeepsOutputOnLoad && !_loadedFromCache) QueueBuild();
+            if (!GeneratedReloadHandover.KeepsOutputOnLoadFor(this) && !_loadedFromCache) QueueBuild();
         }
         #endregion
 
@@ -435,7 +442,7 @@ namespace LoogaSoft.Terrain.Geology
             _buildQueued = false;
             _loadedFromCache = true;
 #if UNITY_EDITOR
-            CheckGroundLater(!GeneratedReloadHandover.TakeCheckedGround(ReloadKey, _groundHash));
+            CheckGroundLater(!GeneratedReloadHandover.TakeCheckedGround(this, ReloadKey, _groundHash));
 #endif
             return true;
         }
@@ -670,7 +677,7 @@ namespace LoogaSoft.Terrain.Geology
         private bool AdoptAfterReload()
         {
 #if UNITY_EDITOR
-            _output = RockFaceOutput.TakeAfterReload(ReloadKey, out _);
+            _output = RockFaceOutput.TakeAfterReload(this, ReloadKey, out _);
             if (_output == null) return false;
             if (_grassOnTop) GrassGround.Register(this);
             return true;
@@ -689,6 +696,12 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
         private void EditorTick()
         {
+            // A scene close can destroy the component without OnDisable for every subscription.
+            if (!this)
+            {
+                UnityEditor.EditorApplication.update -= EditorTick;
+                return;
+            }
             _loadedFromCache = false;
             // The stamps also write heights that did not change, for example at an editor start.
             if (!Application.isPlaying)

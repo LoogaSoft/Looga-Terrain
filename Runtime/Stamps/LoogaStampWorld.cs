@@ -269,6 +269,7 @@ namespace LoogaSoft.Terrain.Stamps
             if (!Application.isPlaying && _validBaseHeights.Count == 0) LoadBaseHeights?.Invoke(this);
             TerrainBaseHeights.Source = FindBaseHeights;
             TerrainBaseHeights.Settled = AreBaseHeightsSettled;
+            TerrainBaseHeights.MatchesSave = () => HeightsMatchSave;
         }
 
         private void OnDisable()
@@ -1038,8 +1039,15 @@ namespace LoogaSoft.Terrain.Stamps
             NotifyHeightsUpdated(region);
         }
 
+        /// <summary>
+        /// True after the editor load took a saved result with the same scene file, terrain files and stamp code, until the
+        /// next height write.
+        /// </summary>
+        internal bool HeightsMatchSave { get; set; }
+
         private void NotifyHeightsUpdated(Rect region)
         {
+            HeightsMatchSave = false;
             _fieldMaps?.InvalidateFlow(region);
             HeightsUpdated?.Invoke(region);
             TerrainBaseHeights.RaiseChanged(region);

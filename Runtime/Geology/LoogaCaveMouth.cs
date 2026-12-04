@@ -74,6 +74,8 @@ namespace LoogaSoft.Terrain.Geology
         private void OnEnable()
         {
 #if UNITY_EDITOR
+            // A second OnEnable without OnDisable must not add second handlers, which OnDisable would leave behind.
+            UnityEditor.EditorApplication.update -= EditorTick;
             UnityEditor.EditorApplication.update += EditorTick;
 #endif
             Rebuild();
@@ -330,6 +332,12 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
         private void EditorTick()
         {
+            // A scene close can destroy the component without OnDisable for every subscription.
+            if (!this)
+            {
+                UnityEditor.EditorApplication.update -= EditorTick;
+                return;
+            }
             if (Application.isPlaying) return;
             if (_buildQueued || transform.localToWorldMatrix != _builtMatrix) Rebuild();
         }

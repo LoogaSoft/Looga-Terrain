@@ -149,7 +149,7 @@ namespace LoogaSoft.Terrain.Geology
         // OnValidate must not create objects, so it only queues the build.
         private void OnValidate()
         {
-            if (!GeneratedReloadHandover.KeepsOutputOnLoad) QueueBuild();
+            if (!GeneratedReloadHandover.KeepsOutputOnLoadFor(this)) QueueBuild();
         }
         #endregion
 

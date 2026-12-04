@@ -17,6 +17,8 @@ namespace LoogaSoft.Terrain.Water
     /// The file holds the output that the editor shows. The output key changes with each new output, so a player build
     /// writes the file again only after a change. The plunge waves and the near shore window are built in the player:
     /// they read the network solve and the camera.
+    /// The editor keeps the same output for its next scene open or start, as Unreal keeps derived data: a scene save
+    /// writes it, and an open of the same saved scene file with the same body inputs and water code reads it.
     /// </remarks>
     public sealed partial class LoogaWaterBody : IGeneratedMeshSource
     {
@@ -48,18 +50,34 @@ namespace LoogaSoft.Terrain.Water
         }
 
         #region Load
-        // Loads the shipped surface in a player. Returns false when there is no file, or it cannot be read: the body
-        // builds then.
+        // Loads the shipped surface in a player, or the output of the last scene save in the editor. Returns false when
+        // there is no file, or it cannot be read: the body builds then.
         private bool LoadShipped()
         {
-            if (!Application.isPlaying) return false;
-            string path = GeneratedMeshCache.PlayerPath(this);
+            string path;
+            Hash128? key;
+            if (Application.isPlaying)
+            {
+                path = GeneratedMeshCache.PlayerPath(this);
+                key = null;
+            }
+            else
+            {
+#if UNITY_EDITOR
+                string scene = gameObject.scene.path;
+                if (string.IsNullOrEmpty(scene)) return false;
+                path = EditorOutputPath;
+                key = EditorOutputKey(SceneStamp(scene));
+#else
+                return false;
+#endif
+            }
             if (path == null) return false;
 
             using ProfilerMarker.AutoScope load = LoogaWaterMarkers.Load.Auto();
             try
             {
-                using BinaryReader reader = GeneratedMeshCache.OpenFile(path, null);
+                using BinaryReader reader = GeneratedMeshCache.OpenFile(path, key);
                 if (reader == null) return false;
                 ReadShipped(reader);
             }
@@ -203,14 +221,46 @@ namespace LoogaSoft.Terrain.Water
             {
                 return GeneratedMeshBuild.Never;
             }
-            WriteShipped(network);
+            WriteShipped(GeneratedMeshCache.PathOf(this), _outputKey, network);
             return GeneratedMeshBuild.Built;
         }
 
         bool IGeneratedMeshSource.PlayerCanBuild => true;
+        #endregion
 
+        #region Editor Load
+        private string EditorOutputPath => Path.ChangeExtension(GeneratedMeshCache.PathOf(this), ".water");
+
+        // The scene file of the save, the inputs of the mesh and the shore, and the water code. The terrain and the
+        // flow zones are in the saved scene.
+        private Hash128 EditorOutputKey(string sceneStamp)
+        {
+            return Hash128.Compute("Water body editor output 1|" + sceneStamp + "|" + GetBuildInputs() + "|" +
+                GeneratedReloadHandover.CodeVersionOf(this));
+        }
+
+        // The size and the write time of the scene file, so an output file belongs to one scene save.
+        private static string SceneStamp(string path)
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? info.Length + ":" + info.LastWriteTimeUtc.Ticks : string.Empty;
+        }
+
+        // Writes the output at a scene save. A body with a waiting build, flow, shore or network solve writes nothing,
+        // so its next load builds.
+        private void OnSceneSaved(UnityEngine.SceneManagement.Scene scene)
+        {
+            if (scene != gameObject.scene || !isActiveAndEnabled) return;
+            LoogaWaterNetwork network = LoogaWaterNetwork.Find(this);
+            if (_buildQueued || _flowQueued || _shoreQueued || network && network.SolveQueued || !_mesh ||
+                VertexCount == 0) return;
+            WriteShipped(EditorOutputPath, EditorOutputKey(SceneStamp(scene.path)), network);
+        }
+        #endregion
+
+        #region Write
         // Copies the output on the main thread. A worker thread writes the file.
-        private void WriteShipped(LoogaWaterNetwork network)
+        private void WriteShipped(string path, Hash128 key, LoogaWaterNetwork network)
         {
             GeneratedMeshCache.RawMesh mesh = GeneratedMeshCache.RawMesh.From(_mesh);
             int vertexCount = VertexCount;
@@ -234,7 +284,7 @@ namespace LoogaSoft.Terrain.Water
             TextureCopy coverageMap = coverage ? new TextureCopy(_coverage.Texture) : null;
             TextureCopy waves = _shoreWaveField.Texture ? new TextureCopy(_shoreWaveField.Texture) : null;
 
-            GeneratedMeshCache.WriteFile(GeneratedMeshCache.PathOf(this), _outputKey, writer =>
+            GeneratedMeshCache.WriteFile(path, key, writer =>
             {
                 writer.Write(ShippedFormatVersion);
                 mesh.Write(writer);

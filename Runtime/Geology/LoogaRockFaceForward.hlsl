@@ -35,6 +35,9 @@ struct RockDerivatives
     float crackDy;
     float2 uvDx;
     float2 uvDy;
+    // The same steps of UV1, when the tiled rock layer uses it (_RockDetailUVSet).
+    float2 uv1Dx;
+    float2 uv1Dy;
     // The world-to-object matrix of the instance. A resolve draw has no object matrix of its own.
     float4x4 worldToObject;
 };
@@ -91,7 +94,9 @@ struct Varyings
     half2 caveShade : TEXCOORD8;
     half4 masks : TEXCOORD9;
 #if defined(_ROCK_UV)
-    float2 uv : TEXCOORD10;
+    // xy: the asset UV (UV0). zw: UV1, which the tiled rock layer can use (_RockDetailUVSet), for example the original
+    // UV of an asset whose UV0 is a bake atlas.
+    float4 uv : TEXCOORD10;
 #endif
     UNITY_VERTEX_INPUT_INSTANCE_ID
 };
@@ -293,16 +298,53 @@ static const half RockDetailNeutral = 4.59479h;
 
 // Asset texture mode: the UV textures of the asset. The tangent frame comes from the screen derivatives of the position and
 // the UV, so the asset mesh needs no tangents. The tiled rock layer uses the same frame: tiling scales the UV only.
-void RockSampleAsset(float2 uv, half3 normal, float3 positionDx, float3 positionDy, out half3 albedo, out half3 normalWS,
-    out half4 mask)
+void RockTopLayer(float2 uv, float2 uvDx, float2 uvDy, float3 positionWS, float3 positionDx, float3 positionDy,
+    half3 normal, float3 tangent, float3 bitangent, inout half3 albedo, half3 normalTS, inout half4 mask,
+    inout half3 normalWS);
+
+// Reoriented normal mapping: the detail normal turns with the base normal (Unreal BlendAngleCorrectedNormals).
+half3 RockBlendReoriented(half3 base, half3 detail)
 {
+    half3 t = base + half3(0.0h, 0.0h, 1.0h);
+    half3 u = detail * half3(-1.0h, -1.0h, 1.0h);
+    return normalize(t * dot(t, u) / max(t.z, 0.001h) - u);
+}
+
+// The scaled tangent frame of a UV set, from the screen derivatives of the position and the UV.
+void RockUvFrame(half3 normal, float3 positionDx, float3 positionDy, float2 uvDx, float2 uvDy, out float3 tangent,
+    out float3 bitangent)
+{
+    float3 perpendicularY = cross(positionDy, normal);
+    float3 perpendicularX = cross(normal, positionDx);
+    tangent = perpendicularY * uvDx.x + perpendicularX * uvDy.x;
+    bitangent = perpendicularY * uvDx.y + perpendicularX * uvDy.y;
+    // The frame vectors are products of two screen derivatives. On a large asset with a small UV island, near the
+    // camera, their squared length is about 1e-14 (3 mm per pixel x 6e-5 UV per pixel). A floor of 1e-12 shrank the
+    // frame there, and the geometry normal hid the normal maps. The floor only guards a degenerate UV.
+    float scale = rsqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-30));
+    tangent *= scale;
+    bitangent *= scale;
+}
+
+// uvs: xy the asset UV (UV0), zw UV1 (used by the tiled rock layer when _RockDetailUVSet is 1).
+void RockSampleAsset(float4 uvs, float3 positionWS, half3 normal, float3 positionDx, float3 positionDy,
+    out half3 albedo, out half3 normalWS, out half4 mask)
+{
+    float2 uv = uvs.xy;
 #if defined(LOOGA_ROCK_VG_RESOLVE)
     float2 uvDx = RockVgDerivatives.uvDx;
     float2 uvDy = RockVgDerivatives.uvDy;
+    float2 uv1Dx = RockVgDerivatives.uv1Dx;
+    float2 uv1Dy = RockVgDerivatives.uv1Dy;
 #else
     float2 uvDx = ddx(uv);
     float2 uvDy = ddy(uv);
+    float2 uv1Dx = ddx(uvs.zw);
+    float2 uv1Dy = ddy(uvs.zw);
 #endif
+    float3 tangent;
+    float3 bitangent;
+    RockUvFrame(normal, positionDx, positionDy, uvDx, uvDy, tangent, bitangent);
     albedo = ROCK_SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv, uvDx, uvDy).rgb;
     mask = ROCK_SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, uv, uvDx, uvDy);
     half3 normalTS = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv, uvDx, uvDy),
@@ -310,9 +352,13 @@ void RockSampleAsset(float2 uv, half3 normal, float3 positionDx, float3 position
     [branch]
     if (max(_RockDetailStrength, _RockDetailNormalStrength) > 0.001h)
     {
-        float2 detailUV = uv * _RockDetailUV.xy + _RockDetailUV.zw;
-        float2 detailDx = uvDx * _RockDetailUV.xy;
-        float2 detailDy = uvDy * _RockDetailUV.xy;
+        bool detailOnUv1 = _RockDetailUVSet > 0.5h;
+        float2 detailSource = detailOnUv1 ? uvs.zw : uv;
+        float2 sourceDx = detailOnUv1 ? uv1Dx : uvDx;
+        float2 sourceDy = detailOnUv1 ? uv1Dy : uvDy;
+        float2 detailUV = detailSource * _RockDetailUV.xy + _RockDetailUV.zw;
+        float2 detailDx = sourceDx * _RockDetailUV.xy;
+        float2 detailDy = sourceDy * _RockDetailUV.xy;
         half area = ROCK_SAMPLE_TEXTURE2D(_RockDetailAreaMap, sampler_RockDetailMap, uv, uvDx, uvDy).a;
         [branch]
         if (_RockDetailStrength > 0.001h)
@@ -327,15 +373,89 @@ void RockSampleAsset(float2 uv, half3 normal, float3 positionDx, float3 position
         }
         half3 detailNormal = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_RockDetailNormalMap, sampler_RockDetailMap,
             detailUV, detailDx, detailDy), _RockDetailNormalStrength * area);
-        // Whiteout blend: the slopes of both layers add.
-        normalTS = normalize(half3(normalTS.xy + detailNormal.xy, normalTS.z * detailNormal.z));
+        [branch]
+        if (detailOnUv1)
+        {
+            // The tiled normal belongs to the frame of UV1. It turns into the frame of UV0, so that it blends with the
+            // asset normal.
+            float3 tangent1;
+            float3 bitangent1;
+            RockUvFrame(normal, positionDx, positionDy, sourceDx, sourceDy, tangent1, bitangent1);
+            float3 detailWS = normalize(tangent1 * detailNormal.x + bitangent1 * detailNormal.y + normal * detailNormal.z);
+            detailNormal = normalize(half3(dot(detailWS, normalize(tangent)), dot(detailWS, normalize(bitangent)),
+                dot(detailWS, (float3)normal)));
+        }
+        [branch]
+        if (_AssetPlanarNormal > 0.5h)
+        {
+            // Unreal M_Rock macro normal: the asset normal shows only where the geometry does not look up (planar
+            // mask), over a flat or a tiled base. The tiled rock normal then goes on top with reoriented normal
+            // mapping (BlendAngleCorrectedNormals).
+            half planar = 1.0h - saturate(normal.y);
+            half3 under = _AssetPlanarNormalOverDetail > 0.5h ? detailNormal : half3(0.0h, 0.0h, 1.0h);
+            half3 base = normalize(lerp(under, normalTS, planar));
+            normalTS = RockBlendReoriented(base, detailNormal);
+        }
+        else
+        {
+            // Whiteout blend: the slopes of both layers add.
+            normalTS = normalize(half3(normalTS.xy + detailNormal.xy, normalTS.z * detailNormal.z));
+        }
     }
-    float3 perpendicularY = cross(positionDy, normal);
-    float3 perpendicularX = cross(normal, positionDx);
-    float3 tangent = perpendicularY * uvDx.x + perpendicularX * uvDy.x;
-    float3 bitangent = perpendicularY * uvDx.y + perpendicularX * uvDy.y;
-    float scale = rsqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-12));
-    normalWS = normalize(tangent * scale * normalTS.x + bitangent * scale * normalTS.y + normal * normalTS.z);
+    normalWS = normalize(tangent * normalTS.x + bitangent * normalTS.y + normal * normalTS.z);
+    [branch]
+    if (_TopLayer > 0.5h)
+    {
+        RockTopLayer(uv, uvDx, uvDy, positionWS, positionDx, positionDy, normal, tangent, bitangent, albedo, normalTS,
+            mask, normalWS);
+    }
+}
+
+// The world plane of the top layer mask: the plane of the dominant axis of the geometry normal (threshold 0.67), with
+// the axes of an Unreal level in Unity space (Unreal x = Unity x, Unreal y = -Unity z, Unreal z = Unity y). This is the
+// planar world projection of the Unreal M_Rock top layer.
+float2 RockTopLayerPlane(float3 position, half3 normal)
+{
+    if (abs(normal.z) > 0.67h) return float2(position.x, position.y);
+    if (abs(normal.y) > 0.67h) return float2(position.x, -position.z);
+    return float2(-position.z, position.y);
+}
+
+// Top layer of an asset. The mask value holds the layer back. Faces that look up take it. The layer height (albedo
+// alpha) breaks its edge with the "Lerp Alpha No Contrast" output of the Unreal HeightLerp function.
+void RockTopLayer(float2 uv, float2 uvDx, float2 uvDy, float3 positionWS, float3 positionDx, float3 positionDy,
+    half3 normal, float3 tangent, float3 bitangent, inout half3 albedo, half3 normalTS, inout half4 mask,
+    inout half3 normalWS)
+{
+    float2 layerUV = uv * _TopLayerUV.xy + _TopLayerUV.zw;
+    float2 layerDx = uvDx * _TopLayerUV.xy;
+    float2 layerDy = uvDy * _TopLayerUV.xy;
+    half4 layer = ROCK_SAMPLE_TEXTURE2D(_TopLayerMap, sampler_RockDetailMap, layerUV, layerDx, layerDy);
+
+    float2 scale = float2(1.0, _TopLayerMaskParams.y) / max(_TopLayerMaskParams.x, 0.01);
+    float2 plane = RockTopLayerPlane(positionWS, normal);
+    float2 maskUV = plane * scale;
+    float2 maskDx = (RockTopLayerPlane(positionWS + positionDx, normal) - plane) * scale;
+    float2 maskDy = (RockTopLayerPlane(positionWS + positionDy, normal) - plane) * scale;
+    half spots = dot(ROCK_SAMPLE_TEXTURE2D(_TopLayerMaskMap, sampler_MaskMap, maskUV, maskDx, maskDy),
+        _TopLayerMaskChannel);
+    half hold = pow(max(spots * (half)_TopLayerMaskParams.z, 0.0h), (half)_TopLayerMaskParams.w);
+
+    // Unreal WorldAlignedBlend with an explicit normal: the pixel normal against world up.
+    half up = saturate(0.5h * _TopLayerUpParams.x * normalWS.y + _TopLayerUpParams.y);
+    half phase = saturate(up - hold);
+    half height = saturate(pow(max(layer.a, 0.0h), _TopLayerUpParams.w) * _TopLayerUpParams.z);
+    half alpha = saturate(height - 1.0h + 2.0h * phase);
+
+    half3 layerNormal = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_TopLayerNormalMap, sampler_RockDetailMap, layerUV,
+        layerDx, layerDy), _TopLayerNormalStrength);
+    // The layer keeps the slope of the surface below it (whiteout blend), as the Unreal top layer does.
+    layerNormal = normalize(half3(normalTS.xy + layerNormal.xy, normalTS.z * layerNormal.z));
+    half3 blended = normalize(lerp(normalTS, layerNormal, alpha));
+    normalWS = normalize(tangent * blended.x + bitangent * blended.y + normal * blended.z);
+    albedo = lerp(albedo, layer.rgb * _TopLayerColor.rgb, alpha);
+    mask.g = lerp(mask.g, 1.0h, alpha);
+    mask.a = lerp(mask.a, _TopLayerSmoothness, alpha);
 }
 #endif
 
@@ -736,6 +856,16 @@ half3 RockEdgeRound(float3 positionDx, float3 positionDy, half3 geometryNormal, 
     return (half3)normalize((float3)normalWS + gradient);
 }
 
+// The surface masks from the vertex colors of an asset (_AssetVertexMasks): R ambient occlusion, G curvature.
+// Curvature gives the edge and lifts the ridge from neutral 0.5. Low occlusion gives the crevice. No shelter value.
+// _AssetVertexMaskGain amplifies both masks.
+half4 RockAssetVertexMasks(half4 color)
+{
+    half edge = saturate(color.g * _AssetVertexMaskGain.y);
+    half crevice = saturate((1.0h - color.r) * _AssetVertexMaskGain.x);
+    return half4(edge, 0.5h + 0.5h * edge, crevice, 0.0h);
+}
+
 // Weathering from the surface masks of a generated rock. Edges wear to a paler color. The texture height and a world
 // noise set the limit of the wear, so its border is sharp and irregular at the pixel scale although the masks are
 // vertex values. Crevices and hollows darken, and the rock under a ledge gets less light. A deposit fills the low parts
@@ -831,11 +961,17 @@ Varyings RockVertex(Attributes input)
 #if defined(_ROCK_UV)
     // An asset has no generated rock colors. The ground shows the terrain point beside the asset. The offset to one
     // point changes linearly over the mesh, so the interpolation between the vertices keeps it exact.
-    output.uv = input.uv;
+    output.uv = float4(input.uv, input.groundOffset);
     output.color = half4(0.5h, 0.5h, 0.5h, 0.0h);
     output.groundOffset = _RockGroundCenter.w > 0.0 ? _RockGroundCenter.xz - position.positionWS.xz : float2(0, 0);
 #endif
     output.masks = _RockMasks > 0.5h ? (half4)input.masks : half4(0.0h, 0.5h, 0.0h, 0.0h);
+#if defined(_ROCK_UV)
+    if (_RockMasks > 0.5h && _AssetVertexMasks > 0.5h)
+    {
+        output.masks = RockAssetVertexMasks(input.color);
+    }
+#endif
     output.caveShade = half2(_LoogaCaveShade > 0.5h ? saturate(input.caveShade.x) : 0.0h,
         _CrackLineWidth > 0.0h ? input.caveShade.y : 10.0h);
     output.fogFactor = ComputeFogFactor(position.positionCS.z);
@@ -890,7 +1026,7 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     half4 maskNear;
 #if defined(_ROCK_UV)
     // Red of the asset mask marks the ground. The blue channel holds the texture height as in the rock mask.
-    RockSampleAsset(input.uv, geometryNormal, positionDx, positionDy, albedoNear, normalNear, maskNear);
+    RockSampleAsset(input.uv, positionWS, geometryNormal, positionDx, positionDy, albedoNear, normalNear, maskNear);
     groundWeight = maskNear.r;
     [branch]
     if (_GroundUpStart > 0.001h)
@@ -1039,7 +1175,7 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     [branch]
     if (_GroundFringe > 0.001h)
     {
-        half fringe = RockGroundFringe(input.uv, positionWS, geometryNormal);
+        half fringe = RockGroundFringe(input.uv.xy, positionWS, geometryNormal);
         albedo = lerp(albedo, albedo * _GroundFringeColor.rgb * 2.0h, fringe);
     }
 #endif

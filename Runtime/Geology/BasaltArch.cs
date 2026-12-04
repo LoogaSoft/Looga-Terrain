@@ -16,7 +16,11 @@ namespace LoogaSoft.Terrain.Geology
         /// <summary>Bent columns that start at both feet. Outer columns can end before the crown.</summary>
         ColumnBundle,
         /// <summary>Rock blocks: block columns along the arch, cut into curved blocks by staggered joints.</summary>
-        Blocks
+        Blocks,
+        /// <summary>
+        /// Solid rock prefabs in rings along the arch. A load reads the placements from a cache file and builds nothing.
+        /// </summary>
+        Kit
     }
 
     /// <summary>
@@ -104,7 +108,7 @@ namespace LoogaSoft.Terrain.Geology
     [SelectionBase]
     [RequireComponent(typeof(SplineContainer), typeof(MeshFilter), typeof(MeshRenderer))]
     [AddComponentMenu("Looga Terrain/Basalt Arch")]
-    public sealed class BasaltArch : MonoBehaviour
+    public sealed class BasaltArch : MonoBehaviour, IGeneratedMeshSource
     {
         [Header("Spline")]
         [SerializeField] private SplineContainer _spline;
@@ -128,6 +132,9 @@ namespace LoogaSoft.Terrain.Geology
         [SerializeField] private RockArchBlocks _blocks = new();
         [Tooltip("Material of the Blocks construction, for example the rock face material.")]
         [SerializeField] private Material _blockMaterial;
+        [Tooltip("Rock prefabs for the Kit construction. The Blocks settings give the path, the feet and the Crown " +
+                 "Scale.")]
+        [SerializeField] private RockArchKit _kit = new();
 
         [Header("Tessellation")]
         [SerializeField, Min(2f)] private float _sampleSpacing = 24f;
@@ -156,12 +163,13 @@ namespace LoogaSoft.Terrain.Geology
         private readonly List<GameObject> _chunks = new();
         private readonly List<Mesh> _chunkMeshes = new();
         private RockFaceOutput _blockOutput;
+        private RockKitOutput _kitOutput;
 
         public SplineContainer Spline => _spline;
         /// <summary>The whole arch mesh. Null while the arch draws in chunks without a collider.</summary>
         public Mesh GeneratedMesh => _generatedMesh;
         /// <summary>The number of render chunks. 0 when the arch draws as one mesh.</summary>
-        public int ChunkCount => _blockOutput?.ChunkCount ?? _chunkMeshes.Count;
+        public int ChunkCount => _blockOutput?.ChunkCount ?? _kitOutput?.Count ?? _chunkMeshes.Count;
         public string Diagnostic { get; private set; }
 
         private void Reset()
@@ -178,6 +186,7 @@ namespace LoogaSoft.Terrain.Geology
             LoogaCaveEntrance.DetailAreasChanged += OnCaveEntrancesChanged;
             AdoptChunks();
             if (AdoptAfterReload()) return;
+            if (_construction == BasaltArchConstruction.Kit && (LoadPlayerKit() || LoadKitFromCache())) return;
             _rebuildRequested = true;
             RebuildIfNeeded(true);
         }
@@ -270,10 +279,17 @@ namespace LoogaSoft.Terrain.Geology
 
             if (_construction == BasaltArchConstruction.Blocks)
             {
+                ReleaseKit();
                 BuildBlocks();
                 return;
             }
             ReleaseBlocks();
+            if (_construction == BasaltArchConstruction.Kit)
+            {
+                BuildKit();
+                return;
+            }
+            ReleaseKit();
             try
             {
                 Mesh replacement = _construction == BasaltArchConstruction.ColumnBundle
@@ -362,6 +378,109 @@ namespace LoogaSoft.Terrain.Geology
             _blockOutput?.Release();
             _blockOutput = null;
         }
+
+        // The kit arch draws its rocks through the shared kit instance set. The arch renderer draws nothing.
+        private void BuildKit()
+        {
+            ReleaseGeneratedMeshOnly();
+            ReleaseKit();
+            try
+            {
+                List<CliffWallKitPiece> pieces = CliffWallKitPiece.Read(_kit.Pieces);
+                if (pieces.Count == 0)
+                {
+                    Diagnostic = "Assign rock prefabs to the Kit pieces.";
+                    return;
+                }
+                List<CliffWallKitPiece> detailPieces = _kit.DetailPieces.Count > 0
+                    ? CliffWallKitPiece.Read(_kit.DetailPieces)
+                    : pieces;
+                _kitOutput = RockKitOutput.Create(this,
+                    RockKitArchBuilder.Build(_spline, _halfWidth, _halfDepth, _blocks ?? new RockArchBlocks(), _kit,
+                        pieces, detailPieces), _generateCollider);
+#if UNITY_EDITOR
+                if (!Application.isPlaying)
+                {
+                    _kitOutput.Write(GeneratedMeshCache.PathOf(this), KitCacheKey(), _kit.AllPieces(), _ => { });
+                }
+#endif
+            }
+            catch (Exception exception)
+            {
+                Diagnostic = exception.Message;
+                ReleaseKit();
+            }
+        }
+
+        private void ReleaseKit()
+        {
+            _kitOutput?.Release();
+            _kitOutput = null;
+        }
+
+        // Takes the rocks of an earlier editor session. Returns false when the arch must build.
+        private bool LoadKitFromCache()
+        {
+#if UNITY_EDITOR
+            if (Application.isPlaying || !_spline || _spline.Spline == null) return false;
+            return LoadKit(GeneratedMeshCache.PathOf(this), KitCacheKey());
+#else
+            return false;
+#endif
+        }
+
+        // Takes the rocks that the player build shipped. Returns false in the editor and when the arch must build.
+        private bool LoadPlayerKit()
+        {
+            string path = GeneratedMeshCache.PlayerPath(this);
+            if (path == null) return false;
+            using ProfilerMarker.AutoScope load = LoogaGeologyMarkers.ShippedMeshLoad.Auto();
+            return LoadKit(path, null);
+        }
+
+        private bool LoadKit(string path, Hash128? key)
+        {
+            ReleaseGeneratedMeshOnly();
+            ReleaseBlocks();
+            ReleaseKit();
+            _kitOutput = RockKitOutput.Load(this, path, key, _kit.AllPieces(), _generateCollider, _ => { });
+            if (_kitOutput == null) return false;
+            _rebuildRequested = false;
+            Diagnostic = null;
+            return true;
+        }
+
+#if UNITY_EDITOR
+        // The kit has no ground input, so the key holds only the prefabs, the settings, the spline and the code.
+        private Hash128 KitCacheKey()
+        {
+            Hash128 key = RockKitOutput.PrefabHash(_kit.AllPieces());
+            key.Append(GeneratedMeshCache.StateKey(this, _spline).ToString());
+            return key;
+        }
+
+        bool IGeneratedMeshSource.GetCacheFile(out string path, out Hash128 key)
+        {
+            path = null;
+            key = default;
+            if (!isActiveAndEnabled || _construction != BasaltArchConstruction.Kit || !_spline ||
+                _spline.Spline == null)
+            {
+                return false;
+            }
+            path = GeneratedMeshCache.PathOf(this);
+            key = KitCacheKey();
+            return true;
+        }
+
+        GeneratedMeshBuild IGeneratedMeshSource.BuildForPlayer()
+        {
+            RebuildNow();
+            return GeneratedMeshBuild.Built;
+        }
+
+        bool IGeneratedMeshSource.PlayerCanBuild => true;
+#endif
 
         // The virtual geometry lever changed: a block arch builds again for the other path.
         private void OnVirtualGeometryChanged()
@@ -468,6 +587,7 @@ namespace LoogaSoft.Terrain.Geology
         private void ReleaseGeneratedResources()
         {
             ReleaseBlocks();
+            ReleaseKit();
             ReleaseGeneratedMeshOnly();
             DestroyGeneratedObject(_generatedMaterial);
             _generatedMaterial = null;
@@ -498,7 +618,12 @@ namespace LoogaSoft.Terrain.Geology
         {
 #if UNITY_EDITOR
             // A requested rebuild did not run yet, so the meshes of this domain are old. A block arch builds again.
-            if (_rebuildRequested || _construction == BasaltArchConstruction.Blocks) return false;
+            // A kit arch reads its cache file again, which is fast.
+            if (_rebuildRequested || _construction == BasaltArchConstruction.Blocks ||
+                _construction == BasaltArchConstruction.Kit)
+            {
+                return false;
+            }
             GeneratedReloadHandover.Store(ReloadKey, new ReloadState
             {
                 GeneratedMesh = _generatedMesh ? _generatedMesh.GetInstanceID() : 0,
@@ -526,7 +651,7 @@ namespace LoogaSoft.Terrain.Geology
                 Mesh mesh = chunk.GetComponent<MeshFilter>().sharedMesh;
                 if (mesh) _chunkMeshes.Add(mesh);
             }
-            if (!GeneratedReloadHandover.CanAdopt) return false;
+            if (!GeneratedReloadHandover.CanAdoptFor(this)) return false;
             Diagnostic = state.Diagnostic;
             _rebuildRequested = false;
             return true;

@@ -193,10 +193,13 @@ namespace LoogaSoft.Terrain.Roads
         private void OnEnable()
         {
 #if UNITY_EDITOR
+            // A second OnEnable without OnDisable must not add second handlers, which OnDisable would leave behind.
+            UnityEditor.EditorApplication.update -= EditorTick;
             UnityEditor.EditorApplication.update += EditorTick;
             _world = GetComponentInParent<LoogaStampWorld>();
             if (_world)
             {
+                _world.BeforeChangeCapture -= FollowIfMoved;
                 _world.BeforeChangeCapture += FollowIfMoved;
             }
 #endif
@@ -264,6 +267,12 @@ namespace LoogaSoft.Terrain.Roads
         // A pad outside a stamp world still follows in its own editor tick.
         private void EditorTick()
         {
+            // A scene close can destroy the component without OnDisable for every subscription.
+            if (!this)
+            {
+                UnityEditor.EditorApplication.update -= EditorTick;
+                return;
+            }
             if (Application.isPlaying || !this) return;
             FollowIfMoved();
         }

@@ -115,7 +115,7 @@ namespace LoogaSoft.Terrain.Geology
         private const float RoundLimit = 0.75f;
 
         // Frames along the arch at an even step, with straight extensions past both ends for the feet.
-        private sealed class ArchPath
+        internal sealed class ArchPath
         {
             public Vector3[] Centers;
             public Vector3[] Tangents;
@@ -222,7 +222,7 @@ namespace LoogaSoft.Terrain.Geology
         }
 
         #region Path
-        private static ArchPath SamplePath(SplineContainer spline, RockArchBlocks blocks)
+        internal static ArchPath SamplePath(SplineContainer spline, RockArchBlocks blocks)
         {
             float length = spline.CalculateLength();
             if (!float.IsFinite(length) || length <= 1f)
@@ -300,7 +300,7 @@ namespace LoogaSoft.Terrain.Geology
         }
 
         // Size of the cross section along the arch: full at the feet, the crown scale at the middle.
-        private static float SectionScale(float distance, float length, RockArchBlocks blocks)
+        internal static float SectionScale(float distance, float length, RockArchBlocks blocks)
         {
             float along = Mathf.Clamp01(distance / Mathf.Max(length, 1f));
             return Mathf.Lerp(1f, blocks.CrownScale, Mathf.Sin(along * Mathf.PI));

@@ -67,17 +67,21 @@ namespace LoogaSoft.Terrain.Grass
         [SerializeField, Range(0f, 1f)] private float _widthCompensation = 0.5f;
         [Tooltip("Smallest blade width on screen in pixels. Narrower blades get this width. 2 or more keeps far grass " +
                  "stable under temporal antialiasing.")]
-        [SerializeField, Range(0f, 3f)] private float _minimumPixelWidth = 1f;
+        [SerializeField, Range(0f, 6f)] private float _minimumPixelWidth = 1f;
         [Tooltip("Share of the widened blades that are removed. 0 = all stay, so far grass gets denser. 1 = the field " +
                  "keeps the coverage of its natural widths.")]
         [SerializeField, Range(0f, 1f)] private float _widthThinning;
-        [Tooltip("Multiplier of the minimum pixel width for cameras without temporal antialiasing, such as the " +
-                 "Scene view. Wider far blades flicker less without it.")]
+        [Tooltip("Multiplier of the minimum pixel width for cameras without temporal antialiasing, such as capture " +
+                 "cameras and Scene views that do not use the Game view widths. Wider far blades flicker less without it.")]
         [SerializeField, Range(1f, 3f)] private float _minimumPixelWidthWithoutTaa = 1.5f;
         [Tooltip("Color and occlusion of blades only one to four pixels wide move to the average of the blade, so " +
                  "their root to tip contrast does not show as static under temporal antialiasing. 0 = off. Measured: little gain " +
                  "(43 to 37 % flicker with TAA High) and a flatter field, so it stays off.")]
         [SerializeField, Range(0f, 1f)] private float _thinBladeSmoothing;
+        [Tooltip("Point along the blade, from the root (0) to the tip (1), whose color, occlusion and canopy shadow the " +
+                 "smoothed blades take. The upper part of the blades covers most of the view, so a low point darkens " +
+                 "the far field: set it so the field keeps its brightness.")]
+        [SerializeField, Range(0f, 1f)] private float _thinBladeSmoothingHeight = 0.6f;
         [Tooltip("Extra width of blades that the camera sees edge-on.")]
         [SerializeField, Range(0f, 2f)] private float _viewWidening = 0.6f;
         [Tooltip("0 = each blade sways with its own random phase. 1 = neighbouring blades sway together in waves. " +
@@ -88,6 +92,11 @@ namespace LoogaSoft.Terrain.Grass
                  "Narrower rows get wider across the view. The blade does not turn, so the facing and the shading " +
                  "stay. 0 = off.")]
         [SerializeField, Range(0f, 3f)] private float _minimumScreenWidth;
+        [Tooltip("Scene views use the pixel size and the minimum pixel width of the Game view: the main camera at the " +
+                 "Game view resolution, with its antialiasing. The blades then have the same width in meters in both " +
+                 "views, also before the Game view draws. Without this, the minimum width is in the pixels of the " +
+                 "Scene view: a small Scene view then shows much wider blades than the Game view. Editor only.")]
+        [SerializeField] private bool _sceneViewUsesGameWidths = true;
 
         [Header("Temporal Antialiasing")]
         [Tooltip("Draws the blades again into the motion vector texture of cameras with temporal antialiasing, so the " +
@@ -106,6 +115,11 @@ namespace LoogaSoft.Terrain.Grass
         [SerializeField, Range(0.02f, 1f)] private float _contactShadowThickness = 0.3f;
         [Tooltip("Darkening of a shadowed blade. 1 = no direct sunlight.")]
         [SerializeField, Range(0f, 1f)] private float _contactShadowStrength = 0.8f;
+        [Tooltip("Camera distance in meters where the contact shadow ends. It fades out over the last 40 % of this " +
+                 "distance. The march finds a hit or a miss in each pixel, so on far blades only a few pixels wide the " +
+                 "shadow flickers as the blades or the camera move. The canopy shadow of the grass types still shades " +
+                 "the far grass. 0 = no fade.")]
+        [SerializeField, Min(0f)] private float _contactShadowDistance;
 
         [Header("Far Ground Cover")]
         [Tooltip("Canopy closure of the far ground cover for each square meter of blade footprint on a square meter of " +
@@ -230,6 +244,7 @@ namespace LoogaSoft.Terrain.Grass
             {
                 RenderPipelineManager.beginCameraRendering -= OnBeginCameraRendering;
                 Shader.SetGlobalVector(ShaderIds.LeafContactShadows, Vector4.zero);
+                Shader.SetGlobalVector(ShaderIds.LeafContactShadowFade, Vector4.zero);
             }
             foreach (CameraState state in _cameras.Values)
             {
@@ -373,8 +388,12 @@ namespace LoogaSoft.Terrain.Grass
             _pass.Prepare(state);
             Shader.SetGlobalVector(ShaderIds.LeafContactShadows, new Vector4(_contactShadowLength,
                 _contactShadowSteps, _contactShadowThickness, _contactShadowLength > 0f ? _contactShadowStrength : 0f));
+            Shader.SetGlobalVector(ShaderIds.LeafContactShadowFade, new Vector4(0.6f * _contactShadowDistance,
+                _contactShadowDistance, 0f, 0f));
             UniversalAdditionalCameraData cameraData = camera.GetUniversalAdditionalCameraData();
             state.TemporalAntialiasing = cameraData.antialiasing == AntialiasingMode.TemporalAntiAliasing;
+            state.MinimumPixels = MinimumPixels(state.TemporalAntialiasing);
+            UseGameViewWidths(camera, state);
             // With temporal antialiasing the march noise steps through an 8-frame cycle (value 1 to 8), which the
             // history averages. A start from the clock gave a new random pattern each frame, which showed as fizz on
             // still grass. Without temporal antialiasing the per-frame change shows as flicker, so it stays still (0).
@@ -460,7 +479,7 @@ namespace LoogaSoft.Terrain.Grass
             commands.SetComputeVectorParam(_compute, ShaderIds.Distances, new Vector4(CellSize,
                 _fullDensityDistance, _bladeDistance, _fadeShare));
             commands.SetComputeVectorParam(_compute, ShaderIds.Pixels, new Vector4(state.PixelScale,
-                MinimumPixels(state), _widthThinning, 0f));
+                state.MinimumPixels, _widthThinning, 0f));
             commands.SetComputeVectorParam(_compute, ShaderIds.Detail, new Vector4(_lodDistance, _widthCompensation,
                 ringCount, _typeCount));
             commands.SetComputeIntParam(_compute, ShaderIds.NearCapacity, nearCapacity);
@@ -579,10 +598,11 @@ namespace LoogaSoft.Terrain.Grass
             properties.SetBuffer(ShaderIds.Blades, state.Blades);
             properties.SetBuffer(ShaderIds.Types, _types);
             properties.SetBuffer(ShaderIds.Counters, state.Counters);
-            properties.SetVector(ShaderIds.DrawParameters, new Vector4(state.PixelScale, MinimumPixels(state),
+            properties.SetVector(ShaderIds.DrawParameters, new Vector4(state.PixelScale, state.MinimumPixels,
                 _viewWidening, state.Capacity / 4));
             properties.SetVector(ShaderIds.DrawParameters2, new Vector4(_lodDistance, _thinBladeSmoothing, _swayCoherence,
                 _minimumScreenWidth));
+            properties.SetVector(ShaderIds.DrawParameters3, new Vector4(_thinBladeSmoothingHeight, 0f, 0f, 0f));
             properties.SetInt(ShaderIds.Level, 0);
             commands.DrawProceduralIndirect(_indices, Matrix4x4.identity, _material, pass, MeshTopology.Triangles,
                 state.Arguments, 0, properties);
@@ -591,9 +611,27 @@ namespace LoogaSoft.Terrain.Grass
                 state.Arguments, 5 * sizeof(uint), properties);
         }
 
-        private float MinimumPixels(CameraState state)
+        private float MinimumPixels(bool temporalAntialiasing)
         {
-            return _minimumPixelWidth * (state.TemporalAntialiasing ? 1f : _minimumPixelWidthWithoutTaa);
+            return _minimumPixelWidth * (temporalAntialiasing ? 1f : _minimumPixelWidthWithoutTaa);
+        }
+
+        // A Scene view takes the widths of the Game view (see _sceneViewUsesGameWidths): the pixel size of the main
+        // camera at the Game view resolution and its minimum pixel width. They come from the settings, not from the last
+        // Game view render, so a hidden or a not yet drawn Game view gives the same widths. Before 2026-12-04 the Scene
+        // view took the widths of the last Game view render and used its own until then: much wider blades after each
+        // load until the Game view was shown once.
+        private void UseGameViewWidths(Camera camera, CameraState state)
+        {
+#if UNITY_EDITOR
+            if (camera.cameraType != CameraType.SceneView || !_sceneViewUsesGameWidths) return;
+            Camera game = Camera.main;
+            UnityEditor.PlayModeWindow.GetRenderingResolution(out uint _, out uint height);
+            if (!game || game.orthographic || height == 0) return;
+            state.PixelScale = 2f * Mathf.Tan(0.5f * game.fieldOfView * Mathf.Deg2Rad) / height;
+            state.MinimumPixels = MinimumPixels(game.GetUniversalAdditionalCameraData().antialiasing ==
+                AntialiasingMode.TemporalAntiAliasing);
+#endif
         }
 
         // Procedural draws get no per-object light probe, so the blades read the ambient probe directly.
@@ -1003,6 +1041,7 @@ namespace LoogaSoft.Terrain.Grass
             internal int Capacity;
             internal Vector3 CameraPosition;
             internal float PixelScale;
+            internal float MinimumPixels;
             internal bool TemporalAntialiasing;
             // Frame of the 8-frame contact shadow noise cycle. Counted per camera, because Time.frameCount stands
             // still in edit mode.
@@ -1068,7 +1107,8 @@ namespace LoogaSoft.Terrain.Grass
             internal static readonly int NearIndexCount = Shader.PropertyToID("_GrassNearIndexCount");
             internal static readonly int FarIndexCount = Shader.PropertyToID("_GrassFarIndexCount");
             internal static readonly int DrawParameters = Shader.PropertyToID("_GrassDrawParameters");
-            internal static readonly int DrawParameters2 = Shader.PropertyToID("_GrassDrawParameters2");            internal static readonly int Level = Shader.PropertyToID("_GrassLevel");
+            internal static readonly int DrawParameters2 = Shader.PropertyToID("_GrassDrawParameters2");
+            internal static readonly int DrawParameters3 = Shader.PropertyToID("_GrassDrawParameters3");            internal static readonly int Level = Shader.PropertyToID("_GrassLevel");
             internal static readonly int AmbientProbe = Shader.PropertyToID("_GrassAmbientProbe");
             // World color map of LoogaTerrainSurfaceGlobals (LoogaTerrainSurfaceWorld.hlsl).
             internal static readonly int WorldColorState = Shader.PropertyToID("_LoogaWorldColorState");
@@ -1081,6 +1121,7 @@ namespace LoogaSoft.Terrain.Grass
             // Looga Lighting (Graphics Pro) reads it for the thin leaves that mark themselves in the G-buffer.
             internal static readonly int LeafContactShadows = Shader.PropertyToID("_LoogaLeafContactShadows");
             internal static readonly int LeafContactShadowJitter = Shader.PropertyToID("_LoogaLeafContactShadowJitter");
+            internal static readonly int LeafContactShadowFade = Shader.PropertyToID("_LoogaLeafContactShadowFade");
         }
     }
 }

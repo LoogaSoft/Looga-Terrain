@@ -474,6 +474,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 if (!File.Exists(recordPath)) return;
                 var record = JsonUtility.FromJson<Record>(File.ReadAllText(recordPath));
                 if (Mismatch(world, record) != null || record.BaseTiles == null || record.BaseResolutions == null) return;
+                // The scene, the terrains and the stamp code are those of the save, so the heights are the saved heights.
+                world.HeightsMatchSave = true;
                 string dataFolder = Path.Combine(folder, record.Data);
                 for (int k = 0; k < record.BaseTiles.Length; k++)
                 {

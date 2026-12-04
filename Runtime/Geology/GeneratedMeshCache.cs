@@ -24,7 +24,7 @@ namespace LoogaSoft.Terrain.Geology
     /// an own format and key (LoogaWaterBody).
     /// </summary>
     /// <remarks>
-    /// The key of a file covers the generator code (<see cref="GeneratedReloadHandover.CodeVersion"/>), the serialized
+    /// The key of a file covers the generator code (<see cref="GeneratedReloadHandover.CodeVersionOf"/>), the serialized
     /// settings and the spline of the generator, and the
     /// heights and holes of the terrains near it. The cached mesh is valid when the key is the same. A stamp that changes
     /// the ground under a generator changes the heights there, so the key also covers the stamps in practice. A player
@@ -274,8 +274,8 @@ namespace LoogaSoft.Terrain.Geology
         {
             var hash = new Hash128();
             hash.Append(FormatVersion);
-            // The generator code, not the assembly version: a change of other package code keeps the files.
-            hash.Append(GeneratedReloadHandover.CodeVersion);
+            // The code of this generator, not the assembly version: a change of other package code keeps the files.
+            hash.Append(GeneratedReloadHandover.CodeVersionOf(owner));
             hash.Append(StateText(owner));
             hash.Append(extra.ToString());
             return hash;
