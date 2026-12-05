@@ -4,7 +4,9 @@
 // The terrain ground at a world position, for meshes that blend into the terrain below them: the four strongest splat
 // layers of the terrain tile, with the layer arrays and colour settings of its terrain surface. The inputs are in
 // LoogaTerrainGroundInput.hlsl. A project can define LOOGA_TERRAIN_GROUND_HOOK(positionWS, albedo, normalTS,
-// smoothness) before it includes this file, so the ground takes the same project shading as the terrain.
+// smoothness) before it includes this file, so the ground takes the same project shading as the terrain. A hook that
+// needs screen derivatives must use LOOGA_TERRAIN_GROUND_GRAD_HOOK(positionWS, positionDx, positionDy, albedo,
+// normalTS, smoothness). It gets the derivatives of the caller, which stay precise far from the world origin.
 
 // Whiteout blend of three tangent-space normals. The projections are X = (z * sign x, y), Y = (x * sign y, z) and
 // Z = (-x * sign z, y).
@@ -339,7 +341,10 @@ void LoogaSampleTerrainGround(float3 position, float2 controlPosition, float3 po
     }
     normalWS = normalize(normalWS + normal * 1e-3);
 
-#ifdef LOOGA_TERRAIN_GROUND_HOOK
+#if defined(LOOGA_TERRAIN_GROUND_GRAD_HOOK)
+    half3 hookNormal = half3(0, 0, 1);
+    LOOGA_TERRAIN_GROUND_GRAD_HOOK(position, positionDx, positionDy, albedo, hookNormal, smoothness);
+#elif defined(LOOGA_TERRAIN_GROUND_HOOK)
     half3 hookNormal = half3(0, 0, 1);
     LOOGA_TERRAIN_GROUND_HOOK(position, albedo, hookNormal, smoothness);
 #endif

@@ -25,6 +25,9 @@ struct Varyings
 #ifdef USE_APV_PROBE_OCCLUSION
     float4 probeOcclusion : TEXCOORD6;
 #endif
+    // Position relative to the camera. Far from the world origin the world position steps by about half a millimeter,
+    // as much as one pixel near the camera covers, so its screen derivatives are noise there.
+    float3 positionRWS : TEXCOORD7;
     UNITY_VERTEX_INPUT_INSTANCE_ID
 };
 
@@ -36,6 +39,7 @@ Varyings SlateVertex(Attributes input)
     VertexPositionInputs position = GetVertexPositionInputs(input.positionOS.xyz);
     output.positionCS = position.positionCS;
     output.positionWS = position.positionWS;
+    output.positionRWS = position.positionWS - GetCameraPositionWS();
     output.positionOS = input.positionOS.xyz;
     output.normalWS = TransformObjectToWorldNormal(input.normalOS.xyz);
     output.color = input.color;
@@ -61,7 +65,7 @@ void SlateFragment(Varyings input, out half4 outColor : SV_Target0
     float3 positionWS = input.positionWS;
 
     // Each facet reads as flat cleaved stone.
-    float3 geometryNormal = normalize(cross(ddx(positionWS), ddy(positionWS)));
+    float3 geometryNormal = normalize(cross(ddx(input.positionRWS), ddy(input.positionRWS)));
     float3 vertexNormal = normalize(input.normalWS);
     if (dot(geometryNormal, vertexNormal) < 0.0) geometryNormal = -geometryNormal;
     float3 macroNormal = normalize(lerp(vertexNormal, geometryNormal, _GeoBlend));

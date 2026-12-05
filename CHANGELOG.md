@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Shaders far from the world origin: the slate rock facet normal, the road edge band, and the terrain surface (lit,
+  meta and virtual texture page passes) take screen derivatives from a camera-relative (pages: tile-relative)
+  position. At x ~6000 m the world position steps by ~0.5 mm, about one pixel near the camera, so the old derivatives
+  were noise (wrong facet normals, mip and fade footprints). The terrain ground adds the optional
+  `LOOGA_TERRAIN_GROUND_GRAD_HOOK(positionWS, positionDx, positionDy, albedo, normalTS, smoothness)`, which gets the
+  precise derivatives of the caller.
 - Editor load time (Kubera World 2026-12-04: scene reopen 9.2 -> 4.5 s, editor start 98 -> 50 s):
   - Geology: the reload handover and the generated mesh cache use a code version for each generator group
     (`GeneratedReloadHandover.CodeVersionOf`; groups Arch, Escarpment, Cave, CliffWall, Formation, KitFace, Slate, Vines,

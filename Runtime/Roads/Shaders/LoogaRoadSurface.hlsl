@@ -36,6 +36,9 @@ struct Varyings
     float4 road : TEXCOORD6;
     // X: a road side along a pad. Y: the place on the slab lip.
     half2 joins : TEXCOORD7;
+    // Position relative to the camera. Far from the world origin the world position steps by about half a millimeter,
+    // as much as one pixel near the camera covers, so its screen derivatives are noise there.
+    float3 positionRWS : TEXCOORD8;
     UNITY_VERTEX_INPUT_INSTANCE_ID
 };
 
@@ -49,6 +52,7 @@ Varyings RoadVertex(Attributes input)
     // The textures and the lighting use the true position. Only the depth moves (RoadLipPosition).
     output.positionCS = TransformWorldToHClip(RoadLipPosition(positionWS, input.joins.g));
     output.positionWS = positionWS;
+    output.positionRWS = positionWS - GetCameraPositionWS();
     output.normalWS = normal.normalWS;
     output.tangentWS = half4(normal.tangentWS, input.tangentOS.w * GetOddNegativeScale());
     output.fogFactor = ComputeFogFactor(output.positionCS.z);
@@ -337,8 +341,8 @@ void RoadSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     // The edge band: the ground beside the road creeps onto it.
     half groundCover = 0.0h;
 #if defined(_GROUND_TERRAIN)
-    float3 positionDx = ddx(input.positionWS);
-    float3 positionDy = ddy(input.positionWS);
+    float3 positionDx = ddx(input.positionRWS);
+    float3 positionDy = ddy(input.positionRWS);
     [branch]
     if (dust > 0.001h && _GroundLayerCount > 0.5)
     {

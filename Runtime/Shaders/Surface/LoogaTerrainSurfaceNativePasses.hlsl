@@ -256,17 +256,20 @@ float3 GetLoogaTerrainNormalWS(float2 uv, float3 vertexNormalWS)
 
 // Distance that the surface fades use. In footprint mode it is the distance where the reference camera shows a pixel
 // of the same size on the ground. A cached surface page has a texel size but no camera, so it uses the same value.
-float GetLoogaFadeDistance(float3 positionWS)
+// positionRWS is the position relative to the camera.
+float GetLoogaFadeDistance(float3 positionRWS)
 {
     // The derivatives are read before the branch.
-    float3 dx = ddx(positionWS);
-    float3 dy = ddy(positionWS);
+    float3 dx = ddx(positionRWS);
+    float3 dy = ddy(positionRWS);
     float footprint = sqrt(min(dot(dx, dx), dot(dy, dy)));
-    return _LoogaSurfaceFade.x > 0.5 ? footprint * _LoogaSurfaceFade.y : distance(GetCameraPositionWS(), positionWS);
+    return _LoogaSurfaceFade.x > 0.5 ? footprint * _LoogaSurfaceFade.y : length(positionRWS);
 }
 
-// The surface input without the curvature. All derivatives are read here, outside the branches of the passes.
-LoogaSurfaceInput GetLoogaTerrainSurfaceInputBase(float3 positionWS, float3 normalWS, float2 uv)
+// The surface input without the curvature. All derivatives are read here, outside the branches of the passes. The
+// derivatives come from positionRWS, the position relative to the camera. Far from the world origin the world position
+// steps by about half a millimeter, as much as one pixel near the camera covers, so its derivatives are noise there.
+LoogaSurfaceInput GetLoogaTerrainSurfaceInputBase(float3 positionWS, float3 positionRWS, float3 normalWS, float2 uv)
 {
     LoogaSurfaceInput input;
     input.positionWS = positionWS;
@@ -276,10 +279,10 @@ LoogaSurfaceInput GetLoogaTerrainSurfaceInputBase(float3 positionWS, float3 norm
         uv = saturate(uv);
     #endif
     input.controlUV = uv;
-    input.cameraDistance = GetLoogaFadeDistance(positionWS);
+    input.cameraDistance = GetLoogaFadeDistance(positionRWS);
     input.curvature = 0.0;
-    input.positionDx = ddx(positionWS);
-    input.positionDy = ddy(positionWS);
+    input.positionDx = ddx(positionRWS);
+    input.positionDy = ddy(positionRWS);
     input.controlDx = ddx(uv);
     input.controlDy = ddy(uv);
     return input;
@@ -297,9 +300,9 @@ void AddLoogaTerrainSurfaceCurvature(inout LoogaSurfaceInput input)
     #endif
 }
 
-LoogaSurfaceInput GetLoogaTerrainSurfaceInput(float3 positionWS, float3 normalWS, float2 uv)
+LoogaSurfaceInput GetLoogaTerrainSurfaceInput(float3 positionWS, float3 positionRWS, float3 normalWS, float2 uv)
 {
-    LoogaSurfaceInput input = GetLoogaTerrainSurfaceInputBase(positionWS, normalWS, uv);
+    LoogaSurfaceInput input = GetLoogaTerrainSurfaceInputBase(positionWS, positionRWS, normalWS, uv);
     AddLoogaTerrainSurfaceCurvature(input);
     return input;
 }
@@ -389,12 +392,20 @@ LoogaTerrainPageOutput LoogaTerrainPageFragment(LoogaTerrainPageVaryings input)
     // control maps clamp to the edge.
     float2 uv = saturate(input.uv);
     float3 positionWS = LoogaPosition(input.uv);
+    // The derivatives come from the position relative to the tile origin. Far from the world origin the world position
+    // steps by about half a millimeter, which is a large part of a fine page texel.
+    #if defined(LOOGA_TERRAIN_BATCHED)
+        float3 size = _DrawTiles[_LoogaDrawTile].size.xyz;
+    #else
+        float3 size = _LoogaSize.xyz;
+    #endif
+    float3 tilePosition = float3(input.uv.x * size.x, LoogaHeight(input.uv) * size.y, input.uv.y * size.z);
     LoogaSurfaceInput surfaceInput;
     surfaceInput.positionWS = positionWS;
     surfaceInput.normalWS = LoogaNormal(uv);
     surfaceInput.controlUV = uv;
-    surfaceInput.positionDx = ddx(positionWS);
-    surfaceInput.positionDy = ddy(positionWS);
+    surfaceInput.positionDx = ddx(tilePosition);
+    surfaceInput.positionDy = ddy(tilePosition);
     surfaceInput.controlDx = ddx(input.uv);
     surfaceInput.controlDy = ddy(input.uv);
     // The texel size is the screen footprint of the page.
@@ -435,6 +446,8 @@ struct LoogaTerrainVaryings
     #if defined(LOOGA_TERRAIN_MESH)
         half cover : TEXCOORD7;
     #endif
+    // Position relative to the camera, for precise screen derivatives far from the world origin.
+    float3 positionRWS : TEXCOORD8;
     UNITY_VERTEX_OUTPUT_STEREO
 };
 
@@ -453,6 +466,7 @@ LoogaTerrainVaryings LoogaTerrainLitVertex(LoogaTerrainAttributes input)
         output.positionCS = TransformWorldToHClip(positionWS);
     #endif
     output.positionWS = positionWS;
+    output.positionRWS = positionWS - GetCameraPositionWS();
     output.normalWS = normalWS;
     output.uv = uv;
     #if defined(LOOGA_TERRAIN_MESH)
@@ -518,7 +532,8 @@ LoogaGBufferOutput LoogaTerrainGBufferFragment(LoogaTerrainVaryings input)
     #endif
 
     float3 terrainNormalWS = GetLoogaTerrainNormalWS(input.uv, input.normalWS);
-    LoogaSurfaceInput surfaceInput = GetLoogaTerrainSurfaceInputBase(input.positionWS, terrainNormalWS, input.uv);
+    LoogaSurfaceInput surfaceInput = GetLoogaTerrainSurfaceInputBase(input.positionWS, input.positionRWS,
+        terrainNormalWS, input.uv);
     LoogaSurfaceOutput surface = (LoogaSurfaceOutput)0;
     bool cached = false;
     #if defined(LOOGA_TERRAIN_PATCHES)
@@ -579,7 +594,7 @@ half4 LoogaTerrainForwardFragment(LoogaTerrainVaryings input) : SV_Target
 
     float3 terrainNormalWS = GetLoogaTerrainNormalWS(input.uv, input.normalWS);
     LoogaSurfaceOutput surface = EvaluateLoogaTerrainSurface(
-        GetLoogaTerrainSurfaceInput(input.positionWS, terrainNormalWS, input.uv));
+        GetLoogaTerrainSurfaceInput(input.positionWS, input.positionRWS, terrainNormalWS, input.uv));
     ApplyLoogaShoreWetness(input.positionWS, surface);
 
     InputData inputData = (InputData)0;
@@ -775,6 +790,7 @@ struct LoogaTerrainMetaVaryings
     float2 uv : TEXCOORD0;
     float3 positionWS : TEXCOORD1;
     float3 normalWS : TEXCOORD2;
+    float3 positionRWS : TEXCOORD3;
 };
 
 LoogaTerrainMetaVaryings LoogaTerrainMetaVertex(LoogaTerrainAttributes input)
@@ -788,6 +804,7 @@ LoogaTerrainMetaVaryings LoogaTerrainMetaVertex(LoogaTerrainAttributes input)
     output.positionCS = UnityMetaVertexPosition(TransformWorldToObject(positionWS), uv, uv);
     output.uv = uv;
     output.positionWS = positionWS;
+    output.positionRWS = positionWS - GetCameraPositionWS();
     output.normalWS = normalWS;
     return output;
 }
@@ -798,7 +815,7 @@ half4 LoogaTerrainMetaFragment(LoogaTerrainMetaVaryings input) : SV_Target
         ClipLoogaTerrainHoles(input.uv);
     #endif
     LoogaSurfaceOutput surface = EvaluateLoogaTerrainSurface(
-        GetLoogaTerrainSurfaceInput(input.positionWS, normalize(input.normalWS), input.uv));
+        GetLoogaTerrainSurfaceInput(input.positionWS, input.positionRWS, normalize(input.normalWS), input.uv));
     MetaInput meta = (MetaInput)0;
     meta.Albedo = surface.albedo;
     meta.Emission = 0;
