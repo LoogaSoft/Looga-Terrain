@@ -60,6 +60,9 @@ Shader "Looga/Water Mist"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Packages/com.loogasoft.loogagraphicspro/Shadows/Runtime/Shaders/LoogaTransparentShadowPages.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
+            // Height fog and aerial perspective of Looga Atmosphere (off without an active Looga Sky Atmosphere).
+            #include "Packages/com.loogasoft.loogagraphicspro/Atmosphere/Runtime/Shaders/LoogaAtmosphereCommon.hlsl"
+            #include "Packages/com.loogasoft.loogagraphicspro/Atmosphere/Runtime/Shaders/LoogaAtmosphereFog.hlsl"
 
             TEXTURE2D(_BaseMap);
             SAMPLER(sampler_BaseMap);
@@ -328,6 +331,7 @@ Shader "Looga/Water Mist"
                 half3 color = albedo.rgb * (light.color * (_SunScatter * phase * shadow) + ambient) +
                     _EmissionColor.rgb;
                 color = MixFog(color, input.fogFactor);
+                color = ApplyLoogaAtmosphereFog(color, input.positionWS);
                 return half4(color, albedo.a * fade);
             }
             ENDHLSL

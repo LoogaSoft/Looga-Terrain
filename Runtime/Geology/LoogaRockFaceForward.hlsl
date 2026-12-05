@@ -9,6 +9,7 @@
 // A project shader can define LOOGA_ROCK_FACE_GROUND_HOOK(positionWS, albedo, normalTS, smoothness) before it includes
 // this file. The hook then changes the terrain ground colour the same way as the project terrain shader does.
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+#include "Packages/com.loogasoft.loogagraphicspro/Includes/LoogaSkyVisibility.hlsl"
 // A project hook for the rock face ground is the hook of the shared terrain ground.
 #if defined(LOOGA_ROCK_FACE_GROUND_HOOK) && !defined(LOOGA_TERRAIN_GROUND_HOOK)
     #define LOOGA_TERRAIN_GROUND_HOOK(positionWS, albedo, normalTS, smoothness) \
@@ -98,6 +99,9 @@ struct Varyings
     // UV of an asset whose UV0 is a bake atlas.
     float4 uv : TEXCOORD10;
 #endif
+    // Position relative to the camera. Far from the world origin the world position steps by about half a millimeter,
+    // as much as one pixel near the camera covers, so its screen derivatives are noise there; these keep full precision.
+    float3 positionRWS : TEXCOORD11;
     UNITY_VERTEX_INPUT_INSTANCE_ID
 };
 
@@ -740,7 +744,7 @@ void RockFractureSurface(float3 positionWS, float3 positionDx, float3 positionDy
 #else
     float3 position = TransformWorldToObject(positionWS);
 #endif
-    half4 volume = SAMPLE_TEXTURE3D_LOD(_FractureVolume, sampler_FractureVolume,
+    half4 volume = SAMPLE_TEXTURE3D_LOD(_FractureVolume, sampler_LinearClamp,
         (position - _FractureVolumeMin.xyz) * _FractureVolumeScale.xyz, 0);
     float toPlane = (volume.r - 0.5) * 2.0 * _FractureVolumeRange.x;
     float nearest = volume.g * _FractureVolumeRange.y;
@@ -774,9 +778,9 @@ void RockFractureSurface(float3 positionWS, float3 positionDx, float3 positionDy
     float3x3 toObject = (float3x3)RockVgDerivatives.worldToObject;
     float3 volumeScale = _FractureVolumeScale.xyz;
     float3 volumePosition = (position - _FractureVolumeMin.xyz) * volumeScale;
-    float toPlaneDx = (SAMPLE_TEXTURE3D_LOD(_FractureVolume, sampler_FractureVolume,
+    float toPlaneDx = (SAMPLE_TEXTURE3D_LOD(_FractureVolume, sampler_LinearClamp,
         volumePosition + mul(toObject, positionDx) * volumeScale, 0).r - 0.5) * 2.0 * _FractureVolumeRange.x - toPlane;
-    float toPlaneDy = (SAMPLE_TEXTURE3D_LOD(_FractureVolume, sampler_FractureVolume,
+    float toPlaneDy = (SAMPLE_TEXTURE3D_LOD(_FractureVolume, sampler_LinearClamp,
         volumePosition + mul(toObject, positionDy) * volumeScale, 0).r - 0.5) * 2.0 * _FractureVolumeRange.x - toPlane;
     float slope = length(float2(toPlaneDx, toPlaneDy)) / max(footprint, 1e-5);
 #else
@@ -954,6 +958,7 @@ Varyings RockVertex(Attributes input)
     VertexPositionInputs position = GetVertexPositionInputs(input.positionOS.xyz);
     output.positionCS = position.positionCS;
     output.positionWS = position.positionWS;
+    output.positionRWS = position.positionWS - GetCameraPositionWS();
     output.normalWS = TransformObjectToWorldNormal(input.normalOS.xyz);
     output.show = input.normalOS.w;
     output.color = input.color;
@@ -991,8 +996,8 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     float3 positionDy = RockVgDerivatives.positionDy;
 #else
     RockClipShow(positionWS, input.show);
-    float3 positionDx = ddx(positionWS);
-    float3 positionDy = ddy(positionWS);
+    float3 positionDx = ddx(input.positionRWS);
+    float3 positionDy = ddy(input.positionRWS);
 #endif
     half3 geometryNormal = normalize(input.normalWS);
     // Facet shading: the normal of the triangle replaces part of the smooth vertex normal near the camera, so flat
@@ -1302,6 +1307,8 @@ void RockFragment(Varyings input, out half4 outColor : SV_Target0
     inputData.bakedGI = SampleSHPixel(input.vertexSH, normalWS);
     inputData.shadowMask = half4(1, 1, 1, 1);
 #endif
+    // The sky ambient is only as strong as the sky that the point sees (caves, tree canopies).
+    inputData.bakedGI *= GetLoogaSkyVisibility(positionWS, normalWS);
 
     half4 color = UniversalFragmentPBR(inputData, surface);
     color.rgb = MixFog(color.rgb, inputData.fogCoord);

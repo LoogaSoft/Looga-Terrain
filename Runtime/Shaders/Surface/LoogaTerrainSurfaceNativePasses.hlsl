@@ -9,6 +9,7 @@
 // of the ground. LoogaTerrainGroundBlock sets the control maps and the tile through the renderer's property block.
 
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurface.hlsl"
+#include "Packages/com.loogasoft.loogagraphicspro/Includes/LoogaSkyVisibility.hlsl"
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Water/Shaders/LoogaShoreSwash.hlsl"
 #if defined(LOOGA_SHADOW_PAGE_WRITE)
 #include "Packages/com.loogasoft.loogagraphicspro/Shadows/Runtime/Shaders/LoogaShadowPageWrite.hlsl"
@@ -563,7 +564,7 @@ LoogaGBufferOutput LoogaTerrainGBufferFragment(LoogaTerrainVaryings input)
     half4 modelParameters = GetDefaultLoogaModelParameters();
     half3 bakedGI;
     half4 shadowMask;
-    LOOGA_SAMPLE_BAKED_LIGHTING(input, normalWS, 1.0h - smoothness, modelParameters, bakedGI, shadowMask);
+    LOOGA_SAMPLE_UNOCCLUDED_BAKED_LIGHTING(input, normalWS, 1.0h - smoothness, modelParameters, bakedGI, shadowMask);
     half3 ambientDiffuse = EvaluateLoogaBakedDiffuse(diffuseColor, bakedGI, occlusion);
 
     LoogaGBufferOutput output;
@@ -572,7 +573,7 @@ LoogaGBufferOutput LoogaTerrainGBufferFragment(LoogaTerrainVaryings input)
     // Main light shadow of the plant canopy above the ground (Looga Lighting reads GBuffer1 B).
     output.GBuffer1.b = PackLoogaCanopyShadow(surface.sunVisibility);
     output.GBuffer2 = half4(PackGBufferNormal(normalWS), smoothness);
-    output.GBuffer3 = half4(emission + ambientDiffuse, 0.0);
+    output.GBuffer3 = PackLoogaGBufferLighting(emission, ambientDiffuse, 0.0h, input.positionWS, normalWS);
     FillLoogaGBufferExtraOutputs(output, input.positionCS.z, shadowMask);
     return output;
 }
@@ -614,6 +615,8 @@ half4 LoogaTerrainForwardFragment(LoogaTerrainVaryings input) : SV_Target
     #else
         inputData.bakedGI = SAMPLE_GI(input.staticLightmapUV, input.vertexSH, inputData.normalWS);
     #endif
+    // The sky ambient is only as strong as the sky that the point sees (caves, tree canopies).
+    inputData.bakedGI *= GetLoogaSkyVisibility(inputData.positionWS, inputData.normalWS);
 
     SurfaceData surfaceData = (SurfaceData)0;
     surfaceData.albedo = surface.albedo;

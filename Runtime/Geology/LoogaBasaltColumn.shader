@@ -55,6 +55,7 @@ Shader "Looga/Basalt Column"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/AmbientOcclusion.hlsl"
+        #include "Packages/com.loogasoft.loogagraphicspro/Includes/LoogaSkyVisibility.hlsl"
 
         TEXTURE2D(_DetailNormalMap);
         SAMPLER(sampler_DetailNormalMap);
@@ -485,7 +486,8 @@ Shader "Looga/Basalt Column"
             half crackOcclusion = saturate(1.0h - crack * _CrackOcclusion);
             ambientOcclusion.indirectAmbientOcclusion = min(
                 ambientOcclusion.indirectAmbientOcclusion, crackOcclusion);
-            half3 lighting = SampleSH(normal) * ambientOcclusion.indirectAmbientOcclusion +
+            half3 lighting = SampleSH(normal) * GetLoogaSkyVisibility(input.positionWS, normal) *
+                ambientOcclusion.indirectAmbientOcclusion +
                 mainLight.color * ndotl * mainLight.shadowAttenuation *
                 ambientOcclusion.directAmbientOcclusion;
             lighting = max(lighting, 0.16h);

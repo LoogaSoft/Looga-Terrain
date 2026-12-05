@@ -112,15 +112,16 @@ LoogaGBufferOutput RockVgResolveFragment(float4 pixel : SV_POSITION, out float d
     // GBuffer3 gets the diffuse GI only, as in the G-buffer pass of Kubera/Rock Face.
     half3 bakedGI;
     half4 shadowMask;
-    LOOGA_SAMPLE_BAKED_LIGHTING(input, normalWS, 1.0h - smoothness, GetDefaultLoogaModelParameters(), bakedGI,
-        shadowMask);
+    LOOGA_SAMPLE_UNOCCLUDED_BAKED_LIGHTING(input, normalWS, 1.0h - smoothness, GetDefaultLoogaModelParameters(),
+        bakedGI, shadowMask);
     half3 diffuseColor = GetLoogaDiffuseColor(albedo, metallic, specularF0);
 
     LoogaGBufferOutput output;
     output.GBuffer0 = half4(albedo, PackLoogaMaterialFlags(GetLoogaCommonMaterialFlags()));
     output.GBuffer1 = half4(PackLoogaGBufferSpecular(metallic, specularF0), occlusion);
     output.GBuffer2 = half4(PackGBufferNormal(normalWS), smoothness);
-    output.GBuffer3 = half4(EvaluateLoogaBakedDiffuse(diffuseColor, bakedGI, occlusion), 0.0h);
+    output.GBuffer3 = PackLoogaGBufferLighting(0.0h, EvaluateLoogaBakedDiffuse(diffuseColor, bakedGI, occlusion), 0.0h,
+        input.positionWS, normalWS);
     FillLoogaGBufferExtraOutputs(output, input.positionCS.z, shadowMask);
     return output;
 }

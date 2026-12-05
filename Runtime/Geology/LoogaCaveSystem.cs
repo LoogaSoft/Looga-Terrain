@@ -151,6 +151,11 @@ namespace LoogaSoft.Terrain.Geology
         private readonly List<(int VertexCount, Bounds Bounds)> _rockShapes = new();
         private int _rockSignature;
         private float _nextRockCheck;
+        // Sky visibility of the cave air (CaveVisibilityJob). Every Looga lit surface in the cave reads it, so props
+        // lose the sky light that the rock loses.
+        private Texture3D _skyVisibility;
+        private Vector3 _skyVisibilityOrigin;
+        private float _skyVisibilityCell;
         // The terrain copies stay in the last domain after a script reload. A changed rock mesh then builds the cave.
         [NonSerialized] private bool _copiesLost;
         // True from OnEnable until the next editor update.
@@ -418,7 +423,10 @@ namespace LoogaSoft.Terrain.Geology
                 Terrains = terrains,
                 RockSignature = _rockSignature,
                 TransformHash = _transformHash,
-                ShapeHash = unchecked((long)_shapeHash)
+                ShapeHash = unchecked((long)_shapeHash),
+                SkyVisibility = _skyVisibility ? _skyVisibility.GetInstanceID() : 0,
+                SkyVisibilityOrigin = _skyVisibilityOrigin,
+                SkyVisibilityCell = _skyVisibilityCell
             });
             return true;
 #else
@@ -464,7 +472,15 @@ namespace LoogaSoft.Terrain.Geology
             _rockSignature = state.RockSignature;
             _transformHash = state.TransformHash;
             _shapeHash = unchecked((ulong)state.ShapeHash);
-            _buildQueued = false;
+            _skyVisibility = GeneratedReloadHandover.Find<Texture3D>(state.SkyVisibility);
+            if (_skyVisibility)
+            {
+                _skyVisibilityOrigin = state.SkyVisibilityOrigin;
+                _skyVisibilityCell = state.SkyVisibilityCell;
+                LoogaSoft.Lighting.LoogaSkyVisibility.Set(this, _skyVisibility, _skyVisibilityOrigin, _skyVisibilityCell);
+            }
+            // Output of a domain without the sky visibility builds again.
+            _buildQueued = !_skyVisibility;
             _copiesLost = true;
             return true;
 #else
@@ -507,6 +523,12 @@ namespace LoogaSoft.Terrain.Geology
             int rockSignature = RockSignature();
             _rockSignature = rockSignature;
             ulong shapeHash = _shapeHash;
+            byte[] visibility = _skyVisibility ? _skyVisibility.GetPixelData<byte>(0).ToArray() : null;
+            var visibilitySize = _skyVisibility
+                ? new Vector3Int(_skyVisibility.width, _skyVisibility.height, _skyVisibility.depth)
+                : Vector3Int.zero;
+            Vector3 visibilityOrigin = _skyVisibilityOrigin;
+            float visibilityCell = _skyVisibilityCell;
             GeneratedMeshCache.WriteFile(GeneratedMeshCache.PathOf(this), CacheKey(), writer =>
             {
                 writer.Write(rockSignature);
@@ -523,6 +545,7 @@ namespace LoogaSoft.Terrain.Geology
                 {
                     entrance.Write(writer);
                 }
+                WriteSkyVisibility(writer, visibility, visibilitySize, visibilityOrigin, visibilityCell);
             });
         }
 
@@ -590,6 +613,7 @@ namespace LoogaSoft.Terrain.Geology
                     LoogaCaveEntrance.CacheEntry entry = LoogaCaveEntrance.CacheEntry.Read(reader);
                     if (_entrances[index]) _entrances[index].Restore(entry, this, terrains);
                 }
+                ReadSkyVisibility(reader);
                 _buildQueued = false;
                 _copiesLost = true;
                 return true;
@@ -1104,6 +1128,7 @@ namespace LoogaSoft.Terrain.Geology
             float cell = step * LightCells;
             var air = new NativeArray<byte>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
             var distance = new NativeArray<float>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+            var visibility = new NativeArray<ushort>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
             var handles = new NativeArray<JobHandle>(chunkJobs.Count, Allocator.Temp);
             try
             {
@@ -1127,6 +1152,10 @@ namespace LoogaSoft.Terrain.Geology
                     Air = air, Distance = distance, Size = size, Cell = cell,
                     MaximumDistance = _daylightReach * LightSearchReaches
                 }.Schedule(JobHandle.CombineDependencies(handles));
+                JobHandle visible = new CaveVisibilityJob
+                {
+                    Air = air, Distance = distance, Visibility = visibility, Reach = _daylightReach, Darkness = _darkness
+                }.Schedule(count, 4096, lit);
                 for (int index = 0; index < chunkJobs.Count; index++)
                 {
                     ChunkJob job = chunkJobs[index];
@@ -1146,13 +1175,15 @@ namespace LoogaSoft.Terrain.Geology
                         Covers = job.Mesh.Covers, FullDepth = LipFullDepth, EndDepth = LipEndDepth
                     }.Schedule(shaded);
                 }
-                JobHandle.CombineDependencies(handles).Complete();
+                JobHandle.CombineDependencies(JobHandle.CombineDependencies(handles), visible).Complete();
+                SetSkyVisibility(new Vector3Int(size.x, size.y, size.z), origin, cell, visibility);
             }
             finally
             {
                 handles.Dispose();
                 air.Dispose();
                 distance.Dispose();
+                visibility.Dispose();
             }
         }
 
@@ -1955,6 +1986,65 @@ namespace LoogaSoft.Terrain.Geology
             _copiesLost = false;
             _groundRenderers.Clear();
             _groundBlocks.Clear();
+            ReleaseSkyVisibility();
+        }
+
+        // Creates the sky visibility texture from the cell values (texel i at origin + i x cell) and makes it the
+        // active Looga sky visibility volume.
+        private void SetSkyVisibility(Vector3Int size, Vector3 origin, float cell, NativeArray<ushort> values)
+        {
+            ReleaseSkyVisibility();
+            _skyVisibility = new Texture3D(size.x, size.y, size.z, TextureFormat.RG16, false)
+            {
+                name = "Cave sky visibility " + name,
+                hideFlags = HideFlags.HideAndDontSave,
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+            _skyVisibility.SetPixelData(values, 0);
+            // The editor keeps the texels readable for the mesh cache.
+            _skyVisibility.Apply(false, !Application.isEditor);
+            _skyVisibilityOrigin = origin;
+            _skyVisibilityCell = cell;
+            LoogaSoft.Lighting.LoogaSkyVisibility.Set(this, _skyVisibility, origin, cell);
+        }
+
+        private void ReleaseSkyVisibility()
+        {
+            LoogaSoft.Lighting.LoogaSkyVisibility.Clear(this);
+            if (_skyVisibility) DestroyGenerated(_skyVisibility);
+            _skyVisibility = null;
+        }
+
+        // Cache block of the sky visibility: present flag, size, origin, cell, texels.
+        private static void WriteSkyVisibility(BinaryWriter writer, byte[] texels, Vector3Int size, Vector3 origin,
+            float cell)
+        {
+            writer.Write(texels != null);
+            if (texels == null) return;
+            writer.Write(size.x);
+            writer.Write(size.y);
+            writer.Write(size.z);
+            writer.Write(origin.x);
+            writer.Write(origin.y);
+            writer.Write(origin.z);
+            writer.Write(cell);
+            writer.Write(texels.Length);
+            writer.Write(texels);
+        }
+
+        private void ReadSkyVisibility(BinaryReader reader)
+        {
+            if (!reader.ReadBoolean()) return;
+            var size = new Vector3Int(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
+            var origin = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+            float cell = reader.ReadSingle();
+            int length = reader.ReadInt32();
+            if (length != size.x * size.y * size.z * sizeof(ushort)) throw new InvalidDataException("Sky visibility size.");
+            byte[] texels = reader.ReadBytes(length);
+            if (texels.Length != length) throw new EndOfStreamException();
+            using var values = new NativeArray<byte>(texels, Allocator.Temp);
+            SetSkyVisibility(size, origin, cell, values.Reinterpret<ushort>(sizeof(byte)));
         }
 
         // The output as the next domain reads it after a script reload.
@@ -1968,6 +2058,9 @@ namespace LoogaSoft.Terrain.Geology
             public int RockSignature;
             public int TransformHash;
             public long ShapeHash;
+            public int SkyVisibility;
+            public Vector3 SkyVisibilityOrigin;
+            public float SkyVisibilityCell;
         }
 
         private static void DestroyGenerated(UnityEngine.Object target)

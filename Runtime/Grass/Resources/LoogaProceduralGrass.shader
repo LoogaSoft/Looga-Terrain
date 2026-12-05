@@ -160,6 +160,7 @@ Shader "Hidden/Looga/Terrain/Procedural Grass"
                 BRDFData brdfData;
                 half alpha = 1;
                 InitializeBRDFData(albedo, 0, half3(0, 0, 0), smoothness, alpha, brdfData);
+                // Without the sky visibility (caves, tree canopies): PackLoogaGBufferLighting below applies it.
                 half3 bakedGI = SampleSH9(_GrassAmbientProbe, normal);
                 half3 backGI = SampleSH9(_GrassAmbientProbe, -normal);
                 half3 color = EvaluateLoogaBakedDiffuse(brdfData.diffuse, bakedGI, occlusion);
@@ -174,7 +175,10 @@ Shader "Hidden/Looga/Terrain/Procedural Grass"
                 // Thin leaf marker in GBuffer1 G (metallic workflow) and the main light leaf term in GBuffer3 alpha.
                 output.gBuffer1.g = PackLoogaThinLeafStrength(type.tint.a);
                 output.gBuffer1.b = PackLoogaCanopyShadow(sunVisibility);
-                output.color.a = type.tint.a * LoogaLeafTransmissionGeometry(normal, _MainLightPosition.xyz);
+                // The visibility is read at world up where the G-buffer applies it: a blade reads the air above it.
+                output.color = PackLoogaGBufferLighting(0.0h, color,
+                    type.tint.a * LoogaLeafTransmissionGeometry(normal, _MainLightPosition.xyz), input.positionWS,
+                    half3(0.0h, 1.0h, 0.0h));
                 return output;
             }
             ENDHLSL

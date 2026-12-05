@@ -4,6 +4,7 @@
 // Lit pass of the slate rock. Vertex color: R = ridge, G = cavity, B = occlusion from the field. Maps project in object space with
 // V along the height, so the layers in the texture stay level with the layers of the rock on all sides.
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+#include "Packages/com.loogasoft.loogagraphicspro/Includes/LoogaSkyVisibility.hlsl"
 
 struct Attributes
 {
@@ -161,6 +162,8 @@ void SlateFragment(Varyings input, out half4 outColor : SV_Target0
     inputData.bakedGI = SampleSHPixel(input.vertexSH, normalWS);
     inputData.shadowMask = half4(1, 1, 1, 1);
 #endif
+    // The sky ambient is only as strong as the sky that the point sees (caves, tree canopies).
+    inputData.bakedGI *= GetLoogaSkyVisibility(positionWS, normalWS);
 
     half4 color = UniversalFragmentPBR(inputData, surface);
     color.rgb = MixFog(color.rgb, inputData.fogCoord);

@@ -16,6 +16,7 @@ Shader "Looga/Terrain/Lit"
         #pragma multi_compile_local _ LOOGA_TERRAIN_BATCHED
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+        #include "Packages/com.loogasoft.loogagraphicspro/Includes/LoogaSkyVisibility.hlsl"
         #define UNITY_INDIRECT_DRAW_ARGS IndirectDrawIndexedArgs
         #include "UnityIndirect.cginc"
         #include "TerrainGeometry.hlsl"
@@ -74,7 +75,7 @@ Shader "Looga/Terrain/Lit"
             lighting.normalWS = normalize(input.normalWS);
             lighting.viewDirectionWS = GetWorldSpaceNormalizeViewDir(input.positionWS);
             lighting.shadowCoord = TransformWorldToShadowCoord(input.positionWS);
-            lighting.bakedGI = SampleSH(lighting.normalWS);
+            lighting.bakedGI = SampleSH(lighting.normalWS) * GetLoogaSkyVisibility(input.positionWS, lighting.normalWS);
             lighting.normalizedScreenSpaceUV = GetNormalizedScreenSpaceUV(input.positionCS);
             lighting.shadowMask = half4(1, 1, 1, 1);
             SurfaceData surface = (SurfaceData)0;
@@ -92,7 +93,7 @@ Shader "Looga/Terrain/Lit"
                 surface.emission = cachedEmission.rgb;
                 surface.metallic = cachedEmission.a;
                 lighting.normalWS = cachedNormal.xyz;
-                lighting.bakedGI = SampleSH(lighting.normalWS);
+                lighting.bakedGI = SampleSH(lighting.normalWS) * GetLoogaSkyVisibility(input.positionWS, lighting.normalWS);
             }
             half4 color = UniversalFragmentPBR(lighting, surface);
             color.rgb = MixFog(color.rgb, ComputeFogFactor(TransformWorldToHClip(input.positionWS).z));

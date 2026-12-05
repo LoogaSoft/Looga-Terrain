@@ -209,6 +209,38 @@ namespace LoogaSoft.Terrain.Geology
     }
 
     /// <summary>
+    /// Sky visibility of each grid cell for the Looga sky visibility volume (LoogaSoft.Lighting.LoogaSkyVisibility):
+    /// RG8 per cell, r = visibility x air weight, g = air weight. Rock cells have weight 0, so the trilinear filter of
+    /// the shader reads only the air around a point, as <see cref="CaveShadeJob"/> does. Visibility is 1 minus the
+    /// cave shade: 1 - darkness x (1 - daylight).
+    /// </summary>
+    [BurstCompile]
+    internal struct CaveVisibilityJob : IJobParallelFor
+    {
+        [ReadOnly] public NativeArray<byte> Air;
+        [ReadOnly] public NativeArray<float> Distance;
+        // Low byte = r, high byte = g (the byte order of an RG16 texel).
+        [WriteOnly] public NativeArray<ushort> Visibility;
+        public float Reach;
+        public float Darkness;
+
+        public void Execute(int index)
+        {
+            byte air = Air[index];
+            if (air == 0)
+            {
+                Visibility[index] = 0;
+                return;
+            }
+
+            float distance = Distance[index];
+            float light = air == 2 ? 1f : distance == float.MaxValue ? 0f : math.exp(-distance / Reach);
+            float visibility = 1f - Darkness * (1f - light);
+            Visibility[index] = (ushort)((int)math.round(math.saturate(visibility) * 255f) | 255 << 8);
+        }
+    }
+
+    /// <summary>
     /// Cave shade of each mesh vertex: 0 in daylight, up to the darkness value deep in the cave. The vertex reads the
     /// sky distance of the air a short distance in front of its surface. The lip values of the vertex go to
     /// <see cref="CaveLipJob"/>.

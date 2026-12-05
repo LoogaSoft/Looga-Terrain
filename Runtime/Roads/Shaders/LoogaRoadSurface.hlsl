@@ -8,6 +8,7 @@
 // of a second asphalt cover the road where the green channel of the noise is high at a larger size. Road wear
 // (LoogaRoadWear.hlsl) places tracks, dust, cracks, tar seals and repairs in the road coordinates of the slabs.
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+#include "Packages/com.loogasoft.loogagraphicspro/Includes/LoogaSkyVisibility.hlsl"
 
 struct Attributes
 {
@@ -421,6 +422,8 @@ void RoadForwardFragment(Varyings input, out half4 outColor : SV_Target0
     inputData.bakedGI = SampleSHPixel(input.vertexSH, normalWS);
     inputData.shadowMask = half4(1, 1, 1, 1);
 #endif
+    // The sky ambient is only as strong as the sky that the point sees (caves, tree canopies).
+    inputData.bakedGI *= GetLoogaSkyVisibility(positionWS, normalWS);
 
     half4 color = UniversalFragmentPBR(inputData, surface);
     color.rgb = MixFog(color.rgb, inputData.fogCoord);

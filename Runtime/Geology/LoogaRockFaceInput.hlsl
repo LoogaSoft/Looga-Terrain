@@ -22,6 +22,8 @@ TEXTURE2D(_StainMap);
 // Line map of a generated rock (RockLines): R pale veins, G dark cracks, B halo.
 TEXTURE2D(_LineMap);
 // Fracture volume of a generated rock (RockFractureSurface): R signed distance, G distance, B block tone, A run below a ledge.
+// The rock face reads it with sampler_LinearClamp (bilinear, clamp, no mips: the settings of the volume), because the
+// forward pass is at the D3D11 limit of 16 samplers.
 TEXTURE3D(_FractureVolume);
 SAMPLER(sampler_FractureVolume);
 // Tangent normals of the steps along the cracks of the line map.

@@ -2,12 +2,29 @@
 
 ## Unreleased
 
+- Sky visibility in the Graphics Pro deferred lighting pass: the G-buffer passes of the rock face (and its virtual
+  geometry resolve), road, terrain surface and procedural grass write their baked diffuse light without the sky
+  visibility (`LOOGA_SAMPLE_UNOCCLUDED_BAKED_LIGHTING`, `PackLoogaGBufferLighting`); the lighting pass applies it once
+  per pixel. The grass reads it at the blade normal there (world up in the G-buffer fallback).
+- Sky visibility (cave volume and Graphics Pro canopy sky occlusion) now also scales the sky ambient of the
+  procedural grass, `TerrainLit`, the basalt columns and the forward fallback passes of the rock face, slate rock,
+  road and terrain surface shaders.
+
 - Shaders far from the world origin: the slate rock facet normal, the road edge band, and the terrain surface (lit,
   meta and virtual texture page passes) take screen derivatives from a camera-relative (pages: tile-relative)
   position. At x ~6000 m the world position steps by ~0.5 mm, about one pixel near the camera, so the old derivatives
   were noise (wrong facet normals, mip and fade footprints). The terrain ground adds the optional
   `LOOGA_TERRAIN_GROUND_GRAD_HOOK(positionWS, positionDx, positionDy, albedo, normalTS, smoothness)`, which gets the
   precise derivatives of the caller.
+- Caves: `LoogaCaveSystem` publishes the sky visibility of its cave air as the Graphics Pro sky visibility volume
+  (`CaveVisibilityJob`, 2 m cells, RG8: visibility x air weight, air weight). Props in a cave (timber sets, lamps,
+  carts) now lose the sky light that the cave rock loses; before, only the rock darkened and props kept the full sky
+  ambient and reflection. The volume is part of the cave mesh cache and shipped meshes, and of the reload handover.
+  The runtime assembly references `LoogaSoft.Lighting.Runtime`.
+- Water: `Looga/Water` (body and falls) and `Looga/Water Mist` apply the Looga Atmosphere height fog and aerial
+  perspective (`ApplyLoogaAtmosphereFog`, Graphics Pro `Atmosphere/`) after the Unity fog. Without an active
+  `LoogaSkyAtmosphere` the result does not change. The fog uses the shared `sampler_LinearClamp`, so the water shader
+  stays within the 16 sampler limit.
 - Editor load time (Kubera World 2026-12-04: scene reopen 9.2 -> 4.5 s, editor start 98 -> 50 s):
   - Geology: the reload handover and the generated mesh cache use a code version for each generator group
     (`GeneratedReloadHandover.CodeVersionOf`; groups Arch, Escarpment, Cave, CliffWall, Formation, KitFace, Slate, Vines,

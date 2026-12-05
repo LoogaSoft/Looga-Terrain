@@ -12,6 +12,9 @@
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Water/Shaders/LoogaWaterWaves.hlsl"
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Water/Shaders/LoogaWaterFoam.hlsl"
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Water/Shaders/LoogaShoreSwash.hlsl"
+// Height fog and aerial perspective of Looga Atmosphere. Off (no change) without an active Looga Sky Atmosphere.
+#include "Packages/com.loogasoft.loogagraphicspro/Atmosphere/Runtime/Shaders/LoogaAtmosphereCommon.hlsl"
+#include "Packages/com.loogasoft.loogagraphicspro/Atmosphere/Runtime/Shaders/LoogaAtmosphereFog.hlsl"
 
 TEXTURE2D(_NormalMap);
 SAMPLER(sampler_NormalMap);
@@ -2830,6 +2833,7 @@ half4 FallFragment(Varyings input)
     half alpha = fall.alpha + bodyAlpha * (1 - fall.alpha);
     half3 color = (fallColor * fall.alpha + bodyColor * (bodyAlpha * (1 - fall.alpha))) / max(alpha, 1e-4);
     color = MixFog(color, input.surface.w);
+    color = ApplyLoogaAtmosphereFog(color, input.positionWS);
     return half4(color, alpha);
     #endif
 }
@@ -2936,6 +2940,7 @@ half4 WaterFragment(Varyings input) : SV_Target
     half3 color = ShadeBody(body, alpha, cut);
     clip(cut ? -1 : 1);
     color = MixFog(color, input.surface.w);
+    color = ApplyLoogaAtmosphereFog(color, input.positionWS);
     return half4(color, alpha);
     #endif
 }
