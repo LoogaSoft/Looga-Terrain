@@ -558,6 +558,7 @@ namespace LoogaSoft.Terrain
             _commands.SetGlobalVector("_LoogaVTCameraRight", view.right);
             _commands.SetGlobalVector("_LoogaVTCameraUp", view.up);
             _commands.SetGlobalVector("_LoogaVTCameraForward", view.forward);
+            _commands.SetGlobalFloat("_LoogaVTDirectPageTexel", Settings.DirectShadingPageTexel);
             Matrix4x4 offset = Matrix4x4.Translate(new Vector3(2f * jitter.x / width, 2f * jitter.y / height, 0f));
             _commands.SetGlobalMatrix("_LoogaVTViewProjection",
                 offset * GL.GetGPUProjectionMatrix(camera.projectionMatrix, false) * camera.worldToCameraMatrix);

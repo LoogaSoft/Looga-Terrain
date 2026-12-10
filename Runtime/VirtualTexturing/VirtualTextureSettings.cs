@@ -37,6 +37,10 @@ namespace LoogaSoft.Terrain
         [Tooltip("A pixel whose page is missing reads a coarser resident page at most this many mips coarser. Beyond " +
                  "that it shades directly, so missing pages do not show as blur. -1 = any coarser page.")]
         [SerializeField, Range(-1, 8)] private int _maxFallbackMips = -1;
+        [Tooltip("A directly shaded pixel requests one page with texels of at most this size in metres, so other " +
+                 "readers of the cache, such as the ground color of vegetation, find a page under close terrain. " +
+                 "The terrain itself still shades these pixels directly. 0 = no page.")]
+        [SerializeField, Min(0f)] private float _directShadingPageTexel;
 
         [SerializeField] private ComputeShader _compressionShader;
         [SerializeField] private bool _compressCache;
@@ -128,6 +132,8 @@ namespace LoogaSoft.Terrain
         public bool ResidencyMipBias => _residencyMipBias;
         /// <summary>Gets the most mips that a missing page can fall back to a coarser page. -1 = no limit.</summary>
         public int MaxFallbackMips => Mathf.Clamp(_maxFallbackMips, -1, 8);
+        /// <summary>Gets the largest texel size in metres of the page of a directly shaded pixel. 0 = no page.</summary>
+        public float DirectShadingPageTexel => Mathf.Max(0f, _directShadingPageTexel);
         /// <summary>Gets the feedback shader included in the player build.</summary>
         public Shader FeedbackShader => _feedbackShader;
         /// <summary>Gets the texels within a page, excluding its border.</summary>
@@ -175,6 +181,14 @@ namespace LoogaSoft.Terrain
         {
             _residencyMipBias = residencyMipBias;
             _maxFallbackMips = Mathf.Clamp(maxFallbackMips, -1, 8);
+            Revision++;
+        }
+
+        /// <summary>Sets the page that a directly shaded pixel requests for other readers of the cache.</summary>
+        /// <param name="texel">Largest texel size of the page in metres. 0 = no page.</param>
+        public void ConfigureDirectShadingPages(float texel)
+        {
+            _directShadingPageTexel = Mathf.Max(0f, texel);
             Revision++;
         }
 

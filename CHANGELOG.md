@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Virtual texture direct-shading pages (`VirtualTextureSettings` Direct Shading Page Texel,
+  `ConfigureDirectShadingPages`; off by default). A pixel that shades directly (Preserve Close Detail, slope or
+  footprint limit) requests no page, so other readers of the cache, such as the ground cache of vegetation
+  (`TerrainGroundCacheBindings`), found under close terrain only the coarse parent pages of farther requests (about
+  0.5 to 4 m per texel). With a texel size above 0, such a pixel requests one page of the coarsest mip whose texel is
+  not larger than that size (Kubera World: 0.15 m = 12 cm pages, about 20 more page requests, no measurable cost). The
+  terrain still shades these pixels directly.
+- `TerrainGroundCacheBindings` follow camera (`_followCamera`, `Configure(sources, followCamera)`): the sources are a
+  pool of any size and the sixteen terrains nearest to the anchor camera (Scene view camera in edit mode, main camera
+  in play mode) are bound. A source keeps its slot while it stays in the set, so only new sources rewrite their page
+  table range. Off by default (at most sixteen fixed sources, as before).
 - Terrain shadow casters of persistent shadow splits (Looga Shadows cached levels, cache strips and views that write
   shadow pages) move away from the light by the largest height difference between the visible terrain and the caster
   terrain. These splits keep their casters when the camera moves, so their patches do not match the camera patches

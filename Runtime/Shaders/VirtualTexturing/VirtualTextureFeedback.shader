@@ -25,6 +25,8 @@ Shader "Hidden/Looga/Terrain/VirtualTextureFeedback"
             float4 _LoogaVTCameraRight;
             float4 _LoogaVTCameraUp;
             float4 _LoogaVTCameraForward;
+            // Largest texel size in metres of the page that a directly shaded pixel requests. 0 = no page.
+            float _LoogaVTDirectPageTexel;
             struct Varyings { float4 position : SV_POSITION; float2 uv : TEXCOORD0; float3 positionWS : TEXCOORD1; };
             Varyings Vertex(float3 position : POSITION, uint instance : SV_InstanceID)
             {
@@ -68,10 +70,17 @@ Shader "Hidden/Looga/Terrain/VirtualTextureFeedback"
                     GetPixelFootprint(input.positionWS, normalWS, uvDx, uvDy);
                     footprintMip = LoogaVTMipGrad(uvDx, uvDy);
                 }
-                if (!LoogaVTCanCacheGrad(uvDx, uvDy)) return 0;
-                // Steep pixels shade directly and need no pages.
-                if (_LoogaVTSampling.y > 0 && normalWS.y < _LoogaVTSampling.y) return 0;
+                // Close, steep and very oblique pixels shade directly. The terrain needs no page for them, but other
+                // readers of the cache (the ground color of vegetation) do: these pixels request one coarse page.
+                bool direct = !LoogaVTCanCacheGrad(uvDx, uvDy) || (_LoogaVTSampling.y > 0 && normalWS.y < _LoogaVTSampling.y);
+                if (direct && _LoogaVTDirectPageTexel <= 0) return 0;
                 uint mip = (uint)floor(min(screenMip, footprintMip));
+                if (direct)
+                {
+                    // The coarsest mip whose texel is not larger than the setting.
+                    float directMip = floor(log2(max(_LoogaVTDirectPageTexel * _LoogaVTInfo.x / _LoogaSize.x, 1)) + 0.001);
+                    mip = (uint)min(max((float)mip, directMip), _LoogaVTInfo.z);
+                }
                 uint width = (uint)_LoogaVTInfo.y >> mip;
                 uint2 page = (uint2)(clamp(input.uv, 0, 0.99999994) * width);
                 return float2(LoogaVTPageIndex(page, mip) + 1, _LoogaVTTile);
