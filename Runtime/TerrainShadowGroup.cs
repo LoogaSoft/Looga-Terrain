@@ -216,7 +216,8 @@ namespace LoogaSoft.Terrain
                 *commands = default;
                 using (ShadowGroupMarker.Auto())
                 {
-                    selection.CullShadowGroup(this, context, null, commands, texels, skippedSplits, persistentSplits);
+                    selection.CullShadowGroup(this, context, null, commands, texels, skippedSplits, persistentSplits,
+                        persistentSplits);
                 }
                 return default;
             }
@@ -233,6 +234,9 @@ namespace LoogaSoft.Terrain
                 Span<float> texels = stackalloc float[viewCount];
                 int skippedViews = 0;
                 int persistentViews = 0;
+                // Views that write shadow pages keep their casters in the pages after the camera moves. They also need
+                // the caster lift (CasterLifts), although their patches follow the camera when they fill.
+                int liftViews = 0;
                 for (int view = 0; view < viewCount; view++)
                 {
                     InstanceShadowView described = viewCull.GetView(view);
@@ -240,13 +244,17 @@ namespace LoogaSoft.Terrain
                     if ((described.Flags & InstanceShadowViewFlags.DynamicOnly) != 0) skippedViews |= 1 << view;
                     if ((described.Flags & (InstanceShadowViewFlags.Persistent | InstanceShadowViewFlags.CameraFree)) != 0)
                         persistentViews |= 1 << view;
+                    if ((described.Flags & (InstanceShadowViewFlags.Persistent | InstanceShadowViewFlags.CameraFree |
+                        InstanceShadowViewFlags.PageWrites)) != 0)
+                        liftViews |= 1 << view;
                 }
 
                 var commands = (BatchCullingOutputDrawCommands*)output.drawCommands.GetUnsafePtr();
                 *commands = default;
                 using (ShadowGroupMarker.Auto())
                 {
-                    selection.CullShadowGroup(this, context, viewCull, commands, texels, skippedViews, persistentViews);
+                    selection.CullShadowGroup(this, context, viewCull, commands, texels, skippedViews, persistentViews,
+                        liftViews);
                 }
                 return default;
             }
@@ -268,7 +276,7 @@ namespace LoogaSoft.Terrain
             // viewCull: null for a light cull, or the views of a camera cull (one draw range per view and tile).
             public unsafe void CullShadowGroup(ShadowGroup group, in BatchCullingContext context,
                 InstanceShadowSplits.ViewCull viewCull, BatchCullingOutputDrawCommands* output, ReadOnlySpan<float> texels,
-                int skippedSplits, int persistentSplits)
+                int skippedSplits, int persistentSplits, int liftSplits)
             {
                 int tiles = 0;
                 foreach (SelectionBatch batch in _batches)
@@ -280,7 +288,8 @@ namespace LoogaSoft.Terrain
                 output->drawRanges = Allocate<BatchDrawRange>(viewCull != null ? tiles * texels.Length : tiles);
                 foreach (SelectionBatch batch in _batches)
                 {
-                    batch.CullShadowGroup(group, context, viewCull, output, texels, skippedSplits, persistentSplits);
+                    batch.CullShadowGroup(group, context, viewCull, output, texels, skippedSplits, persistentSplits,
+                        liftSplits);
                 }
             }
 
@@ -306,6 +315,9 @@ namespace LoogaSoft.Terrain
             private static readonly int ShadowLevelStrideId = Shader.PropertyToID("_ShadowLevelStride");
             private static readonly int ShadowHeightId = Shader.PropertyToID("_ShadowHeight");
             private static readonly int ShadowHolesId = Shader.PropertyToID("_ShadowHoles");
+            private static readonly int ShadowSplitLiftId = Shader.PropertyToID("_ShadowSplitLift");
+            private static readonly int ShadowLiftScaleId = Shader.PropertyToID("_ShadowLiftScale");
+            private static readonly int ClipmapRadiiId = Shader.PropertyToID("_LoogaClipmapRadii");
             private static readonly int SplitLodId = Shader.PropertyToID("_SplitLod");
             private static readonly int SplitPatchesId = Shader.PropertyToID("_SplitPatches");
             private static readonly int SplitArgumentsId = Shader.PropertyToID("_SplitArguments");
@@ -325,6 +337,10 @@ namespace LoogaSoft.Terrain
             private static readonly int BatchNodeDataId = Shader.PropertyToID("_BatchNodeData");
             private static readonly int BatchTilesId = Shader.PropertyToID("_BatchTiles");
             private readonly List<ShadowViewSet> _viewSets = new();
+            // The caster lift of each split (CasterLifts) and the clipmap radii that Looga Shadows publishes.
+            // One entry per split, then the camera position (CasterLifts).
+            private readonly Vector4[] _splitLiftValues = new Vector4[ShadowGroup.MaximumSplits + 1];
+            private readonly List<Vector4> _clipmapRadii = new();
             private readonly Vector4[] _splitPlaneValues = new Vector4[ShadowSplitData.maximumCullingPlaneCount];
             private GraphicsBuffer _tileErrors;
             private GraphicsBuffer _tileNeighbors;
@@ -351,6 +367,8 @@ namespace LoogaSoft.Terrain
                 public GraphicsBuffer Lod;
                 public GraphicsBuffer Patches;
                 public GraphicsBuffer Arguments;
+                // The caster lift of each split and the camera position (float4, see CasterLifts).
+                public GraphicsBuffer SplitLift;
                 public Material[] Materials;
                 public BatchMaterialID[] MaterialIds;
                 public bool[] HoleVariants;
@@ -406,7 +424,7 @@ namespace LoogaSoft.Terrain
             // camera-free splits of Looga Shadows (a cached level drawing what its cache owes) count as persistent.
             public unsafe void CullShadowGroup(ShadowGroup group, in BatchCullingContext context,
                 InstanceShadowSplits.ViewCull viewCull, BatchCullingOutputDrawCommands* output, ReadOnlySpan<float> texels,
-                int skippedSplits, int persistentSplits)
+                int skippedSplits, int persistentSplits, int liftSplits)
             {
                 if (group.Generation != _groupGeneration || !AnyViewUsesShadowGroup()) return;
                 ShadowViewSet set = TakeViewSet(texels.Length);
@@ -432,6 +450,8 @@ namespace LoogaSoft.Terrain
                 // GPU selection: one LOD map and one patch list per split and tile.
                 CommandBuffer commands = CommandBufferPool.Get("Looga Terrain Shadow Group");
                 commands.BeginSample(GroupSelectionSample);
+                CasterLifts(texels, liftSplits);
+                commands.SetBufferData(set.SplitLift, _splitLiftValues, 0, 0, _splitLiftValues.Length);
                 commands.SetComputeIntParam(_compute, SplitArgumentCountId, texels.Length * members);
                 commands.SetComputeBufferParam(_compute, _resetKernel, SplitArgumentsId, set.Arguments);
                 commands.DispatchCompute(_compute, _resetKernel, (texels.Length * members + 63) / 64, 1, 1);
@@ -636,6 +656,43 @@ namespace LoogaSoft.Terrain
                 return chosen;
             }
 
+            // A persistent split, or a view that writes shadow pages, keeps its casters when the camera moves, so its
+            // terrain patches do not match the camera patches later. The visible terrain can then lie below the caster
+            // where the ground folds, and the ground shadows itself in dark spots. The caster moves away from the light
+            // by the largest height difference of the two surfaces (TerrainBatchedShadows.shader): the camera patch
+            // error at the far edge of the split (camera error pixels, per tile in _ShadowLiftScale.x) and the shadow
+            // patch error (error texels, .y).
+            // x is the camera error of one pixel at that distance, y the texel size, z the camera error of one pixel
+            // per metre of distance. The shader takes the larger of x and z times the distance of the caster from the
+            // camera: a split is a box in light space, so with a high camera it also holds ground far below the camera.
+            // The last entry holds the camera position. Other splits get 0.
+            private void CasterLifts(ReadOnlySpan<float> texels, int liftSplits)
+            {
+                Array.Clear(_splitLiftValues, 0, _splitLiftValues.Length);
+                Camera camera = _shadowGroupCamera;
+                if (liftSplits == 0 || !camera) return;
+
+                float projection = camera.orthographic
+                    ? camera.pixelHeight / Mathf.Max(0.01f, 2f * camera.orthographicSize)
+                    : camera.pixelHeight / (2f * Mathf.Tan(camera.fieldOfView * 0.5f * Mathf.Deg2Rad));
+                // A split covers the receivers within its clipmap radius (radius / texel = resolution / 2). The far edge
+                // is up to 1.5 radii from the camera (box corner and height).
+                Shader.GetGlobalVectorArray(ClipmapRadiiId, _clipmapRadii);
+                float radiusTexels = _clipmapRadii.Count > 0 && _clipmapRadii[0].w > 0f
+                    ? 0.5f / _clipmapRadii[0].w
+                    : 1024f;
+                Vector3 position = camera.transform.position;
+                _splitLiftValues[ShadowGroup.MaximumSplits] = new Vector4(position.x, position.y, position.z, 0f);
+                for (int split = 0; split < texels.Length && split < ShadowGroup.MaximumSplits; split++)
+                {
+                    if ((liftSplits & (1 << split)) == 0) continue;
+
+                    float reach = camera.orthographic ? 1f : 1.5f * texels[split] * radiusTexels;
+                    _splitLiftValues[split] = new Vector4(reach / projection, texels[split],
+                        camera.orthographic ? 0f : 1f / projection, 0f);
+                }
+            }
+
             private ShadowViewSet CreateViewSet(ShadowGroup group, int splits)
             {
                 int members = _members.Count;
@@ -654,6 +711,7 @@ namespace LoogaSoft.Terrain
                     Patches = new GraphicsBuffer(GraphicsBuffer.Target.Raw, splits * members * capacity, 4),
                     Arguments = new GraphicsBuffer(GraphicsBuffer.Target.Raw | GraphicsBuffer.Target.IndirectArguments,
                         splits * members * 5, 4),
+                    SplitLift = new GraphicsBuffer(GraphicsBuffer.Target.Structured, ShadowGroup.MaximumSplits + 1, 16),
                     Materials = new Material[members],
                     MaterialIds = new BatchMaterialID[members],
                     HoleVariants = new bool[members],
@@ -666,6 +724,7 @@ namespace LoogaSoft.Terrain
                     var material = new Material(_groupShader) { hideFlags = HideFlags.HideAndDontSave };
                     material.SetBuffer(DrawTilesId, _tiles);
                     material.SetBuffer(DrawLodId, set.Lod);
+                    material.SetBuffer(ShadowSplitLiftId, set.SplitLift);
                     material.SetInteger(DrawPatchCountId, patchCount);
                     material.SetInteger(ShadowLevelStrideId, members * capacity);
                     material.SetInteger(ShadowTileId, index);
@@ -692,6 +751,7 @@ namespace LoogaSoft.Terrain
                 set.Lod.Dispose();
                 set.Patches.Dispose();
                 set.Arguments.Dispose();
+                set.SplitLift.Dispose();
             }
 
             // Binds what changed since the last cull: the neighbor buffer, and the heightmap and holes of a tile whose
@@ -708,6 +768,9 @@ namespace LoogaSoft.Terrain
                 {
                     TerrainRenderer renderer = _members[index];
                     Material material = set.Materials[index];
+                    // The adaptive quality changes the camera error, so the scale follows it in every cull.
+                    material.SetVector(ShadowLiftScaleId,
+                        new Vector4(renderer.EffectiveErrorPixels, renderer.ShadowErrorTexels, 0f, 0f));
                     if (neighbors)
                     {
                         material.SetBuffer(DrawNeighborsId, _tileNeighbors);

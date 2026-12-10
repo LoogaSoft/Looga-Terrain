@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Terrain shadow casters of persistent shadow splits (Looga Shadows cached levels, cache strips and views that write
+  shadow pages) move away from the light by the largest height difference between the visible terrain and the caster
+  terrain. These splits keep their casters when the camera moves, so their patches do not match the camera patches
+  later. Where the ground folds, such as at a road edge, the coarser visible patch lay below the caster and the
+  terrain shadowed itself in dark spots that changed with the view distance. The difference is the camera patch
+  error at the far edge of the split (camera error pixels) plus the shadow patch error (shadow error texels). Other
+  splits keep their casters.
 - Sky visibility in the Graphics Pro deferred lighting pass: the G-buffer passes of the rock face (and its virtual
   geometry resolve), road, terrain surface and procedural grass write their baked diffuse light without the sky
   visibility (`LOOGA_SAMPLE_UNOCCLUDED_BAKED_LIGHTING`, `PackLoogaGBufferLighting`); the lighting pass applies it once

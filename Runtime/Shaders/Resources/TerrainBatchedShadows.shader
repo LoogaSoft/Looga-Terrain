@@ -9,6 +9,8 @@ Shader "Hidden/Looga/Terrain/BatchedShadows"
         [HideInInspector] _DrawHeightResolution ("Height Resolution", Integer) = 1025
         [HideInInspector] _ShadowTile ("Shadow Tile", Integer) = 0
         [HideInInspector] _ShadowLevelStride ("Shadow Level Stride", Integer) = 0
+        // x: camera error pixels, y: shadow error texels of the tile (TerrainShadowGroup.CasterLifts).
+        [HideInInspector] _ShadowLiftScale ("Shadow Lift Scale", Vector) = (0, 0, 0, 0)
         // Declared, so an editor scene save keeps the bindings of the runtime materials (TerrainShadowGroup binds them
         // only when a tile changes).
         [HideInInspector][NoScaleOffset] _ShadowHeight ("Shadow Height", 2D) = "black" {}
@@ -27,6 +29,11 @@ Shader "Hidden/Looga/Terrain/BatchedShadows"
         StructuredBuffer<uint> _DrawLod;
         Texture2D<float> _ShadowHeight;
         Texture2D<float> _ShadowHoles;
+        // The caster lift of each split (TerrainShadowGroup.CasterLifts): x per camera error pixel at the far edge of
+        // the split, y per shadow error texel, z per camera error pixel and metre of camera distance. 0 where the shadow
+        // patches follow the camera patches. Entry LOOGA_LIFT_CAMERA holds the camera position.
+        StructuredBuffer<float4> _ShadowSplitLift;
+        #define LOOGA_LIFT_CAMERA 8
         SamplerState sampler_linear_clamp;
         SamplerState sampler_point_clamp;
         CBUFFER_START(UnityPerMaterial)
@@ -34,6 +41,7 @@ Shader "Hidden/Looga/Terrain/BatchedShadows"
             uint _DrawHeightResolution;
             uint _ShadowTile;
             uint _ShadowLevelStride;
+            float4 _ShadowLiftScale;
         CBUFFER_END
         static uint _DrawLodBase;
         float3 _LightDirection;
@@ -83,6 +91,17 @@ Shader "Hidden/Looga/Terrain/BatchedShadows"
             float2 coordinate = (saturate(uv) * (_DrawHeightResolution - 1) + 0.5) / _DrawHeightResolution;
             return _ShadowHeight.SampleLevel(sampler_linear_clamp, coordinate, 0) * (65535.0 / 32766.0);
         }
+        // Moves the caster of a directional light away from the light by the largest height difference between the
+        // visible terrain and the caster terrain in the patch's split. Without it, a persistent split shadows the
+        // visible terrain where the camera patch lies below the caster (dark spots on folds, such as road edges).
+        float3 LiftCaster(float3 world, uint packed, float3 lightDirection)
+        {
+            float4 lift = _ShadowSplitLift[(packed >> 22) & 15u];
+            float cameraDistance = distance(world, _ShadowSplitLift[LOOGA_LIFT_CAMERA].xyz);
+            float height = max(lift.x, lift.z * cameraDistance) * _ShadowLiftScale.x + lift.y * _ShadowLiftScale.y;
+            // A height difference h moves the receiver h * L.y deeper along the light.
+            return world - lightDirection * (height * max(lightDirection.y, 0.05));
+        }
         struct Attributes
         {
             float3 position : POSITION;
@@ -112,6 +131,7 @@ Shader "Hidden/Looga/Terrain/BatchedShadows"
             float3 direction = normalize(_LightPosition-world);
             #else
             float3 direction = _LightDirection;
+            world = LiftCaster(world, GetDOTSInstanceIndex(), direction);
             #endif
             output.position = TransformWorldToHClip(ApplyShadowBias(world, normal, direction));
             #if UNITY_REVERSED_Z
@@ -176,6 +196,7 @@ Shader "Hidden/Looga/Terrain/BatchedShadows"
                 LoogaPageWriteSetLevel(_LoogaPageWriteLevelBits != 0 ? packed >> 26 : (uint)_LoogaPageWriteLevel);
                 float3 world, normal;
                 PatchSurface(input.position.xz, packed, output.uv, world, normal);
+                world = LiftCaster(world, packed, _LightDirection);
                 output.position = ApplyShadowClamping(TransformWorldToHClip(ApplyShadowBias(world, normal, _LightDirection)));
                 output.pageLevel = LoogaPageWriteLevel;
                 #endif
