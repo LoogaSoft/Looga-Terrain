@@ -40,6 +40,9 @@ namespace LoogaSoft.Terrain.Surface
         // data small control maps, so a player reads only these. Null in the editor: it packs the control maps itself.
         [SerializeField, HideInInspector] private Texture2D _shippedIndex;
         [SerializeField, HideInInspector] private Texture2D _shippedWeight;
+        [Tooltip("Packed storage: the terrain keeps its texture layers in this asset and only small alphamaps in its " +
+                 "terrain data. A stamp world writes it. Empty: the terrain data alphamaps hold the layers.")]
+        [SerializeField] private LoogaControlMaps _controlMaps;
 
         // Runtime state. A script reload keeps private fields, but it drops the queued editor call and the event
         // subscription, so this state must start empty after a reload.
@@ -55,6 +58,17 @@ namespace LoogaSoft.Terrain.Surface
         [System.NonSerialized] private LoogaPackedControls _packed;
         // Control map references and update counts of the last pack. A different value packs again.
         [System.NonSerialized] private ulong _packedRevision;
+        // Packed storage: true after a write of new maps into the live maps, which then replace the stored maps until
+        // the binding is applied again. ControlsUnsaved stays true until the editor stores them.
+        [System.NonSerialized] private bool _controlsLive;
+        [System.NonSerialized] private bool _controlsUnsaved;
+
+        /// <summary>
+        /// Editor only: copies the live packed maps of a binding into its <see cref="ControlMaps"/> asset and marks it
+        /// changed; with the second argument true it also writes the asset file. The editor storage code sets it. Returns
+        /// true when the maps were stored.
+        /// </summary>
+        internal static System.Func<LoogaTerrainSurfaceBinding, bool, bool> StoreControls;
 
         /// <summary>
         /// Occurs after a binding applies its surface to a terrain, or removes it. Shaders that read the terrain layers,
@@ -74,6 +88,90 @@ namespace LoogaSoft.Terrain.Surface
             _appliedMaterial && _packed != null && _packed.IsValid ? _packed : null;
         /// <summary>True when a Looga TerrainRenderer draws the terrain with the surface.</summary>
         public bool DrawsWithTerrainRenderer => _renderer && _renderer.IsReady;
+
+        /// <summary>
+        /// The packed storage asset of the terrain, or null when its terrain data alphamaps hold the texture layers. A
+        /// new asset needs its maps stored (editor storage code) before the terrain data alphamaps get small.
+        /// </summary>
+        public LoogaControlMaps ControlMaps
+        {
+            get => _controlMaps;
+            set
+            {
+                _controlMaps = value;
+                _controlsLive = false;
+                _controlsUnsaved = false;
+                if (isActiveAndEnabled)
+                {
+                    Apply();
+                }
+            }
+        }
+
+        /// <summary>True when the terrain keeps its texture layers in a <see cref="ControlMaps"/> asset.</summary>
+        public bool StoresPackedControls => _controlMaps;
+
+        /// <summary>
+        /// The size of the texture layer maps of the terrain: the size of the stored packed maps in packed storage, else
+        /// the alphamap resolution of the terrain data. Stamp worlds evaluate their texture layers at this size.
+        /// </summary>
+        public int ControlResolution
+        {
+            get
+            {
+                if (_controlMaps && _controlMaps.Index) return _controlMaps.Index.width;
+                UnityEngine.Terrain terrain = _terrain ? _terrain : GetComponent<UnityEngine.Terrain>();
+                return terrain && terrain.terrainData ? terrain.terrainData.alphamapResolution : 0;
+            }
+        }
+
+        /// <summary>True after a write of packed maps that the editor has not stored yet.</summary>
+        internal bool ControlsUnsaved => _controlsUnsaved;
+
+        /// <summary>
+        /// Writes new texture layers in packed storage. The textures are the alphamaps of the terrain at the control
+        /// resolution, one for each four layers, with mips made as the terrain data makes them (Texture2D.Apply), so the
+        /// result equals the packed maps of the same alphamaps in a terrain data. The packed maps replace the stored maps
+        /// at once; the editor stores them at the next save (<see cref="StoreControls"/>).
+        /// </summary>
+        public void WritePackedControls(Texture[] alphamaps)
+        {
+            if (!_controlMaps || alphamaps == null || alphamaps.Length == 0 || !_terrain) return;
+
+            _packed ??= new LoogaPackedControls();
+            bool changed = _packed.Pack(alphamaps);
+            _controlsLive = true;
+            _controlsUnsaved = true;
+            if (!_appliedMaterial) return;
+
+            if (changed && BindControls(true))
+            {
+                SurfaceChanged?.Invoke(_terrain);
+            }
+            // Packed writes do not go through the terrain texture callbacks, so the renderer refreshes its cached pages
+            // here, as the alphamap callback does.
+            if (_renderer)
+            {
+                _renderer.RefreshSurface(new Rect(0f, 0f, 1f, 1f));
+            }
+            if (TryGetComponent(out TerrainVirtualTexture cache))
+            {
+                cache.Invalidate();
+            }
+        }
+
+        /// <summary>
+        /// Stores the live packed maps in the <see cref="ControlMaps"/> asset (editor): copies them into the asset and
+        /// marks it changed, and with <paramref name="writeFile"/> also writes the asset file. Returns true when maps
+        /// were stored.
+        /// </summary>
+        public bool StorePackedControls(bool writeFile)
+        {
+            if (!_controlsUnsaved || StoreControls == null) return false;
+            if (!StoreControls(this, writeFile)) return false;
+            _controlsUnsaved = false;
+            return true;
+        }
         /// <summary>
         /// Reads packed control maps (<see cref="LoogaPackedControls"/>) instead of the control maps. A player build
         /// ships only the packed maps of such a terrain.
@@ -315,9 +413,12 @@ namespace LoogaSoft.Terrain.Surface
             _appliedMaterial = null;
             _appliedLayers = null;
             System.Array.Clear(_boundControls, 0, _boundControls.Length);
+            // Live packed maps are render textures that a disable or a script reload loses: the asset keeps them.
+            StorePackedControls(false);
             _packed?.Release();
             _packed = null;
             _packedRevision = 0;
+            _controlsLive = false;
             ReleaseRenderer();
             if (wasApplied && _terrain)
             {
@@ -331,6 +432,10 @@ namespace LoogaSoft.Terrain.Surface
         // references or contents change. Returns true when the bound maps changed.
         private bool BindControls(bool force, RectInt? changedRegion = null)
         {
+            // Without a change the bound maps stand. A write reports a region (TerrainCallbacks) and a save replaces the
+            // maps; the check reads no texture, because a read loads a released alphamap again.
+            if (!force && !changedRegion.HasValue && BoundControlsCurrent()) return false;
+
             Texture2D[] controls = _terrain.terrainData.alphamapTextures;
             bool changed = force;
             for (int index = 0; index < MaxControls; index++)
@@ -349,11 +454,27 @@ namespace LoogaSoft.Terrain.Surface
             return true;
         }
 
+        // True when the bound maps are the maps of the terrain data: as many as it has, none destroyed. A null check does
+        // not load a released texture.
+        private bool BoundControlsCurrent()
+        {
+            int count = Mathf.Min(_terrain.terrainData.alphamapTextureCount, MaxControls);
+            for (int index = 0; index < MaxControls; index++)
+            {
+                Texture2D control = _boundControls[index];
+                if (index < count ? !control : !ReferenceEquals(control, null)) return false;
+            }
+            return !ReadsPacked || _packed != null && _packed.IsValid;
+        }
+
+        // Packed storage has no other source of the layers, so it reads the packed maps whatever PackControls is.
+        private bool ReadsPacked => _packControls || _controlMaps;
+
         // Packs the control maps when they changed, or takes the shipped maps of a player build. A changed region packs
         // only that region. Returns true when the packed map objects changed.
         private bool RefreshPacked(Texture2D[] controls, RectInt? changedRegion)
         {
-            if (!_packControls)
+            if (!ReadsPacked)
             {
                 bool hadMaps = _packed != null && _packed.IsValid;
                 _packed?.Release();
@@ -365,6 +486,13 @@ namespace LoogaSoft.Terrain.Surface
             {
                 return _packed.UseShipped(_shippedIndex, _shippedWeight);
             }
+            if (_controlMaps)
+            {
+                // Written live maps stand until the binding applies again; else the stored maps. An asset without maps
+                // is new: the alphamaps still hold the layers until its maps are stored.
+                if (_controlsLive && _packed.IsValid && !_packed.IsShipped) return false;
+                if (_controlMaps.IsValid) return _packed.UseShipped(_controlMaps.Index, _controlMaps.Weight);
+            }
             ulong revision = ControlRevision(controls);
             bool complete = revision != _packedRevision || !_packed.IsValid;
             if (!complete && !changedRegion.HasValue) return false;
@@ -374,7 +502,7 @@ namespace LoogaSoft.Terrain.Surface
         }
 
         // Changes when a control map is replaced or its CPU data is applied. A GPU write, such as a stamp world write,
-        // does not change it: the texture callback reports that write with its region.
+        // does not change it: the texture callback reports that write with its region. Read only after a change.
         private static ulong ControlRevision(Texture2D[] controls)
         {
             ulong revision = (ulong)controls.Length + 1;
@@ -413,15 +541,18 @@ namespace LoogaSoft.Terrain.Surface
         // cleared here.
         private void FillTileValues(ShaderValues block, int controlCount)
         {
+            // The surface reads the packed maps when they exist, and then not the control maps: those are not bound, so
+            // the draws keep no reference to them (an editor can keep them out of memory).
+            LoogaPackedControls packed = _packed != null && _packed.IsValid ? _packed : null;
             for (int index = 0; index < MaxControls; index++)
             {
-                block.SetTexture(ControlIds[index], _boundControls[index] ? _boundControls[index] : Texture2D.blackTexture);
+                block.SetTexture(ControlIds[index], packed == null && _boundControls[index] ? _boundControls[index] :
+                    Texture2D.blackTexture);
             }
             block.SetFloat(ControlCountId, controlCount);
             block.SetTexture(SurfaceFieldsId, LoogaTerrainSurfaceFields.Get(_terrain));
             // The packed maps have the size of the control maps. A player has small control maps, so the size comes
             // from the packed maps when the surface reads them.
-            LoogaPackedControls packed = _packed != null && _packed.IsValid ? _packed : null;
             Texture first = packed != null ? packed.Index : _boundControls[0];
             block.SetVector(ControlTexelSizeId, first
                 ? new Vector4(1f / first.width, 1f / first.height, first.width, first.height)

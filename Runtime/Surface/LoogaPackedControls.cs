@@ -49,7 +49,7 @@ namespace LoogaSoft.Terrain.Surface
         /// Packs the control maps on the GPU into render textures of the same size and mip count. Returns true when the
         /// map objects changed, for example after a size change. The callers must then bind the maps again.
         /// </summary>
-        public bool Pack(Texture2D[] controls)
+        public bool Pack(Texture[] controls)
         {
             return Pack(controls, new RectInt(0, 0, int.MaxValue / 2, int.MaxValue / 2));
         }
@@ -58,7 +58,7 @@ namespace LoogaSoft.Terrain.Surface
         /// Packs one region of the control maps, in mip 0 texels, and the texels of the lower mips that cover it. New
         /// or resized maps are packed completely. Returns true when the map objects changed.
         /// </summary>
-        public bool Pack(Texture2D[] controls, RectInt region)
+        public bool Pack(Texture[] controls, RectInt region)
         {
             if (controls == null || controls.Length == 0 || controls.Length > MaxControls || !controls[0])
             {
@@ -73,7 +73,7 @@ namespace LoogaSoft.Terrain.Surface
                 return hadMaps;
             }
 
-            Texture2D first = controls[0];
+            Texture first = controls[0];
             int mips = first.mipmapCount;
             bool changed = IsShipped || !_liveIndex || !_liveWeight || _liveIndex.width != first.width
                 || _liveIndex.height != first.height || _liveIndex.mipmapCount != mips;
@@ -93,7 +93,7 @@ namespace LoogaSoft.Terrain.Surface
             for (int control = 0; control < MaxControls; control++)
             {
                 // Unused slots take the first map: the kernel does not read them, but each slot needs a texture.
-                Texture2D map = control < controls.Length && controls[control] ? controls[control] : first;
+                Texture map = control < controls.Length && controls[control] ? controls[control] : first;
                 s_compute.SetTexture(s_kernel, ControlIds[control], map);
             }
             for (int mip = 0; mip < mips; mip++)

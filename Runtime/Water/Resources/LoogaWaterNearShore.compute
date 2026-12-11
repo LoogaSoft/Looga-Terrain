@@ -1,0 +1,171 @@
+// The fine shore texture of a Looga water body in a window around the camera (WaterNearShoreField). Seed reads the
+// ground from up to four terrain heightmaps and the shore texture of the body, and marks each texel dry or wet. Flood
+// is one pass of the jump flood algorithm: each texel keeps the nearest dry and the nearest wet texel that it or a
+// neighbour at the step distance knows. Resolve writes the signed distance to the water edge and the depth. Where
+// the nearest edge is outside the window, the distance comes from the shore texture of the body.
+#pragma kernel Seed
+#pragma kernel Flood
+#pragma kernel Resolve
+
+#define MAXIMUM_TERRAINS 4
+#define OUTSIDE_DEPTH -1.0
+#define MAXIMUM_DISTANCE 10000.0
+
+// xy = world XZ origin of the window, z = texel size in metres, w = water level.
+float4 _Window;
+uint _Size;
+
+// Shore texture of the body: R = signed distance to the water edge, G = depth, -1 outside the surface mesh.
+Texture2D<float4> _Coarse;
+// 1 where a collider through the surface makes a texel of the shore texture dry.
+Texture2D<float> _CoarseObstacle;
+// xy = world XZ origin of the shore texture, z = its texel size in metres.
+float4 _CoarseRect;
+uint2 _CoarseSize;
+
+Texture2D<float> _Height0;
+Texture2D<float> _Height1;
+Texture2D<float> _Height2;
+Texture2D<float> _Height3;
+SamplerState sampler_linear_clamp;
+// xy = world XZ origin, zw = world XZ size of each terrain, smallest terrain first.
+float4 _TerrainRect[MAXIMUM_TERRAINS];
+// x = world height of the heightmap value 1, y = world height of the value 0, z = heightmap resolution.
+float4 _TerrainHeight[MAXIMUM_TERRAINS];
+uint _TerrainCount;
+
+// Seeds: xy = nearest dry texel, zw = nearest wet texel, -1 = none known.
+RWTexture2D<int4> _Seeds;
+Texture2D<int4> _SeedsIn;
+int _Step;
+// Depth of each texel: -1 = dry outside the surface mesh, 0 = dry, more = water depth in metres.
+RWTexture2D<float> _Depth;
+Texture2D<float> _DepthIn;
+// R = signed distance to the water edge in metres (positive in the water), G = depth.
+RWTexture2D<float2> _Result;
+
+float SampleHeightmap(uint index, float2 uv)
+{
+    if (index == 0) return _Height0.SampleLevel(sampler_linear_clamp, uv, 0);
+    if (index == 1) return _Height1.SampleLevel(sampler_linear_clamp, uv, 0);
+    if (index == 2) return _Height2.SampleLevel(sampler_linear_clamp, uv, 0);
+    return _Height3.SampleLevel(sampler_linear_clamp, uv, 0);
+}
+
+// Bilinear ground height from the first (smallest) terrain that covers the point.
+bool SampleGround(float2 position, out float height)
+{
+    height = 0;
+    bool found = false;
+    [unroll] for (uint index = 0; index < MAXIMUM_TERRAINS; index++)
+    {
+        float4 rect = _TerrainRect[index];
+        float2 local = (position - rect.xy) / rect.zw;
+        bool inside = index < _TerrainCount && all(local >= 0) && all(local <= 1);
+        [branch] if (inside && !found)
+        {
+            float resolution = _TerrainHeight[index].z;
+            // Heightmap samples are at the terrain corners, so the texel centres span the terrain size.
+            float2 uv = (local * (resolution - 1) + 0.5) / resolution;
+            height = SampleHeightmap(index, uv) * _TerrainHeight[index].x + _TerrainHeight[index].y;
+            found = true;
+        }
+    }
+    return found;
+}
+
+[numthreads(8, 8, 1)]
+void Seed(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= _Size)) return;
+
+    float2 position = _Window.xy + (id.xy + 0.5) * _Window.z;
+    // The shore texture of the body tells where its surface mesh is (depth -1 outside it) and where a collider goes
+    // through the surface. The fine ground decides the water edge everywhere, so the edge does not follow the texels
+    // of the shore texture. A load outside a texture returns 0.
+    int2 cell = (int2)floor((position - _CoarseRect.xy) / _CoarseRect.z);
+    bool covered = all(cell >= 0) && all(cell < (int2)_CoarseSize);
+    float coarseDepth = covered ? _Coarse.Load(int3(cell, 0)).g : 0;
+    bool outside = covered && coarseDepth < -0.5;
+    bool obstacle = covered && !outside && _CoarseObstacle.Load(int3(cell, 0)) > 0.5;
+    float ground;
+    float waterDepth = SampleGround(position, ground) ? _Window.w - ground : coarseDepth;
+    bool dry = obstacle || waterDepth <= 0;
+    // Dry ground outside the surface keeps depth -1, so the shader knows the outline there.
+    _Depth[id.xy] = dry ? (outside ? OUTSIDE_DEPTH : 0) : waterDepth;
+    int2 self = (int2)id.xy;
+    _Seeds[id.xy] = dry ? int4(self, -1, -1) : int4(-1, -1, self);
+}
+
+float SeedDistance(int2 texel, int2 seed)
+{
+    if (seed.x < 0) return 1e30;
+    float2 offset = texel - seed;
+    return dot(offset, offset);
+}
+
+[numthreads(8, 8, 1)]
+void Flood(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= _Size)) return;
+
+    int2 texel = (int2)id.xy;
+    int4 best = _SeedsIn.Load(int3(texel, 0));
+    float bestDry = SeedDistance(texel, best.xy);
+    float bestWet = SeedDistance(texel, best.zw);
+    [unroll] for (int y = -1; y <= 1; y++)
+    {
+        [unroll] for (int x = -1; x <= 1; x++)
+        {
+            int2 neighbour = texel + int2(x, y) * _Step;
+            bool valid = (x != 0 || y != 0) && all(neighbour >= 0) && all(neighbour < (int)_Size);
+            [branch] if (valid)
+            {
+                int4 seeds = _SeedsIn.Load(int3(neighbour, 0));
+                float dryDistance = SeedDistance(texel, seeds.xy);
+                if (dryDistance < bestDry)
+                {
+                    bestDry = dryDistance;
+                    best.xy = seeds.xy;
+                }
+                float wetDistance = SeedDistance(texel, seeds.zw);
+                if (wetDistance < bestWet)
+                {
+                    bestWet = wetDistance;
+                    best.zw = seeds.zw;
+                }
+            }
+        }
+    }
+    _Seeds[id.xy] = best;
+}
+
+[numthreads(8, 8, 1)]
+void Resolve(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= _Size)) return;
+
+    int2 texel = (int2)id.xy;
+    int4 seeds = _SeedsIn.Load(int3(texel, 0));
+    // A dry texel is its own nearest dry texel. The edge is between a dry texel and a wet one, as in the shore texture
+    // of the body.
+    bool dry = all(seeds.xy == texel);
+    float texels = sqrt(SeedDistance(texel, dry ? seeds.zw : seeds.xy));
+    float metres = min(max(texels - 0.5, 0) * _Window.z, MAXIMUM_DISTANCE);
+
+    // The jump flood sees only the edges in the window. Where the nearest edge is outside, the window distance is too
+    // large (no edge at all gave the maximum distance, and the water in the window looked like open sea). The shore
+    // texture of the body knows all edges, to about one of its texels. Its distance replaces the window distance where
+    // the window distance is larger, with a smooth change over one texel of the shore texture.
+    float2 position = _Window.xy + (id.xy + 0.5) * _Window.z;
+    float2 coarseUV = (position - _CoarseRect.xy) / (_CoarseRect.z * (float2)_CoarseSize);
+    bool covered = all(coarseUV > 0) && all(coarseUV < 1);
+    float coarse = _Coarse.SampleLevel(sampler_linear_clamp, coarseUV, 0).r;
+    // The coarse distance counts only where it has the same side of the edge as the texel.
+    [branch] if (covered && (coarse < 0) == dry)
+    {
+        float coarseMetres = abs(coarse);
+        metres = lerp(metres, coarseMetres, smoothstep(0, _CoarseRect.z, metres - coarseMetres));
+    }
+    _Result[id.xy] = float2(dry ? -metres : metres, _DepthIn.Load(int3(texel, 0)));
+}

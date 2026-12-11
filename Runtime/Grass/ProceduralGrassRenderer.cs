@@ -61,6 +61,18 @@ namespace LoogaSoft.Terrain.Grass
         [SerializeField, Range(0.05f, 0.9f)] private float _fadeShare = 0.2f;
         [Tooltip("Distance in meters where blades change from 15 to 7 vertices.")]
         [SerializeField, Min(0f)] private float _lodDistance = 15f;
+        [Tooltip("Distance in meters where the color and light of each blade start to change to the mean of its " +
+                 "type, as the mip levels of a texture average its texels. The thinned far blades then do not show as " +
+                 "bright and dark dots on the ground. Unreal grass blends to the landscape color with distance in " +
+                 "the same way.")]
+        [SerializeField, Min(0f)] private float _farAverageStart = 30f;
+        [Tooltip("Distance in meters where the blades have only the mean color and light of their type. " +
+                 "A value at or below the start = off.")]
+        [SerializeField, Min(0f)] private float _farAverageEnd;
+        [Tooltip("Over the far average distances, the blades of all grass types at one place change to the mean color of " +
+                 "the local type mix, from the ground cover canopy map. The types then do not show as dots of " +
+                 "different colors. The far ground shows the same mix.")]
+        [SerializeField] private bool _farAverageTypeMix = true;
 
         [Header("Width")]
         [Tooltip("Widening of thinned blades with distance. 0 = no widening, 1 = constant width on screen.")]
@@ -97,6 +109,10 @@ namespace LoogaSoft.Terrain.Grass
                  "views, also before the Game view draws. Without this, the minimum width is in the pixels of the " +
                  "Scene view: a small Scene view then shows much wider blades than the Game view. Editor only.")]
         [SerializeField] private bool _sceneViewUsesGameWidths = true;
+        [Tooltip("Render height in pixels that the minimum widths refer to. The minimum widths then have the same size " +
+                 "in meters at every resolution, so the field looks the same at 720p, 1440p and 4K. 0 = the pixels " +
+                 "of the camera: lower resolutions then show fewer, wider blades.")]
+        [SerializeField, Min(0)] private int _referenceHeight = 1440;
 
         [Header("Temporal Antialiasing")]
         [Tooltip("Draws the blades again into the motion vector texture of cameras with temporal antialiasing, so the " +
@@ -383,8 +399,9 @@ namespace LoogaSoft.Terrain.Grass
             LastTileCount = state.Tiles.Count;
             if (state.Tiles.Count == 0) return;
             state.UploadTiles();
-            state.PixelScale = 2f * Mathf.Tan(0.5f * camera.fieldOfView * Mathf.Deg2Rad) /
-                Mathf.Max(1, camera.pixelHeight);
+            float viewHeight = 2f * Mathf.Tan(0.5f * camera.fieldOfView * Mathf.Deg2Rad);
+            state.ScreenPixelScale = viewHeight / Mathf.Max(1, camera.pixelHeight);
+            state.PixelScale = _referenceHeight > 0 ? viewHeight / _referenceHeight : state.ScreenPixelScale;
             _pass.Prepare(state);
             Shader.SetGlobalVector(ShaderIds.LeafContactShadows, new Vector4(_contactShadowLength,
                 _contactShadowSteps, _contactShadowThickness, _contactShadowLength > 0f ? _contactShadowStrength : 0f));
@@ -602,7 +619,9 @@ namespace LoogaSoft.Terrain.Grass
                 _viewWidening, state.Capacity / 4));
             properties.SetVector(ShaderIds.DrawParameters2, new Vector4(_lodDistance, _thinBladeSmoothing, _swayCoherence,
                 _minimumScreenWidth));
-            properties.SetVector(ShaderIds.DrawParameters3, new Vector4(_thinBladeSmoothingHeight, 0f, 0f, 0f));
+            properties.SetVector(ShaderIds.DrawParameters3, new Vector4(_thinBladeSmoothingHeight,
+                state.ScreenPixelScale, _farAverageStart, _farAverageEnd));
+            properties.SetVector(ShaderIds.DrawParameters4, new Vector4(_farAverageTypeMix ? 1f : 0f, 0f, 0f, 0f));
             properties.SetInt(ShaderIds.Level, 0);
             commands.DrawProceduralIndirect(_indices, Matrix4x4.identity, _material, pass, MeshTopology.Triangles,
                 state.Arguments, 0, properties);
@@ -627,6 +646,7 @@ namespace LoogaSoft.Terrain.Grass
             if (camera.cameraType != CameraType.SceneView || !_sceneViewUsesGameWidths) return;
             Camera game = Camera.main;
             UnityEditor.PlayModeWindow.GetRenderingResolution(out uint _, out uint height);
+            if (_referenceHeight > 0) height = (uint)_referenceHeight;
             if (!game || game.orthographic || height == 0) return;
             state.PixelScale = 2f * Mathf.Tan(0.5f * game.fieldOfView * Mathf.Deg2Rad) / height;
             state.MinimumPixels = MinimumPixels(game.GetUniversalAdditionalCameraData().antialiasing ==
@@ -1040,7 +1060,9 @@ namespace LoogaSoft.Terrain.Grass
             internal GraphicsBuffer Arguments;
             internal int Capacity;
             internal Vector3 CameraPosition;
+            // World size of one pixel per meter for the minimum widths (at the reference height) and on the screen.
             internal float PixelScale;
+            internal float ScreenPixelScale;
             internal float MinimumPixels;
             internal bool TemporalAntialiasing;
             // Frame of the 8-frame contact shadow noise cycle. Counted per camera, because Time.frameCount stands
@@ -1110,6 +1132,7 @@ namespace LoogaSoft.Terrain.Grass
             internal static readonly int DrawParameters2 = Shader.PropertyToID("_GrassDrawParameters2");
             internal static readonly int DrawParameters3 = Shader.PropertyToID("_GrassDrawParameters3");            internal static readonly int Level = Shader.PropertyToID("_GrassLevel");
             internal static readonly int AmbientProbe = Shader.PropertyToID("_GrassAmbientProbe");
+            internal static readonly int DrawParameters4 = Shader.PropertyToID("_GrassDrawParameters4");
             // World color map of LoogaTerrainSurfaceGlobals (LoogaTerrainSurfaceWorld.hlsl).
             internal static readonly int WorldColorState = Shader.PropertyToID("_LoogaWorldColorState");
             internal static readonly int WorldColorMap = Shader.PropertyToID("_LoogaWorldColorMap");

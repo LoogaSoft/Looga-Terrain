@@ -574,6 +574,8 @@ namespace LoogaSoft.Terrain.Stamps
                 if (!stamp.enabled || !stamp.RaisesGround || !_world.StoredPlacements.Contains(stamp)) continue;
                 for (int index = 0; index < stamp.Prototypes.Count; index++)
                 {
+                    // The count first: a read of Prefab loads the prefab.
+                    if (!_world.StoredPlacements.Any(stamp, index)) continue;
                     GameObject prefab = stamp.Prototypes[index].Prefab;
                     if (!prefab) continue;
                     Vector2 radii = _world.PrefabRadii(prefab);

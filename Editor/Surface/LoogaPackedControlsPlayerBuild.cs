@@ -52,6 +52,8 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 {
                     if (!binding.enabled || !binding.gameObject.activeInHierarchy || !binding.Surface) continue;
                     if (!binding.PackControls) continue;
+                    // Packed storage ships its stored maps, and its terrain data already has small alphamaps.
+                    if (binding.StoresPackedControls) continue;
                     if (!binding.TryGetComponent(out UnityEngine.Terrain terrain)) continue;
 
                     TerrainData data = terrain.terrainData;

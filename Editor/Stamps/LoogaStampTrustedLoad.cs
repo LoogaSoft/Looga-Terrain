@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using LoogaSoft.Inspector.Editor;
+using LoogaSoft.Terrain.Surface;
 using Unity.Collections;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -257,11 +258,34 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             bool saved = false;
             foreach (UnityEngine.Terrain terrain in world.Terrains)
             {
-                if (!terrain || !terrain.terrainData || !EditorUtility.IsDirty(terrain.terrainData)) continue;
+                if (!terrain || !terrain.terrainData || !IsTerrainDirty(terrain)) continue;
                 AssetDatabase.SaveAssetIfDirty(terrain.terrainData);
+                LoogaControlMaps maps = ControlMapsOf(terrain);
+                if (maps) AssetDatabase.SaveAssetIfDirty(maps);
                 saved = true;
             }
             return saved;
+        }
+
+        // The packed storage asset of a terrain, or null when its terrain data holds the texture layers.
+        private static LoogaControlMaps ControlMapsOf(UnityEngine.Terrain terrain)
+        {
+            return terrain.TryGetComponent(out LoogaTerrainSurfaceBinding binding) ? binding.ControlMaps : null;
+        }
+
+        // A terrain with unsaved changes: its terrain data, or the asset of its packed texture layers.
+        private static bool IsTerrainDirty(UnityEngine.Terrain terrain)
+        {
+            LoogaControlMaps maps = ControlMapsOf(terrain);
+            return EditorUtility.IsDirty(terrain.terrainData) || maps && EditorUtility.IsDirty(maps);
+        }
+
+        // The file stamp of the terrain data, and of the packed storage asset when the terrain has one.
+        private static string TerrainStamp(UnityEngine.Terrain terrain)
+        {
+            string stamp = FileStamp(AssetDatabase.GetAssetPath(terrain.terrainData));
+            LoogaControlMaps maps = ControlMapsOf(terrain);
+            return maps ? stamp + " + " + FileStamp(AssetDatabase.GetAssetPath(maps)) : stamp;
         }
 
         // The stamps are written as GlobalObjectIds, which stay the same over an editor start, and the terrains as their
@@ -392,12 +416,12 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             {
                 TerrainData data = terrains[index] ? terrains[index].terrainData : null;
                 // A terrain with unsaved changes is not the file on disk.
-                if (data && EditorUtility.IsDirty(data))
+                if (data && IsTerrainDirty(terrains[index]))
                 {
                     KeepNone(save.Folder, "the terrain data of " + data.name + " changed after the last save");
                     return;
                 }
-                record.Terrains[index] = data ? FileStamp(AssetDatabase.GetAssetPath(data)) : string.Empty;
+                record.Terrains[index] = data ? TerrainStamp(terrains[index]) : string.Empty;
             }
             record.Scene = FileStamp(save.ScenePath);
             File.WriteAllText(Path.Combine(save.Folder, RecordName), JsonUtility.ToJson(record));
@@ -552,7 +576,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     int index = record.Tiles[k];
                     UnityEngine.Terrain terrain = index < world.Terrains.Count ? world.Terrains[index] : null;
                     TerrainData data = terrain ? terrain.terrainData : null;
-                    if (!data || data.alphamapWidth != record.Widths[k] || data.alphamapHeight != record.Heights[k])
+                    int resolution = terrain ? TextureStampEvaluator.ControlResolution(terrain) : 0;
+                    if (!data || resolution != record.Widths[k] || resolution != record.Heights[k])
                     {
                         return "the alphamap size of a terrain changed";
                     }
@@ -609,8 +634,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             for (int index = 0; index < terrains.Count; index++)
             {
                 TerrainData data = terrains[index] ? terrains[index].terrainData : null;
-                if (data && EditorUtility.IsDirty(data)) return "the terrain data of " + data.name + " is dirty";
-                string stamp = data ? FileStamp(AssetDatabase.GetAssetPath(data)) : string.Empty;
+                if (data && IsTerrainDirty(terrains[index])) return "the terrain data of " + data.name + " is dirty";
+                string stamp = data ? TerrainStamp(terrains[index]) : string.Empty;
                 if (stamp != record.Terrains[index])
                 {
                     return "the terrain data file of " + (data ? data.name : "terrain " + index) + " changed (now '" +

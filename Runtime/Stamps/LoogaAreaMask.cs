@@ -100,13 +100,14 @@ namespace LoogaSoft.Terrain.Stamps
             if (!_mask || UnityEditor.EditorApplication.timeSinceStartup < _nextCheck) return;
             _nextCheck = UnityEditor.EditorApplication.timeSinceStartup + CheckInterval;
 
-            Vector2[][] protectedLines = Lines(_protectedAreas);
-            Vector2[][] openLines = Lines(_openAreas);
-            Hash128 key = Key(protectedLines, openLines);
+            // The key comes from the area curves: the outlines are built only for a new key (each build allocates).
+            Hash128 key = Key();
             var source = GetComponent<LoogaStampTextureSource>();
             if (key == _resultKey && _result && source.FalloffTexture == _result) return;
 
             _key = key;
+            Vector2[][] protectedLines = Lines(_protectedAreas);
+            Vector2[][] openLines = Lines(_openAreas);
             byte[] texels = ReadMask(out int width, out int height);
             Rect box = Box();
             float protectedFade = _protectedFade;
@@ -150,7 +151,7 @@ namespace LoogaSoft.Terrain.Stamps
             return new Rect(center.x - size.x * 0.5f, center.z - size.z * 0.5f, size.x, size.z);
         }
 
-        private Hash128 Key(Vector2[][] protectedLines, Vector2[][] openLines)
+        private Hash128 Key()
         {
             var key = new Hash128();
             Hash128 mask = _mask.imageContentsHash;
@@ -160,24 +161,46 @@ namespace LoogaSoft.Terrain.Stamps
             key.Append(_protectedFade);
             key.Append(_openFade);
             key.Append(_texelSize);
-            foreach (Vector2[] line in protectedLines)
-            {
-                key.Append(line);
-            }
-            // The end of the protected areas.
-            key.Append(protectedLines.Length);
-            foreach (Vector2[] line in openLines)
-            {
-                key.Append(line);
-            }
+            // The end of the protected areas: the count of their outlines.
+            key.Append(AppendAreas(ref key, _protectedAreas));
+            AppendAreas(ref key, _openAreas);
             return key;
         }
+
+        // The curves of the outlines that Lines builds, without the outlines. Returns the outline count.
+        private static int AppendAreas(ref Hash128 key, List<LoogaSplineArea> areas)
+        {
+            int outlines = 0;
+            foreach (LoogaSplineArea area in areas)
+            {
+                if (!area || !area.isActiveAndEnabled || !area.Spline) continue;
+                // An index loop: a foreach over the IReadOnlyList allocates its enumerator.
+                IReadOnlyList<Spline> splines = area.Spline.Splines;
+                for (int index = 0; index < splines.Count; index++)
+                {
+                    Spline spline = splines[index];
+                    if (!spline.Closed || spline.Count < 3) continue;
+                    SplineGeometry.GetWorldCurves(spline, area.Spline.transform.localToWorldMatrix, Curves);
+                    for (int curve = 0; curve < Curves.Count; curve++)
+                    {
+                        WorldCurve value = Curves[curve];
+                        key.Append(ref value);
+                    }
+                    key.Append(Curves.Count);
+                    outlines++;
+                }
+            }
+            return outlines;
+        }
+
+        // The curves of one spline (editor main thread).
+        private static readonly List<WorldCurve> Curves = new();
 
         // The outlines of the areas as closed polylines.
         private static Vector2[][] Lines(List<LoogaSplineArea> areas)
         {
             var lines = new List<Vector2[]>();
-            var curves = new List<WorldCurve>();
+            List<WorldCurve> curves = Curves;
             foreach (LoogaSplineArea area in areas)
             {
                 if (!area || !area.isActiveAndEnabled || !area.Spline) continue;

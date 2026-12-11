@@ -23,9 +23,10 @@ namespace LoogaSoft.Terrain.Water
         private const float WarmUpStep = 0.25f;
         private const float WarmUpLifetimes = 3f;
         private const int MaximumWarmUpSteps = 240;
-        // The window of a large body moves only when its focus has moved this share of the window side, so a camera
-        // that turns does not move the window all the time.
-        private const float RecenterShare = 0.2f;
+        // Width of the faded edge of the window in metres, the same as FoamSimEdgeFade in LoogaWaterInput.hlsl. A
+        // window move up to this width uncovers only water under the faded edge, which starts from the sources without
+        // a warm-up.
+        private const float EdgeFade = 24f;
         // Space around a body that fits in the window, so the shader fade at the window edge is outside the water.
         private const float WindowMargin = 3f;
         // Segments of impact lines that the simulation reads.
@@ -130,8 +131,10 @@ namespace LoogaSoft.Terrain.Water
             if (_hasFoam && now - _lastStep < StepInterval) return false;
             if (!shoreMap || !material || !Load()) return false;
 
-            var drift = new Vector2(focus.x - _focus.x, focus.z - _focus.z);
-            if (!_hasFoam || drift.magnitude > windowSize * RecenterShare) _focus = focus;
+            // The window follows its focus at each step, so its faded edge moves smoothly. A window that moved after a
+            // fifth of its side moved its edge 50 m at once in the sea, and foam in view appeared or went away in a
+            // square.
+            _focus = focus;
             Rect window = PlaceWindow(bodyRect, _focus, windowSize, texelSize, out float texel, out Vector4 fadeSides);
             FadeSides = fadeSides;
             int width = Mathf.Max(1, Mathf.CeilToInt(window.width / texel));
@@ -168,10 +171,11 @@ namespace LoogaSoft.Terrain.Water
             }
             else
             {
-                // A moved window uncovers water without a foam history. The warm-up gives that water the foam of
-                // several lifetimes, while the water of the previous window keeps its foam, so the foam in view does
-                // not jump.
-                if (move != Vector2.zero)
+                // A moved window uncovers water without a foam history. A move up to the faded edge uncovers only
+                // water under that edge: the step starts it from the sources. A larger move gets the warm-up, which
+                // gives that water the foam of several lifetimes, while the water of the previous window keeps its
+                // foam, so the foam in view does not jump.
+                if (move.magnitude > EdgeFade)
                 {
                     Vector4 kept = previous;
                     WarmUp(warmUpSteps, now - Mathf.Min(elapsed, MaximumStep), lifetime, ref previous, kept);

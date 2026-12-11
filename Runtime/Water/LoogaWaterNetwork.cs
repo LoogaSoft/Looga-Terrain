@@ -411,8 +411,11 @@ namespace LoogaSoft.Terrain.Water
             LoogaWaterBody found = null;
             float best = reach;
             WaterNetworkGraph graph = _graph;
-            foreach (WaterNetworkConnection connection in graph.Connections)
+            // An index loop: a foreach over the IReadOnlyList allocates its enumerator (each camera, each frame).
+            IReadOnlyList<WaterNetworkConnection> connections = graph.Connections;
+            for (int index = 0; index < connections.Count; index++)
             {
+                WaterNetworkConnection connection = connections[index];
                 // Falling water does not carry the foam of the river above. The plunge makes its own foam.
                 if (connection.Fall) continue;
 

@@ -18,15 +18,55 @@ namespace LoogaSoft.Terrain.Stamps
         internal StampPlacements Current;
         internal readonly HashSet<UnityEngine.Terrain> CurrentTerrains = new();
         internal StampPlacements Stored;
+        // The placements of all pruning stamps, merged on the first read of a pruning source. The fields read the
+        // sources only after all of them are placed.
+        private StampPlacements _merged;
 
         /// <summary>The placements of a source on a terrain, one list for each prototype, or null when it has none.</summary>
         internal List<StampPlacements.Placement>[] Get(LoogaObjectStamp stamp, UnityEngine.Terrain terrain)
         {
+            if (stamp && stamp.Prunes) return Merged().GetLists(stamp, terrain);
             if (Current != null && Current.Contains(stamp) && CurrentTerrains.Contains(terrain))
             {
                 return Current.GetLists(stamp, terrain);
             }
             return Stored?.GetLists(stamp, terrain);
+        }
+
+        // A pruning stamp keeps a placement by its neighbours on all terrains and by the earlier pruning stamps, so the
+        // placements of all pruning stamps are pruned together, as the write prunes them: the sources of the current
+        // evaluation on its terrains, the stored placements elsewhere. The other pruning stamps place after the
+        // fields are read, so their stored placements stand for them.
+        private StampPlacements Merged()
+        {
+            if (_merged != null) return _merged;
+
+            _merged = new StampPlacements();
+            var stamps = new HashSet<LoogaObjectStamp>();
+            if (Stored != null) stamps.UnionWith(Stored.PruningStamps());
+            if (Current != null) stamps.UnionWith(Current.PruningStamps());
+            foreach (LoogaObjectStamp stamp in stamps)
+            {
+                _merged.Register(stamp);
+                bool current = stamp.IsFieldSource && Current != null && Current.Contains(stamp);
+                if (Stored != null)
+                {
+                    foreach (KeyValuePair<UnityEngine.Terrain, List<StampPlacements.Placement>[]> pair in
+                        Stored.RawLists(stamp))
+                    {
+                        if (!current || !CurrentTerrains.Contains(pair.Key)) _merged.SetLists(stamp, pair.Key, pair.Value);
+                    }
+                }
+                if (current)
+                {
+                    foreach (KeyValuePair<UnityEngine.Terrain, List<StampPlacements.Placement>[]> pair in
+                        Current.RawLists(stamp))
+                    {
+                        if (CurrentTerrains.Contains(pair.Key)) _merged.SetLists(stamp, pair.Key, pair.Value);
+                    }
+                }
+            }
+            return _merged;
         }
     }
 
@@ -60,8 +100,8 @@ namespace LoogaSoft.Terrain.Stamps
         private const float FootprintHeight = 2f;
 
         // Measured radii of the prefabs in prefab units: x crown, y footprint. A prefab edit takes effect after a domain
-        // reload.
-        private readonly Dictionary<GameObject, Vector2> _radii = new();
+        // reload. Shared with the placement pruning (StampPlacements).
+        private static readonly Dictionary<GameObject, Vector2> _radii = new();
         // True when the editor refused a vertex read since the last TakeRefusedRead. See TryReadVertices.
         private static bool _refusedRead;
         private readonly List<UnityEngine.Terrain> _near = new();
@@ -183,8 +223,10 @@ namespace LoogaSoft.Terrain.Stamps
                 if (lists == null) continue;
                 for (int p = 0; p < lists.Length && p < stamp.Prototypes.Count; p++)
                 {
+                    // The count first: a read of Prefab loads the prefab.
+                    if (lists[p].Count == 0) continue;
                     GameObject prefab = stamp.Prototypes[p].Prefab;
-                    if (!prefab || lists[p].Count == 0) continue;
+                    if (!prefab) continue;
                     Vector2 radii = MeasureRadii(prefab);
                     float baseRadius = (kind == FootprintDisc ? radii.y : radii.x) * stamp.FieldRadiusScale;
                     if (baseRadius <= 0f) continue;
@@ -208,11 +250,14 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Radius of a prefab in prefab units: of its whole width (x) and of its base (y).</summary>
         internal Vector2 Radii(GameObject prefab) => MeasureRadii(prefab);
 
+        /// <summary>Radius of a prefab in prefab units: of its whole width (x) and of its base (y). Main thread.</summary>
+        internal static Vector2 MeasurePrefabRadii(GameObject prefab) => MeasureRadii(prefab);
+
         // Crown radius = largest horizontal half size of the LOD 0 mesh bounds. Footprint radius = largest horizontal
         // distance from the pivot of the vertices in the lowest quarter of the mesh height, at most FootprintHeight
         // above the bottom, so the low branches of a tree do not count as its base. A player cannot read the
         // vertices of a mesh without Read/Write, so the footprint is then half the crown radius.
-        private Vector2 MeasureRadii(GameObject prefab)
+        private static Vector2 MeasureRadii(GameObject prefab)
         {
             if (_radii.TryGetValue(prefab, out Vector2 radii)) return radii;
             var lodGroup = prefab.GetComponentInChildren<LODGroup>();

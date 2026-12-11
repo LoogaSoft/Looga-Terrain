@@ -73,7 +73,8 @@ namespace LoogaSoft.Terrain.Stamps
         public int DetailLayer => _detailLayer;
         public float Weight => _weight;
         public Vector2 WeightRange => _weightRange;
-        public StampFalloff Falloff => _falloff;
+        /// <summary>The area of the stamp: the area of its biome (<see cref="LoogaBiome"/>) when it is under one.</summary>
+        public StampFalloff Falloff => LoogaBiome.Of(this) is { } biome ? biome.Area : _falloff;
         public bool ClampFalloffTexture => _clampFalloffTexture;
         public StampWeightNoise WeightNoise => _weightNoise;
         public StampWeightNoise Weight2Noise => _weight2Noise;
@@ -85,7 +86,8 @@ namespace LoogaSoft.Terrain.Stamps
         public StampWaterFilter WaterFilter => _waterFilter;
         public TerrainFieldFilter FieldFilter => _fieldFilter;
         public TerrainFieldFilter FieldFilter2 => _fieldFilter2;
-        public bool TextureFilterEnabled => _textureFilterEnabled;
+        /// <summary>True when the stamp's own texture filter is on, or its biome has a ground filter.</summary>
+        public bool TextureFilterEnabled => _textureFilterEnabled || LoogaBiome.Of(this) is { GroundFilterEnabled: true };
         public float OtherTextureWeight => _otherTextureWeight;
         public IReadOnlyList<TextureFilterLayer> TextureFilters => _textureFilters;
         public bool OccludedByPaths => _occludedByPaths;
@@ -136,11 +138,12 @@ namespace LoogaSoft.Terrain.Stamps
         internal void GetTextureFilterWeights(TerrainLayer[] layers, Vector4[] weights)
         {
             TextureFilterLayer.GetWeights(_textureFilters, _otherTextureWeight, layers, weights);
+            LoogaBiome.Of(this)?.ApplyGround(layers, weights, _textureFilterEnabled);
         }
 
         internal override Rect GetCullRect(HeightMapping mapping)
         {
-            return _waterFilter.Limit(FalloffCullRect(_falloff, transform, mapping));
+            return _waterFilter.Limit(FalloffCullRect(Falloff, transform, mapping));
         }
 
         private void OnDrawGizmosSelected()

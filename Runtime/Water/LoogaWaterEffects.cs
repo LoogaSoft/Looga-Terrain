@@ -226,7 +226,7 @@ namespace LoogaSoft.Terrain.Water
             float speed = Mathf.Max(((Vector3)data.VelocityMin).magnitude, ((Vector3)data.VelocityMax).magnitude);
             float travel = (speed + 1.6f * data.Shape.z) * life + 0.5f * data.VelocityMax.w * life * life;
             float size = data.Life.w * Mathf.Max(data.Shape.x, data.Shape.y);
-            float box = Mathf.Max(data.Across.w, data.Forward.w, data.VelocityMin.w);
+            float box = Mathf.Max(Mathf.Max(data.Across.w, data.Forward.w), data.VelocityMin.w);
             return new Bounds(data.Centre, Vector3.one * (box + 2f * (travel + size)));
         }
 

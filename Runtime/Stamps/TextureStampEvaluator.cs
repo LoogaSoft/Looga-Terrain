@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using LoogaSoft.Terrain.Surface;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
@@ -168,8 +169,9 @@ namespace LoogaSoft.Terrain.Stamps
             Texture placementFields = null)
         {
             TerrainData data = tile.Terrain.terrainData;
+            int controlResolution = ControlResolution(tile.Terrain);
             // Random write: the edge copy writes into the maps.
-            var descriptor = new RenderTextureDescriptor(data.alphamapWidth, data.alphamapHeight,
+            var descriptor = new RenderTextureDescriptor(controlResolution, controlResolution,
                 GraphicsFormat.R8G8B8A8_UNorm, 0)
             {
                 enableRandomWrite = true
@@ -453,8 +455,8 @@ namespace LoogaSoft.Terrain.Stamps
         {
             TerrainData data = tile.Terrain.terrainData;
             int count = AlphamapCount(data);
-            var descriptor = new RenderTextureDescriptor(data.alphamapWidth, data.alphamapHeight,
-                GraphicsFormat.R8G8B8A8_UNorm, 0)
+            int resolution = ControlResolution(tile.Terrain);
+            var descriptor = new RenderTextureDescriptor(resolution, resolution, GraphicsFormat.R8G8B8A8_UNorm, 0)
             {
                 enableRandomWrite = true
             };
@@ -505,6 +507,78 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>
+        /// The size of the texture layer maps of a terrain: the size of its stored packed maps in packed storage
+        /// (<see cref="LoogaTerrainSurfaceBinding.ControlResolution"/>), else its alphamap resolution.
+        /// </summary>
+        internal static int ControlResolution(UnityEngine.Terrain terrain)
+        {
+            return StoresPacked(terrain, out LoogaTerrainSurfaceBinding binding) ? binding.ControlResolution
+                : terrain.terrainData.alphamapResolution;
+        }
+
+        /// <summary>True when the terrain keeps its texture layers in packed storage (a LoogaControlMaps asset).</summary>
+        internal static bool StoresPacked(UnityEngine.Terrain terrain, out LoogaTerrainSurfaceBinding binding)
+        {
+            return terrain.TryGetComponent(out binding) && binding.StoresPackedControls;
+        }
+
+        /// <summary>
+        /// Writes the alphamaps of one tile with mips made as a terrain data makes them: the GPU writes mip 0, and
+        /// Texture2D.Apply makes the mips on the CPU. The packed maps of these textures equal the packed maps of the same
+        /// alphamaps in a terrain data, byte for byte (GPU mip generation rounds differently). The caller destroys the
+        /// textures.
+        /// </summary>
+        internal Texture2D[] WriteAlphamapsWithMips(TileLayers tile)
+        {
+            RenderTexture[] alphamaps = WriteAlphamaps(tile);
+            try
+            {
+                return WithCpuMips(alphamaps);
+            }
+            finally
+            {
+                foreach (RenderTexture alphamap in alphamaps)
+                {
+                    RenderTexture.ReleaseTemporary(alphamap);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Reads mip 0 of alphamap render textures and makes textures with the mips that a terrain data makes
+        /// (Texture2D.Apply on linear RGBA32). The caller destroys the textures.
+        /// </summary>
+        internal static Texture2D[] WithCpuMips(IReadOnlyList<RenderTexture> alphamaps)
+        {
+            var requests = new AsyncGPUReadbackRequest[alphamaps.Count];
+            for (int i = 0; i < alphamaps.Count; i++)
+            {
+                requests[i] = AsyncGPUReadback.Request(alphamaps[i], 0, TextureFormat.RGBA32);
+            }
+            AsyncGPUReadback.WaitAllRequests();
+            var textures = new Texture2D[alphamaps.Count];
+            for (int i = 0; i < alphamaps.Count; i++)
+            {
+                if (requests[i].hasError)
+                {
+                    foreach (Texture2D texture in textures)
+                    {
+                        if (texture) UnityEngine.Object.DestroyImmediate(texture);
+                    }
+                    throw new InvalidOperationException("Looga Stamps: the GPU readback of an alphamap failed.");
+                }
+                textures[i] = new Texture2D(alphamaps[i].width, alphamaps[i].height, TextureFormat.RGBA32, true, true)
+                {
+                    name = "Looga Stamps Alphamap Mips " + i,
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                textures[i].SetPixelData(requests[i].GetData<byte>(), 0);
+                textures[i].Apply(true, false);
+            }
+            return textures;
+        }
+
+        /// <summary>
         /// Writes the alphamaps of evaluated tiles and compares them with the current terrain alphamaps on the GPU.
         /// Nothing is written to the terrains. The caller reads the result when <see cref="AlphamapCheck.IsDone"/> is
         /// true, and disposes the check. The tiles stay with the caller.
@@ -528,20 +602,30 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 TerrainData data = tiles[i].Terrain.terrainData;
                 RenderTexture[] alphamaps = WriteAlphamaps(tiles[i]);
+                LoogaPackedControls evaluated = null;
                 try
                 {
-                    _compute.SetInts(AlphamapCheckSizeId, data.alphamapWidth, data.alphamapHeight);
+                    int resolution = ControlResolution(tiles[i].Terrain);
+                    _compute.SetInts(AlphamapCheckSizeId, resolution, resolution);
                     _compute.SetInt(AlphamapCheckIndexId, i);
+                    if (StoresPacked(tiles[i].Terrain, out LoogaTerrainSurfaceBinding binding))
+                    {
+                        // Packed storage: mip 0 of the packed maps decides; their mips follow from it.
+                        evaluated = new LoogaPackedControls();
+                        evaluated.Pack(alphamaps);
+                        LoogaPackedControls current = binding.PackedControls;
+                        Dispatch(evaluated.Index, current != null ? current.Index : Texture2D.blackTexture, resolution);
+                        Dispatch(evaluated.Weight, current != null ? current.Weight : Texture2D.blackTexture, resolution);
+                        continue;
+                    }
                     for (int m = 0; m < alphamaps.Length; m++)
                     {
-                        _compute.SetTexture(_checkKernel, NewAlphamapId, alphamaps[m]);
-                        _compute.SetTexture(_checkKernel, OldAlphamapId, data.GetAlphamapTexture(m));
-                        _compute.Dispatch(_checkKernel, Mathf.CeilToInt(data.alphamapWidth / 8f),
-                            Mathf.CeilToInt(data.alphamapHeight / 8f), 1);
+                        Dispatch(alphamaps[m], data.GetAlphamapTexture(m), resolution);
                     }
                 }
                 finally
                 {
+                    evaluated?.Release();
                     foreach (RenderTexture alphamap in alphamaps)
                     {
                         RenderTexture.ReleaseTemporary(alphamap);
@@ -550,6 +634,14 @@ namespace LoogaSoft.Terrain.Stamps
             }
             check.Start();
             return check;
+        }
+
+        // One texture pair of an alphamap check. A texel where the two differ counts as changed.
+        private void Dispatch(Texture evaluated, Texture current, int resolution)
+        {
+            _compute.SetTexture(_checkKernel, NewAlphamapId, evaluated);
+            _compute.SetTexture(_checkKernel, OldAlphamapId, current);
+            _compute.Dispatch(_checkKernel, Mathf.CeilToInt(resolution / 8f), Mathf.CeilToInt(resolution / 8f), 1);
         }
 
         /// <summary>A comparison of evaluated alphamaps with the terrain alphamaps that runs on the GPU.</summary>
@@ -599,8 +691,9 @@ namespace LoogaSoft.Terrain.Stamps
                     if (_values == null || _values[first] == 0 || !_terrains[i]) continue;
                     TerrainData data = _terrains[i].terrainData;
                     Vector3 position = _terrains[i].GetPosition();
-                    float texelX = data.size.x / data.alphamapWidth;
-                    float texelZ = data.size.z / data.alphamapHeight;
+                    int resolution = ControlResolution(_terrains[i]);
+                    float texelX = data.size.x / resolution;
+                    float texelZ = data.size.z / resolution;
                     areas.Add(Rect.MinMaxRect(position.x + _values[first + 1] * texelX,
                         position.z + _values[first + 2] * texelZ, position.x + (_values[first + 3] + 1) * texelX,
                         position.z + (_values[first + 4] + 1) * texelZ));

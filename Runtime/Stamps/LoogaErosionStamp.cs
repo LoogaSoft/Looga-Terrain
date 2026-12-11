@@ -143,8 +143,8 @@ namespace LoogaSoft.Terrain.Stamps
                     Vector3 size = terrain.terrainData.size;
                     var tile = new Rect(position.x, position.z, size.x, size.z);
                     if (!tile.Overlaps(area)) continue;
-                    reach = Mathf.Max(reach, tile.xMin - simulated.xMin, simulated.xMax - tile.xMax,
-                        tile.yMin - simulated.yMin, simulated.yMax - tile.yMax);
+                    reach = Mathf.Max(Mathf.Max(reach, Mathf.Max(tile.xMin - simulated.xMin, simulated.xMax - tile.xMax)),
+                        Mathf.Max(tile.yMin - simulated.yMin, simulated.yMax - tile.yMax));
                 }
                 // One extra cell, so the snapped grid stays inside the apron.
                 return Mathf.Max(1f, reach + 2f * _cellSize);

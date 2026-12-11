@@ -34,6 +34,7 @@ Shader "Looga/Terrain/Surface (Mesh)"
         [HideInInspector] _LoogaTriplanar("Triplanar", Vector) = (0, 4, 0.978, 0.906)
         [HideInInspector] _LoogaTriplanar2("Triplanar 2", Vector) = (0, 0.2, 1, 0.05)
         [HideInInspector] _LoogaParallax("Parallax", Vector) = (0, 8, 25, 12)
+        [HideInInspector] _LoogaParallaxShadow("Parallax Shadow", Vector) = (0, 6, 0.25, 0)
         [HideInInspector] _LoogaWorldColor("World Colour", Vector) = (0, 0, 50, 500)
         [HideInInspector] _LoogaWorldColor2("World Colour 2", Vector) = (0, -1, -2, 0)
         [HideInInspector] _LoogaGroundCover("Ground Cover", Vector) = (0, 30, 130, 2.5)

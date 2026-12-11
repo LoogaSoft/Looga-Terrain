@@ -1593,11 +1593,41 @@ half SampleLoogaParallaxHeight(int layer, float2 uv, LoogaProjection uvs, float2
     return height;
 }
 
-// The world X and Z offset of the projections.
-float2 LoogaParallaxOffset(LoogaTriplanar triplanar, LoogaLayerSelection selection, float cameraDistance,
+// Main light visibility of the parallax hit point. A ray goes from the hit up to the surface top toward the main
+// light. Where the texture height rises above the ray, the relief shades the point. The largest rise sets the shadow,
+// and rises near the hit count more, so the shadow edge is soft (Tatarchuk 2006).
+half LoogaParallaxSunVisibility(int layer, float2 hitUV, float hitDepth, float2 uvLight, LoogaProjection uvs,
+    float2 offset0, float2 offset1, float2 offset2, half3 stochasticWeights, bool stochastic, inout uint sampleCount)
+{
+    int steps = clamp((int)_LoogaParallaxShadow.y, 2, 16);
+    // The view hit is interpolated between two steps, so it can lie a little below the surface. The light ray starts
+    // at the surface depth of the hit point; the bias keeps a flat surface from shading itself.
+    float start = 1.0 - SampleLoogaParallaxHeight(layer, hitUV, uvs, offset0, offset1, offset2, stochasticWeights,
+        stochastic, sampleCount);
+    start = min(start, hitDepth) - 0.02;
+    float occlusion = 0;
+    [loop]
+    for (int index = 1; index <= steps; index++)
+    {
+        float t = (float)index / steps;
+        float ray = start * (1.0 - t);
+        float surface = 1.0 - SampleLoogaParallaxHeight(layer, hitUV + uvLight * (max(start, 0.0) * t), uvs,
+            offset0, offset1, offset2, stochasticWeights, stochastic, sampleCount);
+        occlusion = max(occlusion, (ray - surface) * (1.0 - t));
+    }
+    return (half)(1.0 - _LoogaParallaxShadow.x * saturate(occlusion / max(_LoogaParallaxShadow.z, 0.01)));
+}
+
+// The world X and Z offset of the projections, and the main light visibility from the self-shadow of the relief.
+// Parallax depends on the view, so it never goes into a cache page. It fades with the true camera distance: the fade
+// distance of the screen-footprint mode grows with a small viewport and at grazing angles, and turned parallax off
+// close to the camera.
+float2 LoogaParallaxOffset(LoogaTriplanar triplanar, LoogaLayerSelection selection, out half sunVisibility,
     inout uint sampleCount)
 {
+    sunVisibility = 1.0h;
     int layer = selection.indices.x;
+    float cameraDistance = distance(triplanar.positionWS, GetCameraPositionWS());
     float depth = _LoogaParallax.x * triplanar.weights.y * LoadLoogaLayer(layer, LOOGA_LAYER_ROW_HEIGHT).w
         * (1.0 - smoothstep(_LoogaParallax.y, _LoogaParallax.z, cameraDistance))
         * saturate((selection.weights.x - selection.weights.y) * 4.0);
@@ -1660,6 +1690,19 @@ float2 LoogaParallaxOffset(LoogaTriplanar triplanar, LoogaLayerSelection selecti
             previousSurface = surface;
         }
         offset = rayXZ * hit;
+
+        // The light ray rises one full depth over this world offset. A minimum light elevation limits its length.
+        float3 light = _MainLightPosition.xyz;
+        UNITY_BRANCH
+        if (_LoogaParallaxShadow.x > 0 && light.y > 0.02 && hit > 0.001)
+        {
+            light = normalize(light);
+            LoogaTriplanar lit = triplanar;
+            lit.positionWS.xz += light.xz / max(light.y, 0.2) * depth;
+            float2 uvLight = GetLoogaLayerProjection(lit, 1, setup.uvRow, setup.rotation).uv - uvs.uv;
+            sunVisibility = LoogaParallaxSunVisibility(layer, uvs.uv + uvRay * hit, hit, uvLight, uvs, offset0,
+                offset1, offset2, stochasticWeights, setup.stochastic, sampleCount);
+        }
     }
     return offset;
 }
@@ -1778,11 +1821,13 @@ LoogaSurfaceOutput EvaluateLoogaTerrainSurface(LoogaSurfaceInput input)
     LoogaTriplanar triplanar = PrepareLoogaTriplanar(input.positionWS, input.positionDx, input.positionDy,
         input.normalWS);
     // A cache page has no view, so it has no parallax. Parallax ends close to the camera, where pixels shade directly.
+    half parallaxSunVisibility = 1.0h;
     #if !defined(LOOGA_SURFACE_VT_PAGE)
         UNITY_BRANCH
         if (_LoogaParallax.x > 0)
         {
-            triplanar.positionWS.xz += LoogaParallaxOffset(triplanar, selection, input.cameraDistance, sampleCount);
+            triplanar.positionWS.xz += LoogaParallaxOffset(triplanar, selection, parallaxSunVisibility,
+                sampleCount);
         }
     #endif
     float resampleFade = LoogaResampleFade(input.cameraDistance, input.positionWS.xz);
@@ -1925,6 +1970,8 @@ LoogaSurfaceOutput EvaluateLoogaTerrainSurface(LoogaSurfaceInput input)
     #endif
     }
     output.normalWS = normalize(input.normalWS - surfaceGradient);
+    // The relief shades the main light only. The G-buffer carries the visibility to the lighting pass.
+    output.sunVisibility *= parallaxSunVisibility;
 
     ApplyLoogaSurfaceDebug(output, selection, weights, triplanar.weights, sampleCount, worldDebug);
     return output;

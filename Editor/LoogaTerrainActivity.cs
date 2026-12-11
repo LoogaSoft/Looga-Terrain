@@ -47,6 +47,7 @@ namespace LoogaSoft.Terrain.Editor
             string nativeReason = null;
             int loading = 0;
             int nativeFoliage = 0;
+            int foliageWaiting = 0;
             string foliageReason = null;
             foreach (UnityEngine.Terrain terrain in _terrains)
             {
@@ -73,6 +74,12 @@ namespace LoogaSoft.Terrain.Editor
                 {
                     nativeFoliage++;
                     foliageReason ??= provider.Diagnostic;
+                    // A fallback with a reason and nothing to wait for (for example a shader with errors) stays until
+                    // its cause is fixed. It is a state, not work: as work, it would keep the editor from settling.
+                    if (string.IsNullOrEmpty(provider.Diagnostic) || provider.SourceStatus.IsWaiting)
+                    {
+                        foliageWaiting++;
+                    }
                 }
                 // After a script reload, native foliage stays hidden while the vegetation loads.
                 else if (!provider.IsRendering || provider.LastMissingRequiredCells > 0)
@@ -97,7 +104,7 @@ namespace LoogaSoft.Terrain.Editor
                 entries.Add("Vegetation: " + nativeFoliage + " terrains on native foliage, slow" +
                     (string.IsNullOrEmpty(foliageReason) ? "" : " (" + foliageReason + ")"));
             }
-            return live || rockFaces > 0 || initializing > 0 || loading > 0 || nativeFoliage > 0;
+            return live || rockFaces > 0 || initializing > 0 || loading > 0 || foliageWaiting > 0;
         }
     }
 }

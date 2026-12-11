@@ -32,6 +32,15 @@ float LoogaWaveMeshWeight(float wavelength, float vertexSpacing)
     return saturate(wavelength / max(vertexSpacing, 1e-4) - 2);
 }
 
+// Weight of the mesh displacement of a wave on pixels of this world size across the view: 1 from a wave height of two
+// pixels, 0 below one pixel. A smaller displacement cannot be seen, but it moves the surface and the water edge by a
+// part of a pixel in each frame, which shows only as flicker. The wave normals show the wave there.
+float LoogaWaveDisplacementWeight(float4 wave, float scale, float pixelSize)
+{
+    float amplitude = wave.z * scale * wave.w / 6.2831853;
+    return saturate(amplitude / max(pixelSize, 1e-4) - 1);
+}
+
 // Weight of a wave of this length on pixels of this world size: 1 from eight pixels per wave, 0 below four.
 float LoogaWavePixelWeight(float wavelength, float pixelSize)
 {

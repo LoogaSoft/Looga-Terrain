@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using LoogaSoft.Terrain.Surface;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -46,7 +47,15 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 world.SynchronizeTextures();
                 foreach (UnityEngine.Terrain terrain in world.Terrains)
                 {
-                    if (!terrain || !terrain.terrainData || !EditorUtility.IsDirty(terrain.terrainData)) continue;
+                    if (!terrain) continue;
+                    // Packed storage: the asset of the texture layers ships, so it must hold the last write.
+                    if (terrain.TryGetComponent(out LoogaTerrainSurfaceBinding binding) && binding.ControlMaps &&
+                        EditorUtility.IsDirty(binding.ControlMaps))
+                    {
+                        AssetDatabase.SaveAssetIfDirty(binding.ControlMaps);
+                        saved++;
+                    }
+                    if (!terrain.terrainData || !EditorUtility.IsDirty(terrain.terrainData)) continue;
 
                     AssetDatabase.SaveAssetIfDirty(terrain.terrainData);
                     saved++;

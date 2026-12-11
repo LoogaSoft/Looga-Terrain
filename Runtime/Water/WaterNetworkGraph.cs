@@ -1498,8 +1498,8 @@ namespace LoogaSoft.Terrain.Water
         // Distance from a point to the bounds of a chunk. 0 inside the bounds.
         private static float BoundsDistance(Vector4 bounds, Vector2 point)
         {
-            float x = Mathf.Max(bounds.x - point.x, 0f, point.x - bounds.z);
-            float y = Mathf.Max(bounds.y - point.y, 0f, point.y - bounds.w);
+            float x = Mathf.Max(Mathf.Max(bounds.x - point.x, 0f), point.x - bounds.z);
+            float y = Mathf.Max(Mathf.Max(bounds.y - point.y, 0f), point.y - bounds.w);
             return Mathf.Sqrt(x * x + y * y);
         }
 

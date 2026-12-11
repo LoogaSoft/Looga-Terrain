@@ -271,7 +271,7 @@ namespace LoogaSoft.Terrain.Stamps
             ClearToNotFound(_front);
             ClearToNotFound(_back);
             int fineResolution = Mathf.Min(MaximumFineResolution,
-                Mathf.Max(tile.Terrain.terrainData.alphamapResolution, resolution));
+                Mathf.Max(TextureStampEvaluator.ControlResolution(tile.Terrain), resolution));
             _useFine = fineResolution != resolution;
             if (_useFine)
             {

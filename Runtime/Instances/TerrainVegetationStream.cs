@@ -638,29 +638,48 @@ namespace LoogaSoft.Terrain.Instances
             }
         }
 
-        // Reads the heightmap texels under a detail patch once, when an observer first gathers the patch.
+        // Reads the heightmap texels under a detail patch once, when an observer first gathers the patch. The texels
+        // reach one detail texel past the patch, where a GPU placement pivot can land (GpuDetailGenerator.PivotMargin).
+        // A pivot height interpolates these texels, so the range holds every pivot of the patch. The heights are sampled
+        // at the texels into a kept buffer: TerrainData.GetHeights returns a new array, which made garbage each time the
+        // camera reached a patch.
         private void EnsureHeights(Cell cell)
         {
             if (cell.HasHeights) return;
             int last = _data.heightmapResolution - 1;
             float step = last / (float)_data.detailPatchCount;
-            int x0 = Mathf.Clamp(Mathf.FloorToInt(cell.Patch.x * step), 0, last);
-            int z0 = Mathf.Clamp(Mathf.FloorToInt(cell.Patch.y * step), 0, last);
-            int x1 = Mathf.Clamp(Mathf.CeilToInt((cell.Patch.x + 1) * step), x0, last);
-            int z1 = Mathf.Clamp(Mathf.CeilToInt((cell.Patch.y + 1) * step), z0, last);
-            float[,] heights = _data.GetHeights(x0, z0, x1 - x0 + 1, z1 - z0 + 1);
+            int margin = Mathf.CeilToInt(last / (float)Mathf.Max(1, _data.detailWidth)) + 1;
+            int x0 = Mathf.Clamp(Mathf.FloorToInt(cell.Patch.x * step) - margin, 0, last);
+            int z0 = Mathf.Clamp(Mathf.FloorToInt(cell.Patch.y * step) - margin, 0, last);
+            int x1 = Mathf.Clamp(Mathf.CeilToInt((cell.Patch.x + 1) * step) + margin, x0, last);
+            int z1 = Mathf.Clamp(Mathf.CeilToInt((cell.Patch.y + 1) * step) + margin, z0, last);
+            int width = x1 - x0 + 1;
+            int height = z1 - z0 + 1;
+            if (_heightSamples.GetLength(0) < height || _heightSamples.GetLength(1) < width)
+            {
+                _heightSamples = new float[height, width];
+            }
+            float texel = 1f / last;
+            _data.GetInterpolatedHeights(_heightSamples, 0, 0, x0 * texel, z0 * texel, width, height, texel, texel);
             float min = float.PositiveInfinity;
             float max = float.NegativeInfinity;
-            foreach (float height in heights)
+            for (int z = 0; z < height; z++)
             {
-                min = Mathf.Min(min, height);
-                max = Mathf.Max(max, height);
+                for (int x = 0; x < width; x++)
+                {
+                    min = Mathf.Min(min, _heightSamples[z, x]);
+                    max = Mathf.Max(max, _heightSamples[z, x]);
+                }
             }
+            // The samples are in metres above the terrain. A centimetre more for the rounding of the samples.
             float origin = _terrain.transform.position.y;
-            cell.MinY = origin + min * _data.size.y;
-            cell.MaxY = origin + max * _data.size.y;
+            cell.MinY = origin + min - 0.01f;
+            cell.MaxY = origin + max + 0.01f;
             cell.HasHeights = true;
         }
+
+        // The height samples of one patch (EnsureHeights), kept between patches.
+        private float[,] _heightSamples = new float[0, 0];
 
         private static int CompareCells(Cell a, Cell b)
         {
@@ -863,14 +882,18 @@ namespace LoogaSoft.Terrain.Instances
                 }
             }
             _active.Add(cell);
-            Vector3 origin = _terrain.transform.position;
-            var pivots = new Bounds(new Vector3(cell.Bounds.center.x, origin.y + _data.size.y * 0.5f, cell.Bounds.center.z),
-                new Vector3(cell.Bounds.size.x, _data.size.y, cell.Bounds.size.z));
+            // The pivots lie on the terrain of the patch and up to one detail texel past it. Tight bounds keep the
+            // culling and the shadow cache changes of the range small: the whole terrain height made each change box
+            // 2 km tall, so cached shadow levels redrew a long strip along the light.
+            EnsureHeights(cell);
+            float margin = _generator.PivotMargin;
+            var pivots = new Bounds(new Vector3(cell.Bounds.center.x, (cell.MinY + cell.MaxY) * 0.5f, cell.Bounds.center.z),
+                new Vector3(cell.Bounds.size.x + 2f * margin, cell.MaxY - cell.MinY, cell.Bounds.size.z + 2f * margin));
             for (int layer = 0; layer < _details.Length; layer++)
             {
                 if (counts[layer] == 0) continue;
                 InstanceRange range = _detailRenderer.AllocateRange(_detailTypes[layer], counts[layer], pivots,
-                    _generator.Reach);
+                    _generator.MaximumScale(layer));
                 cell.Ranges.Add(range);
                 _rangeWrites.Add(new InstanceRangeWrite(range, outputs[layer]));
             }

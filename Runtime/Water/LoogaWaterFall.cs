@@ -450,6 +450,8 @@ namespace LoogaSoft.Terrain.Water
         // Material 0 writes the depth of the solid parts of the jets, material 1 draws the sheet, material 2 draws the
         // soft depth for the mist. All three draw the one submesh of the sheet. Each is a copy of the material of the
         // feeding water with the fall values of the fall material, so the sheet has the same light as that water.
+        private static readonly List<Material> CurrentMaterials = new();
+
         private void ApplyMaterials()
         {
             LoogaWaterBody upstream = Upstream;
@@ -461,11 +463,12 @@ namespace LoogaSoft.Terrain.Water
             _materials[1] = _derivedSheet.Get(body, _fallMaterial, SetUpSheet);
             _materials[2] = _derivedDepth.Get(body, depthSource, SetUpSoftDepth);
             var meshRenderer = GetComponent<MeshRenderer>();
-            Material[] current = meshRenderer.sharedMaterials;
-            bool same = current.Length == _materials.Length;
-            for (int index = 0; same && index < current.Length; index++)
+            // GetSharedMaterials fills a kept list: sharedMaterials returns a new array (each context, each frame).
+            meshRenderer.GetSharedMaterials(CurrentMaterials);
+            bool same = CurrentMaterials.Count == _materials.Length;
+            for (int index = 0; same && index < CurrentMaterials.Count; index++)
             {
-                same = current[index] == _materials[index];
+                same = CurrentMaterials[index] == _materials[index];
             }
             if (!same) meshRenderer.sharedMaterials = _materials;
         }

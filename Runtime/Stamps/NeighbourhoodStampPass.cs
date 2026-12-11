@@ -135,6 +135,15 @@ namespace LoogaSoft.Terrain.Stamps
 
         public void Dispose()
         {
+            ReleaseRings();
+        }
+
+        /// <summary>
+        /// Releases all stored rings. The next evaluation then also evaluates the neighbours that it reads, which stores
+        /// their rings again. The result does not change.
+        /// </summary>
+        internal void ReleaseRings()
+        {
             foreach (Ring ring in _rings.Values)
             {
                 Release(ring.Texture);

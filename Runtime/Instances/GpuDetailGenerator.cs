@@ -47,6 +47,7 @@ namespace LoogaSoft.Terrain.Instances
             UnityEngine.Profiling.CustomSampler.Create("Looga Detail Placement", true);
         private readonly int _kernel;
         private readonly float[] _multipliers;
+        private readonly float[] _maximumScales;
         private readonly uint[] _seeds;
         private readonly GraphicsBuffer _layers;
         private readonly List<Page> _pages = new();
@@ -70,10 +71,13 @@ namespace LoogaSoft.Terrain.Instances
         internal GraphicsBuffer Placements => _placements;
 
         /// <summary>
-        /// Largest distance from a page to an instance bound: the largest axis scale of any placement and one detail
-        /// texel, because an instance lands up to one texel past its own texel. Instance ranges use it as their reach.
+        /// How far a placement pivot can land past its page (patch), in metres: one detail texel, because an instance
+        /// lands up to one texel past its own texel.
         /// </summary>
-        internal float Reach { get; }
+        internal float PivotMargin { get; }
+
+        /// <summary>The largest axis scale of a placement of a layer: its largest width or height.</summary>
+        internal float MaximumScale(int layer) => _maximumScales[layer];
 
         internal GpuDetailGenerator(UnityEngine.Terrain terrain)
         {
@@ -87,6 +91,7 @@ namespace LoogaSoft.Terrain.Instances
             _kernel = _shader.FindKernel("Place");
             DetailPrototype[] prototypes = _data.detailPrototypes;
             _multipliers = new float[prototypes.Length];
+            _maximumScales = new float[prototypes.Length];
             _seeds = new uint[prototypes.Length];
             var layers = new Layer[Mathf.Max(1, prototypes.Length)];
             for (int layer = 0; layer < prototypes.Length; layer++)
@@ -102,10 +107,11 @@ namespace LoogaSoft.Terrain.Instances
                     HolePadding = Mathf.Max(0, prototype.holeEdgePadding),
                     Alignment = prototype.alignToGround
                 };
-                Reach = Mathf.Max(Reach, prototype.maxWidth, prototype.maxHeight);
+                // A placement scales by (width, height, width). Instance ranges need a positive scale.
+                _maximumScales[layer] = Mathf.Max(Mathf.Max(prototype.maxWidth, prototype.maxHeight), 0.001f);
             }
             Vector3 size = _data.size;
-            Reach += Mathf.Max(size.x, size.z) / Mathf.Max(1, _data.detailWidth);
+            PivotMargin = Mathf.Max(size.x, size.z) / Mathf.Max(1, _data.detailWidth);
             _layers = new GraphicsBuffer(GraphicsBuffer.Target.Structured, layers.Length, 32);
             _layers.SetData(layers);
             // Allocate native memory last: a constructor exception above must not leak it.

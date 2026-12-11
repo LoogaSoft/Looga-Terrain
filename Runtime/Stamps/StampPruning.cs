@@ -1,0 +1,232 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace LoogaSoft.Terrain.Stamps
+{
+    /// <summary>
+    /// The pruning of object stamps (<see cref="LoogaObjectStamp.Pruning"/>), as the "largest first" self-pruning of
+    /// Unreal PCG. The pruning stamps are visited in stamp order (the hierarchy order of the stamp world). The placements
+    /// of a stamp on all terrains are visited from the largest radius down, and a placement is kept when no kept
+    /// placement of this stamp or of an earlier pruning stamp is nearer than the pruning scale of this stamp times the sum
+    /// of their radii. An earlier stamp wins, as a clear stamp removes only the placements of earlier stamps. The order
+    /// depends only on the stamps and the placements, so the result is the same for any tile order and update region.
+    /// </summary>
+    internal static class StampPruning
+    {
+        private struct Item
+        {
+            public float X;
+            public float Z;
+            public float Y;
+            public float Radius;
+            public int Prototype;
+            public int List;
+            public int Index;
+        }
+
+        private static readonly Comparison<Item> LargestFirst = (a, b) =>
+        {
+            int order = b.Radius.CompareTo(a.Radius);
+            if (order == 0) order = a.X.CompareTo(b.X);
+            if (order == 0) order = a.Z.CompareTo(b.Z);
+            if (order == 0) order = a.Y.CompareTo(b.Y);
+            if (order == 0) order = a.Prototype.CompareTo(b.Prototype);
+            return order;
+        };
+
+        /// <summary>
+        /// The kept placements of each pruning stamp: for each terrain, one list for each prototype, in the order of the
+        /// input.
+        /// </summary>
+        /// <param name="stamps">The pruning stamps in stamp order (<see cref="CompareStampOrder"/>).</param>
+        /// <param name="placements">All placements of a stamp on each terrain.</param>
+        internal static Dictionary<LoogaObjectStamp, Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]>>
+            Prune(IReadOnlyList<LoogaObjectStamp> stamps,
+                Func<LoogaObjectStamp, Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]>> placements)
+        {
+            // The grid cell covers the largest reach of any pair: 2 x the largest scale x the largest radius.
+            var radii = new float[stamps.Count][];
+            float largest = 0f;
+            float largestScale = 0f;
+            for (int s = 0; s < stamps.Count; s++)
+            {
+                radii[s] = BaseRadii(stamps[s], placements(stamps[s]));
+                largestScale = Mathf.Max(largestScale, stamps[s].PruningScale);
+                foreach (List<StampPlacements.Placement>[] lists in placements(stamps[s]).Values)
+                {
+                    for (int p = 0; p < lists.Length; p++)
+                    {
+                        foreach (StampPlacements.Placement placement in lists[p])
+                        {
+                            largest = Mathf.Max(largest, radii[s][p] * Horizontal(placement.Scale));
+                        }
+                    }
+                }
+            }
+            float cell = Mathf.Max(2f * largestScale * largest, 0.01f);
+            var grid = new Dictionary<(int, int), List<Item>>();
+            var result = new Dictionary<LoogaObjectStamp, Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]>>();
+            for (int s = 0; s < stamps.Count; s++)
+            {
+                result.Add(stamps[s], PruneStamp(stamps[s], placements(stamps[s]), radii[s], cell, grid));
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Stamp order: the order of GetComponentsInChildren from a common root (a parent before its children, siblings
+        /// by index, components of one object by index).
+        /// </summary>
+        internal static int CompareStampOrder(Component a, Component b)
+        {
+            if (a == b) return 0;
+            List<int> pathA = OrderPath(a);
+            List<int> pathB = OrderPath(b);
+            for (int i = 0; i < pathA.Count && i < pathB.Count; i++)
+            {
+                int order = pathA[i].CompareTo(pathB[i]);
+                if (order != 0) return order;
+            }
+            return pathA.Count.CompareTo(pathB.Count);
+        }
+
+        // Sibling indices from the scene root down, then the component index on its object. A parent is a prefix of
+        // its children, so it sorts first; the component index of a parent's own stamp is -1 below any child index.
+        private static List<int> OrderPath(Component component)
+        {
+            var path = new List<int>();
+            for (Transform transform = component.transform; transform; transform = transform.parent)
+            {
+                path.Add(transform.GetSiblingIndex());
+            }
+            path.Reverse();
+            Component[] components = component.GetComponents<Component>();
+            path.Add(Array.IndexOf(components, component) - components.Length);
+            return path;
+        }
+
+        private static Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]> PruneStamp(
+            LoogaObjectStamp stamp, Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]> terrains,
+            float[] radii, float cell, Dictionary<(int, int), List<Item>> grid)
+        {
+            var lists = new List<List<StampPlacements.Placement>>();
+            var items = new List<Item>();
+            foreach (List<StampPlacements.Placement>[] prototypes in terrains.Values)
+            {
+                for (int p = 0; p < prototypes.Length; p++)
+                {
+                    List<StampPlacements.Placement> list = prototypes[p];
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        StampPlacements.Placement placement = list[i];
+                        items.Add(new Item
+                        {
+                            X = placement.Position.x,
+                            Z = placement.Position.z,
+                            Y = placement.Position.y,
+                            Radius = radii[p] * Horizontal(placement.Scale),
+                            Prototype = p,
+                            List = lists.Count,
+                            Index = i
+                        });
+                    }
+                    lists.Add(list);
+                }
+            }
+            items.Sort(LargestFirst);
+
+            float scale = stamp.PruningScale;
+            var kept = new bool[lists.Count][];
+            for (int l = 0; l < lists.Count; l++)
+            {
+                kept[l] = new bool[lists[l].Count];
+            }
+            foreach (Item item in items)
+            {
+                int cx = Mathf.FloorToInt(item.X / cell);
+                int cz = Mathf.FloorToInt(item.Z / cell);
+                if (Conflicts(grid, item, cx, cz, scale)) continue;
+
+                kept[item.List][item.Index] = true;
+                if (!grid.TryGetValue((cx, cz), out List<Item> keptInCell))
+                {
+                    keptInCell = new List<Item>();
+                    grid.Add((cx, cz), keptInCell);
+                }
+                keptInCell.Add(item);
+            }
+
+            var result = new Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]>();
+            int next = 0;
+            foreach (KeyValuePair<UnityEngine.Terrain, List<StampPlacements.Placement>[]> pair in terrains)
+            {
+                var prototypes = new List<StampPlacements.Placement>[pair.Value.Length];
+                for (int p = 0; p < prototypes.Length; p++, next++)
+                {
+                    List<StampPlacements.Placement> list = lists[next];
+                    var keptList = new List<StampPlacements.Placement>(list.Count);
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        if (kept[next][i]) keptList.Add(list[i]);
+                    }
+                    prototypes[p] = keptList;
+                }
+                result.Add(pair.Key, prototypes);
+            }
+            return result;
+        }
+
+        private static float Horizontal(Vector3 scale) => Mathf.Max(Mathf.Abs(scale.x), Mathf.Abs(scale.z));
+
+        // The scale of the stamp that places the item: a stamp sets how near it lets its placements stand to the kept
+        // placements of itself and of earlier stamps.
+        private static bool Conflicts(Dictionary<(int, int), List<Item>> grid, in Item item, int cx, int cz, float scale)
+        {
+            for (int z = cz - 1; z <= cz + 1; z++)
+            {
+                for (int x = cx - 1; x <= cx + 1; x++)
+                {
+                    if (!grid.TryGetValue((x, z), out List<Item> keptInCell)) continue;
+
+                    foreach (Item other in keptInCell)
+                    {
+                        float reach = scale * (item.Radius + other.Radius);
+                        float dx = item.X - other.X;
+                        float dz = item.Z - other.Z;
+                        if (dx * dx + dz * dz < reach * reach) return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        // The pruning radius of each prototype in prefab units (PlacementFieldMaps measures the prefabs). A prototype
+        // without placements or without a prefab has radius 0: it keeps its placements unless a larger one is near.
+        private static float[] BaseRadii(LoogaObjectStamp stamp,
+            Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]> terrains)
+        {
+            int count = 0;
+            foreach (List<StampPlacements.Placement>[] prototypes in terrains.Values)
+            {
+                count = Mathf.Max(count, prototypes.Length);
+            }
+            var radii = new float[count];
+            for (int p = 0; p < count && p < stamp.Prototypes.Count; p++)
+            {
+                bool any = false;
+                foreach (List<StampPlacements.Placement>[] prototypes in terrains.Values)
+                {
+                    any |= p < prototypes.Length && prototypes[p].Count > 0;
+                }
+                // The count first: a read of Prefab loads the prefab.
+                if (!any) continue;
+                GameObject prefab = stamp.Prototypes[p].Prefab;
+                if (!prefab) continue;
+                Vector2 measured = PlacementFieldMaps.MeasurePrefabRadii(prefab);
+                radii[p] = stamp.Pruning == PlacementPruning.Crown ? measured.x : measured.y;
+            }
+            return radii;
+        }
+    }
+}

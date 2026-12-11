@@ -18,6 +18,12 @@ namespace LoogaSoft.Terrain.Surface.Editor
             new("256"), new("512"), new("1024"), new("2048"), new("4096")
         };
 
+        // The auto build checks only loaded surfaces. A surface that only this inspector loads is checked now.
+        private void OnEnable()
+        {
+            LoogaTerrainSurfaceAutoBuild.QueueLoaded((LoogaTerrainSurface)target);
+        }
+
         public override bool RequiresConstantRepaint()
         {
             return LoogaTerrainSurfaceAutoBuild.IsBuilding((LoogaTerrainSurface)target, out _, out _);

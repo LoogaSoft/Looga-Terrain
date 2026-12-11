@@ -61,9 +61,8 @@ namespace LoogaSoft.Terrain.Water
         private const double MinimumStep = 0.001;
         // Wave time wraps at this period, in seconds.
         private const double WaveTimePeriod = 100000.0;
-        // After a pause longer than this, in seconds, the foam restarts. It then runs this many steps of the past at
-        // the warm-up step, so the foam that a crest leaves shows at once.
-        private const double FoamRestartGap = 0.5;
+        // New foam textures first run this many steps of the past at the warm-up step, so the foam that a crest leaves
+        // shows at once.
         private const int WarmUpSteps = 40;
         private const float WarmUpStep = 0.1f;
 
@@ -205,6 +204,9 @@ namespace LoogaSoft.Terrain.Water
         private bool _textureHalf;
         private bool _spectrumDirty = true;
         private double _lastStep = double.NegativeInfinity;
+        // Wave clock in seconds. Each frame adds the frame time, at most Time.maximumDeltaTime (as Unreal clamps the
+        // world time step). A long frame or a paused editor then does not move the waves away from their foam.
+        private double _clock;
         // Seconds since the last wave update.
         private double _sinceUpdate;
         // Cascades of the last update that wait for a frame, highest index first, with the time and step of the update.
@@ -218,6 +220,9 @@ namespace LoogaSoft.Terrain.Water
         private float _gridMeshRadius;
         private float _gridMeshCell;
         private MaterialPropertyBlock _gridBlock;
+        // Water body of the surface. It raises CameraPrepared after it set the foam, shore and near shore data of the
+        // frame on the surface, and the grid copies that data then.
+        private LoogaWaterBody _surfaceBody;
 
         public RenderTexture Displacement => _displacement;
         public RenderTexture Foam => _foam;
@@ -237,6 +242,7 @@ namespace LoogaSoft.Terrain.Water
         {
             RenderPipelineManager.beginContextRendering -= OnBeginContextRendering;
             RenderPipelineManager.beginCameraRendering -= OnBeginCameraRendering;
+            SetSurfaceBody(null);
             Shader.SetGlobalVector(GlobalParamsId, Vector4.zero);
             Shader.SetGlobalVector(GlobalGridId, Vector4.zero);
             Release();
@@ -263,22 +269,50 @@ namespace LoogaSoft.Terrain.Water
                 if (_frozenApplied == _frozenTime && !_spectrumDirty && _displacement) return;
 
                 _frozenApplied = _frozenTime;
-                Simulate(_frozenTime, FoamRestartGap + 1.0);
+                Simulate(_frozenTime, WarmUpStep, true);
                 return;
             }
+            // The foam of the frozen time does not belong to the clock time.
+            bool unfrozen = !float.IsNaN(_frozenApplied);
             _frozenApplied = float.NaN;
-            if (now - _lastStep < MinimumStep && _displacement) return;
+            double elapsed = now - _lastStep;
+            if (elapsed >= 0 && elapsed < MinimumStep && _displacement) return;
             if (CascadeCount == 0 || !Load()) return;
 
-            double step = now - _lastStep;
+            // A clock that went back (Play mode starts its time at zero) gives no step.
+            double step = System.Math.Clamp(elapsed, 0.0, Time.maximumDeltaTime);
             _lastStep = now;
-            Simulate((float)(now % WaveTimePeriod), step);
+            _clock = (_clock + step) % WaveTimePeriod;
+            Simulate((float)_clock, step, unfrozen);
+        }
+
+        // A surface with a water body draws the grid when the body has prepared the camera. Before, the grid copied the
+        // properties of the surface before the body changed them in some frames. A moved foam window then showed the
+        // new foam texture at the old window position for one frame: the foam was missing in a square.
+        private void OnBeginCameraRendering(ScriptableRenderContext context, Camera camera)
+        {
+            LoogaWaterBody body = _surface ? _surface.GetComponent<LoogaWaterBody>() : null;
+            SetSurfaceBody(body);
+            if (body && body.isActiveAndEnabled) return;
+
+            DrawGrid(camera);
+        }
+
+        private void SetSurfaceBody(LoogaWaterBody body)
+        {
+            if (body == _surfaceBody) return;
+
+            if (_surfaceBody) _surfaceBody.CameraPrepared -= DrawGrid;
+            _surfaceBody = body;
+            if (_surfaceBody) _surfaceBody.CameraPrepared += DrawGrid;
         }
 
         // Draws the near grid for a camera and tells the surface mesh where the grid draws. The grid moves in steps
         // of two centre cells, so its vertices stay on the same world points between steps.
-        private void OnBeginCameraRendering(ScriptableRenderContext context, Camera camera)
+        private void DrawGrid(Camera camera)
         {
+            if (!isActiveAndEnabled) return;
+
             Material material = _surface ? _surface.sharedMaterial : null;
             bool active = _displacement && material && _surface.enabled && _surface.gameObject.activeInHierarchy &&
                           material.IsKeywordEnabled(OceanKeyword) && camera.cameraType != CameraType.Preview;
@@ -409,21 +443,20 @@ namespace LoogaSoft.Terrain.Water
             _gridMesh = null;
         }
 
-        // Moves the waves to the time and the foam by the step, in seconds. After a long pause the foam restarts and
-        // first runs the warm-up steps before the time.
-        private void Simulate(float time, double step)
+        // Moves the waves to the time and the foam by the step, in seconds. A restart, and new textures, clear the foam
+        // and first run the warm-up steps before the time.
+        private void Simulate(float time, double step, bool restart)
         {
             _commands ??= new CommandBuffer { name = "Looga Ocean Simulate" };
             _commands.Clear();
             _commands.BeginSample(SimulateSampler);
-            SimulateWaves(time, step);
+            SimulateWaves(time, step, restart);
             _commands.EndSample(SimulateSampler);
             Graphics.ExecuteCommandBuffer(_commands);
         }
 
-        private void SimulateWaves(float time, double step)
+        private void SimulateWaves(float time, double step, bool restart)
         {
-            bool restart = step > FoamRestartGap;
             if (!_displacement || _textureSize != Size || _textureCascades != CascadeCount ||
                 _textureHalf != _halfPrecisionFFT)
             {

@@ -506,6 +506,36 @@ namespace LoogaSoft.Terrain.Stamps
 
         internal long NeighbourhoodRingBytes => _neighbourhood?.RingBytes ?? 0;
 
+        /// <summary>
+        /// Releases the textures that the next evaluation makes again: the spline build textures, the work textures, the
+        /// snapshot copies and, with <paramref name="rings"/>, the neighbourhood rings. The cached distance and water
+        /// fields stay. Call it only between evaluations. The results do not change.
+        /// </summary>
+        /// <param name="rings">
+        /// Also release the rings. The next evaluation then also evaluates the neighbours that it reads (Kubera World:
+        /// a region update of 12 s takes 27 s).
+        /// </param>
+        /// <returns>The GPU memory released, in bytes.</returns>
+        internal long ReleaseWorkTextures(bool rings)
+        {
+            long bytes = _distanceField.ReleaseScratch() + Bytes(_work) + Bytes(_rasterSwap);
+            if (rings)
+            {
+                bytes += NeighbourhoodRingBytes;
+                _neighbourhood?.ReleaseRings();
+            }
+            Release(ref _work);
+            Release(ref _rasterSwap);
+            ReleaseSnapshots();
+            return bytes;
+        }
+
+        private static long Bytes(RenderTexture texture)
+        {
+            return texture ? (long)texture.width * texture.height *
+                GraphicsFormatUtility.GetBlockSize(texture.graphicsFormat) : 0;
+        }
+
         // The parity state is the 16-bit tile texture, without a halo.
         private static int StateHalo(HeightMapping mapping, int halo)
         {

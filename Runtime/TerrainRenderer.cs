@@ -112,9 +112,25 @@ namespace LoogaSoft.Terrain
         internal int SurfaceVersion => _sourceVersion;
         internal bool SupportsVirtualTexturing => ActiveSurfaceMaterial && ActiveSurfaceMaterial.HasProperty("_LoogaVirtualTextureSurface");
         internal bool SupportsSurfaceBatching => BatchSurfaceDraws && ActiveSurfaceMaterial
-            && ActiveSurfaceMaterial.shader && ActiveSurfaceMaterial.shader.name == "Looga/Terrain/Lit"
+            && IsLitShader(ActiveSurfaceMaterial.shader)
             && !_materialSource && _bindMaterialProperties == null && _bindDynamicMaterialProperties == null
             && !VirtualTexture;
+
+        // Shader.name returns a new string on each call, and the surface batch asks every frame. One cached answer for the
+        // last shader asked.
+        private static Shader s_NamedShader;
+        private static bool s_NamedShaderIsLit;
+
+        private static bool IsLitShader(Shader shader)
+        {
+            if (!shader) return false;
+            if (shader != s_NamedShader)
+            {
+                s_NamedShader = shader;
+                s_NamedShaderIsLit = shader.name == "Looga/Terrain/Lit";
+            }
+            return s_NamedShaderIsLit;
+        }
         private const int PatchResolution = 16;
         private const float UnityHeightScale = 65535f / 32766f;
         private readonly Dictionary<Camera, CameraBuffers> _cameras = new();
@@ -127,7 +143,6 @@ namespace LoogaSoft.Terrain
         private int _heightResolution;
         private Texture2D[] _controlTextures;
         private int _controlResolution;
-        private ulong _controlRevision;
         private bool _refreshControlReferences = true;
         private Vector3 _origin;
         private Vector3 _size;
@@ -780,7 +795,9 @@ namespace LoogaSoft.Terrain
                     MarkSurfaceChanged();
                 }
             }
-            // A save of the terrain data asset destroys the alphamap textures and makes new ones without a callback.
+            // A save of the terrain data asset destroys the alphamap textures and makes new ones without a callback. The
+            // check reads the textures only after a change: a read of a released alphamap (an editor that keeps them
+            // out of memory while they are not drawn) loads it again. Writes report through TerrainCallbacks.
             if (_refreshControlReferences || _controlTextures == null || HasDestroyedControl()
                 || _controlTextures.Length != data.alphamapTextureCount || _controlResolution != data.alphamapResolution)
             {
@@ -790,19 +807,6 @@ namespace LoogaSoft.Terrain
                 _controlResolution = data.alphamapResolution;
                 _refreshControlReferences = false;
                 if (!_notifiedControls || layoutChanged)
-                {
-                    MarkSurfaceChanged();
-                }
-            }
-            ulong revision = 0;
-            foreach (Texture2D control in _controlTextures)
-            {
-                revision = unchecked(revision * 397 ^ control.updateCount);
-            }
-            if (_controlRevision != revision)
-            {
-                _controlRevision = revision;
-                if (!_notifiedControls)
                 {
                     MarkSurfaceChanged();
                 }

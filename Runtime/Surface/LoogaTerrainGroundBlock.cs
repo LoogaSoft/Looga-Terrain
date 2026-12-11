@@ -56,17 +56,22 @@ namespace LoogaSoft.Terrain.Surface
         private static void Fill(ShaderValues block, UnityEngine.Terrain terrain)
         {
             TerrainData terrainData = terrain.terrainData;
-            Texture2D[] controls = terrainData.alphamapTextures;
+            // With packed maps the ground reads them and not the control maps, so the control maps are not bound (a read
+            // loads a released alphamap again).
+            bool packedMaps = terrain.TryGetComponent(out LoogaTerrainSurfaceBinding packing) && packing.isActiveAndEnabled
+                && packing.PackedControls != null;
+            Texture2D[] controls = packedMaps ? null : terrainData.alphamapTextures;
+            int controlCount = packedMaps ? terrainData.alphamapTextureCount : controls.Length;
             for (int index = 0; index < GroundControlIds.Length; index++)
             {
-                Texture2D control = index < controls.Length ? controls[index] : Texture2D.blackTexture;
+                Texture2D control = controls != null && index < controls.Length ? controls[index] : Texture2D.blackTexture;
                 block.SetTexture(GroundControlIds[index], control);
             }
             Vector3 origin = terrain.GetPosition();
             Vector3 size = terrainData.size;
             block.SetVector(GroundTileId, new Vector4(origin.x, origin.z, 1f / size.x, 1f / size.z));
             block.SetFloat(GroundControlResolutionId, terrainData.alphamapResolution);
-            block.SetFloat(GroundLayerCountId, Mathf.Min(terrainData.alphamapLayers, controls.Length * 4));
+            block.SetFloat(GroundLayerCountId, Mathf.Min(terrainData.alphamapLayers, controlCount * 4));
             block.SetVector(GroundControlPackedId, Vector4.zero);
             block.SetTexture(GroundControlIndexId, Texture2D.blackTexture);
             block.SetTexture(GroundControlWeightId, Texture2D.blackTexture);

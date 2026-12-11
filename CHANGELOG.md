@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- `LoogaPaintedArea` keeps its mask in a binary scene data asset next to the scene (`ISceneDataOwner` of Looga
+  Graphics Pro) instead of the scene file. In Kubera World the masks were 38 MB of the scene. The serialized field is
+  now `_storedMask` (formerly `_mask`) and holds the mask only while it differs from the asset.
+- Stamp biomes (`LoogaBiome`, Add Component > Looga > Stamps > Biome): a group that gives the object, detail and clear
+  stamps under it one area and one ground filter, like a MicroVerse falloff override (the stamps keep their own
+  prototypes, density, slope and field filters and pruning). `Falloff` and `GetCullRect` of these stamps return the
+  biome area; the texture filter weight of a layer is the biome ground weight times the stamp's own weight (own filter
+  off: the biome weight). A ground filter makes the biome follow paint layers, like an Unreal biome bound to a
+  landscape layer. A biome change marks its children, so the editor updater places them again. Box, range and texture
+  areas use the child transform: keep children at the biome transform. Tests: `BiomeTests`.
+- Object stamps: pruning (`LoogaObjectStamp.Pruning`, `PruningScale`, `SetPruning`), as the "largest first"
+  self-pruning of Unreal PCG, within a stamp and against earlier stamps. Footprint uses the radius of the base of each
+  prefab, Crown half the width of its bounds (the measures of the placement fields, now shared:
+  `PlacementFieldMaps.MeasurePrefabRadii`), times the placement scale. The pruning stamps are visited in stamp order
+  (hierarchy order); the placements of a stamp on all terrains are visited from the largest radius down, and a
+  placement nearer to a kept placement of this stamp or of an earlier pruning stamp than its stamp's pruning scale
+  (default 0.75) times the sum of their radii is removed. An earlier stamp wins, as with clear stamps. Stamps without
+  pruning neither prune nor are pruned. The order depends only on the stamps and the placements, so a region update
+  gives the same result as a full evaluation; a region update rewrites the entries of all pruning stamps (unchanged
+  entries stay). `StampPlacements` keeps all candidates (stored result, region replace) and gives the kept ones to
+  every reader: the instance set write, the ground rise, the counts and the placement fields. The placement fields
+  prune the current field sources together with the stored placements of all pruning stamps
+  (`PlacementFieldSources`), so field filters of other stamps read the kept trees. A hierarchy move of a pruning
+  stamp takes effect from the next frame. Off by default. Tests: `PlacementPruningTests`.
 - Virtual texture direct-shading pages (`VirtualTextureSettings` Direct Shading Page Texel,
   `ConfigureDirectShadingPages`; off by default). A pixel that shades directly (Preserve Close Detail, slope or
   footprint limit) requests no page, so other readers of the cache, such as the ground cache of vegetation
@@ -13,6 +37,16 @@
   pool of any size and the sixteen terrains nearest to the anchor camera (Scene view camera in edit mode, main camera
   in play mode) are bound. A source keeps its slot while it stays in the set, so only new sources rewrite their page
   table range. Off by default (at most sixteen fixed sources, as before).
+- Terrain surface parallax self-shadow (`ParallaxSettings` shadow strength 1, steps 6, softness 0.25;
+  `_LoogaParallaxShadow`). After the view ray hits the relief, a ray from the hit point toward the main light marches
+  up to the surface top; where the texture height rises above it, the main light visibility of the pixel falls (soft
+  shadow after Tatarchuk 2006). It uses the fades of the parallax offset and goes to the G-buffer main light
+  visibility (GBuffer1 B, with the canopy shadow), so it darkens the sun light only, not the ambient light. It is off
+  where parallax is off; cache pages have no parallax.
+- Terrain surface parallax fades with the true camera distance. It used the surface fade distance, which in
+  screen-footprint mode is the pixel footprint times a factor: in a small viewport and at grazing angles it was
+  several times the real distance, so parallax faded out within a few metres of the camera (Scene view: off at 5 m).
+  Parallax never goes into cache pages, so it does not need the footprint distance.
 - Terrain shadow casters of persistent shadow splits (Looga Shadows cached levels, cache strips and views that write
   shadow pages) move away from the light by the largest height difference between the visible terrain and the caster
   terrain. These splits keep their casters when the camera moves, so their patches do not match the camera patches
@@ -20,6 +54,111 @@
   terrain shadowed itself in dark spots that changed with the view distance. The difference is the camera patch
   error at the far edge of the split (camera error pixels) plus the shadow patch error (shadow error texels). Other
   splits keep their casters.
+- GPU detail streaming (`TerrainVegetationStream`): the instance ranges of a detail patch get tight bounds. The pivot
+  bounds use the measured height range of the patch (`EnsureHeights`, now one detail texel wider, where a pivot can
+  land) instead of the whole terrain height. The scale of each range is the largest width or height of its layer
+  (`GpuDetailGenerator.MaximumScale`) instead of the largest scale of all layers plus one detail texel in metres.
+  Each patch that streamed in or out published a static shadow caster change of 80 x 2048 m, so cached shadow
+  levels redrew a long strip along the light. Kubera World: change boxes are now about 64 x 35 m.
+- Fewer per-frame managed allocations: the GPU detail stream samples patch heights into a kept buffer
+  (`TerrainData.GetInterpolatedHeights`; `GetHeights` returns a new array), `TerrainRenderer` caches its surface shader
+  check (`Shader.name` returns a new string), `LoogaAreaMask` builds its outlines only when the key of the area curves
+  changes, the water network and water bodies use index loops over their read-only lists (a `foreach` allocates the
+  enumerator), the water reflection passes set their integer vectors from a kept array, and the water falls read their
+  materials into a kept list. `Mathf.Max` and `Mathf.Min` with three or more values are nested two-value calls.
+  `TerrainData.GetDetailLayer` still allocates when a detail patch streams in (no non-allocating API; a full density
+  cache would cost about 1 MB per layer and terrain).
+- Procedural grass far average (`ProceduralGrassRenderer` Far Average Start / End, off by default): over these camera
+  distances the color and light of each blade change to the mean of its type. The clump color variation goes to its
+  middle value, and the blade takes the color, occlusion and canopy shadow of the thin blade smoothing height. The
+  thinned far blades then do not show as bright and dark dots on the ground. Unreal grass blends to the landscape
+  color with distance in the same way.
+- Procedural grass far average type mix (`ProceduralGrassRenderer` Far Average Type Mix, on by default, active only
+  over the far average distances): far blades of all types at one place change from the base color of their type to
+  the mean color of the local type mix in the ground cover canopy map (`LoogaTerrainSurfaceWorld.hlsl`). The ratio of
+  the two distant albedos keeps the blade shading of each type. Grass types of different colors then do not show as
+  colored dots far away, and the far blades take the color that the far ground shows.
+- Ocean waves (`LoogaOceanWaves`) use their own wave clock. Each frame adds the frame time, at most
+  `Time.maximumDeltaTime` (Unreal clamps the world time step the same way). Before, the real time step was used, and a
+  step over 0.5 s (an editor stall, the editor in the background) restarted the whitecap foam with 40 warm-up steps of
+  all cascades: 35 ms of GPU time in the next frame, and a new whitecap pattern (a visible pop). The foam now restarts
+  only when its textures are made and when Freeze is turned off.
+- Near shore window of the water bodies with shore waves (`WaterNearShoreField`) is built on the GPU
+  (`Resources/LoogaWaterNearShore.compute`, `Looga Water.Near Shore` GPU sampler), as the water info texture of
+  Unreal: the ground from the terrain heightmaps, then a jump flood (JFA+1) for the distance to the water edge. The
+  window follows the camera one texel (0.5 m) at a time. Before, a Burst job rebuilt it after each 24 m of camera
+  movement, and each move changed the water edge, the swash and the shore foam at once at the blend border of the
+  window (a visible pop). The texels hold the same data as before (depth error below 0.1 m, distance error below
+  0.06 m in a check against the CPU terrain and an exact distance transform). Cost: 0.03 ms GPU for each build, no
+  main thread height reads. Two result textures are used in turn, so a renderer always has a matching texture and
+  rectangle. `LoogaWaterBody` sets only the window properties for each build (`ApplyNearShore`).
+  Where the nearest water edge is outside the window, the window takes the distance of the shore texture of the body
+  (smooth change over one of its texels). Before, a window with no edge in it (more than about 64 m from the shore)
+  had the maximum distance (10 km) in all texels, so the shore waves, the swash and the shore foam saw open sea in a
+  square around the camera, and the water looked different there. The CPU version had the same fault.
+- The near grid of `LoogaOceanWaves` draws when the water body of its surface has prepared the camera (new internal
+  event `LoogaWaterBody.CameraPrepared`). Before, the grid could copy the surface properties before the body changed
+  them in a frame, so a moved foam window showed its new texture at the old position for one frame.
+- The foam simulation window of a large body (`WaterFoamSimulation`) follows its focus at each step (0.5 m texels in
+  the sea) instead of after a fifth of its side. Its faded edge moved 50 m at once in the sea, and foam in view
+  appeared or went away in a square. A move up to the faded edge (24 m) starts the uncovered water from the sources
+  without a warm-up. A larger move keeps the warm-up, and a jump keeps the restart.
+- Water screen-space reflection anti-aliasing (Unreal-aligned). `LoogaWaterReflectionFeature` builds a reflection
+  color pyramid (`Looga Water.Reflection Color`, `Resources/LoogaWaterReflectionColor.compute`): the previous frame's
+  temporal anti-aliasing history, moved to the current frame with the camera motion (`ReflectionHistory` keeps the
+  view-projection of the last two frames), 5 blurred levels from half resolution, luminance-weighted (Karis) so single
+  bright pixels do not flicker. Without TAA (Scene view) the pyramid uses the current opaque color. The water reads the
+  level of its GGX reflection cone (roughness x ray length). New serialized `_antiAliasedColor` (default on).
+  The reflection is traced in a pass of its own (`Looga Water.Reflection Trace`, `LoogaWaterReflectionTrace.compute`,
+  as in Unreal and KWS): the water surfaces draw their depth over the opaque depth (pass LoogaWaterDepth; fall sheets
+  skip it via `_LoogaWaterReflectionDepthPass`), then one flat-mirror ray per half-resolution texel of water writes a
+  reflection texture (`_LoogaWaterSsr`, premultiplied color + hit weight, 5 mips). The water shader no longer traces:
+  it reads the texture at its screen position moved by the ripples (`_ScreenReflectionDistortion`), with the mip
+  level from the screen derivatives of that position, so small far ripples average instead of sparkling. Fall sheets
+  use the probes only. `_ScreenReflectionDetail` is removed. The trace is accumulated over frames (Resolve kernel,
+  90 % history, as Unreal smooths its SSR): the last result is read where the reflected point (the mirror image of
+  the hit, or the water surface on a miss) was in the last frame, clamped to the current 3 x 3 neighbourhood
+  (`TraceHistory`, a per-camera history texture at half resolution). The resolve also blends the 3 x 3 neighbourhood
+  (1-2-1 weights). For the trace, water bodies write the depth of their calm surface (the height before the waves),
+  so the mirror plane does not move with the waves. Only the wave normal (wind or ocean waves) moves the lookup
+  (`_ScreenReflectionDistortion`); the texture ripple layers do not: their features are smaller than a pixel far away
+  and their flow moved the lookup to other points of the scene in each frame, which flickered (Gemini SSR advice 1:
+  flatten the normal for SSR, use only the lowest-frequency waves). Each wind wave moves the lookup only up to the share
+  that keeps the moved image from folding (`ReflectionFoldLimit`: its move changes by at most 0.5 pixel per pixel
+  across the screen, from its amplitude and its length in pixels). The hit weight fades smoothly with the hit thickness, the
+  last trace steps, the screen edge and rays toward the camera.
+  Where the pyramid holds the fogged history, the probe reflection gets the fog that the Looga fog pass gives the sky
+  in the reflected direction, so screen hits and probe misses match. Cost (RTX 5080, 3840x2160): color pyramid
+  0.07-0.08 ms, water depth + trace + mips 0.25-0.34 ms, water pass about as with screen-space reflection off.
+- Water vertex waves (inland Gerstner waves) move the mesh only where their height is at least about one pixel
+  (`LoogaWaveDisplacementWeight`: 0 below one pixel, full from two). Far away they moved the surface and the water
+  edge by part of a pixel in each frame, which was the main source of the far water flicker; the wave normals still
+  show the waves there.
+- Water footprint filtering (LEAN mapping / Bruneton et al. ocean lighting idea): the ripple slope variance that a
+  pixel cannot show goes into the GGX lobe of the sun highlight and the reflection, so far ripples widen the reflection
+  instead of flickering. The material inspector (`LoogaWaterNormalVariance`, `ShaderGUI.ValidateMaterial`) measures the
+  normal map once (slope variance and correlation length, hidden `_DetailVariance`); the shader gives each detail layer
+  `variance x (1 - exp(-footprint / length))` for the pixel footprint (8x anisotropic), and the Gerstner waves that
+  the pixel fade removes give their lost slope variance too. The water edge fade, the contact foam and the shore foam
+  band spread over at least 2 pixels (`EdgeFilterPixels`) with their mean strength, so they do not flicker with the
+  TAA jitter far away. A material with `_DetailVariance` 0 has no detail filtering.
+- Water shader code split into modules (`Runtime/Water/Shaders/Surface/`: Input, Common, Flow, ShoreWaves, Ocean,
+  SurfaceFoam, Reflection, Lighting, Body, Fall); `LoogaWaterSurface.hlsl` keeps the pass entry points. `ShadeBody`
+  is split into named steps (`GetBodyContext`, `GetBodyWaves`, `GetBodyDepth`, `GetBodyFoam`, light). The compiled
+  shader is unchanged (offline DXC: identical bytecode, or identical instructions in a different order).
+- `Looga/Water` has 83 fewer material properties: the settings that every Kubera water material shared are now
+  named constants in `Surface/LoogaWaterInput.hlsl` ("Fixed settings", same values, with the old labels as comments).
+  115 properties remain (20 set by scripts).
+- `LoogaWaterShaderGUI`: material inspector for `Looga/Water` with Looga Toolkit foldouts: Water Color, Surface, Waves,
+  Flow, Foam, and toggle foldouts for Ocean Waves and Waterfall Sheet (they switch the shader keyword); about 30
+  settings with plain labels and tooltips. Show All Settings shows the rest. The `[Header]` attributes of the shader
+  properties are removed.
+
+- Procedural grass: the minimum blade and row widths (`_minimumPixelWidth`, `_minimumScreenWidth`) refer to a
+  reference render height (`_referenceHeight`, 1440 by default) instead of the pixels of the camera. Before, a lower
+  resolution gave fewer, wider blades and a greener field (Kubera World, same view at 720p / 1440p / 2160p), and a
+  1440p build on a 4K display showed blades 1.5 times wider. The field coverage did not change (width thinning).
+  The blade detail fade still uses the screen pixels. 0 = the old behaviour.
 - Sky visibility in the Graphics Pro deferred lighting pass: the G-buffer passes of the rock face (and its virtual
   geometry resolve), road, terrain surface and procedural grass write their baked diffuse light without the sky
   visibility (`LOOGA_SAMPLE_UNOCCLUDED_BAKED_LIGHTING`, `PackLoogaGBufferLighting`); the lighting pass applies it once

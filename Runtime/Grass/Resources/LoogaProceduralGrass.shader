@@ -36,11 +36,39 @@ Shader "Hidden/Looga/Terrain/Procedural Grass"
             #include "Packages/com.loogasoft.loogagraphicspro/Shaders/Foliage/VegetationWindField.hlsl"
             #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Grass/ProceduralGrassCommon.hlsl"
             #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Grass/ProceduralGrassBlade.hlsl"
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceWorld.hlsl"
 
             float4 _GrassAmbientProbe[7];
 
             // Distance in meters over which the normals turn to up and the gloss falls.
             #define GRASS_SMOOTH_DISTANCE 60.0
+
+            // Mean albedo of the base color on thin, distant blades. Keep it in sync with
+            // ProceduralGrassType.DistantShade (tip share 0.6) and DistantBaseAlbedo.
+            float3 GrassDistantAlbedo(float3 baseColor, GrassType type)
+            {
+                float3 tip = type.shade.y * lerp(1.0, type.tint.rgb, 0.5);
+                float3 albedo = baseColor * lerp(type.shade.x.xxx, tip, 0.6);
+                float luminance = dot(albedo, float3(0.2126, 0.7152, 0.0722));
+                return saturate(lerp(luminance.xxx, albedo, type.shade.z));
+            }
+
+            // Own color of a blade type for the far average. The ground cover canopy map holds the mean own color of
+            // the local plant mix as distant blades show it. Far blades change from the base color of their type to
+            // that mix, so the types of one place show one color, as the ground there does. The ratio of the two
+            // distant albedos keeps the blade shading of the type.
+            float3 GrassFarOwnColor(float3 baseColor, GrassType type, float2 positionXZ, half farAverage)
+            {
+                UNITY_BRANCH
+                if (farAverage <= 0 || _GrassDrawParameters4.x < 0.5 || _LoogaGroundCoverState.x < 0.5) return baseColor;
+                float2 coverUV = (positionXZ - _LoogaGroundCoverArea.xy) * _LoogaGroundCoverArea.zw;
+                if (any(coverUV < 0) || any(coverUV > 1)) return baseColor;
+                float4 canopy = SAMPLE_TEXTURE2D_LOD(_LoogaGroundCoverCanopy, sampler_LoogaGroundCoverCanopy, coverUV, 0);
+                if (canopy.a <= 0.001) return baseColor;
+                float3 mix = canopy.rgb / canopy.a * _LoogaGroundCoverState.y;
+                float3 ratio = clamp(mix / max(GrassDistantAlbedo(baseColor, type), 0.001), 0.25, 4.0);
+                return lerp(baseColor, baseColor * ratio, farAverage);
+            }
 
             struct Varyings
             {
@@ -85,7 +113,9 @@ Shader "Hidden/Looga/Terrain/Procedural Grass"
                 output.type = typeIndex;
                 float4 mapColor = GrassUnpackColor(asuint(blade.ground.z));
                 float share = type.shade.w * mapColor.a;
-                output.baseColor = float4(lerp(type.base.rgb, mapColor.rgb * type.normal.w, share), blade.ground.w);
+                float3 ownColor = GrassFarOwnColor(type.base.rgb, type, blade.root.xz,
+                    GrassFarAverage(shape.cameraDistance));
+                output.baseColor = float4(lerp(ownColor, mapColor.rgb * type.normal.w, share), blade.ground.w);
                 return output;
             }
 
@@ -95,11 +125,16 @@ Shader "Hidden/Looga/Terrain/Procedural Grass"
                 float t = saturate(input.surface.x);
                 float across = abs(input.surface.y);
                 float distanceBlend = input.surface.w;
+                // Far average: over the far average distances, the color and light of each blade change to the mean
+                // of its type. The clump variation goes to its middle value, and the blade takes the color, occlusion
+                // and canopy shadow of the smoothing height (see thin blade smoothing below).
+                half farAverage = GrassFarAverage(distance(_WorldSpaceCameraPos, input.positionWS));
+                half clump = (half)input.surface.z * (1.0h - farAverage);
 
                 // Each clump mixes the two tip colors. The root is dark and the color lightens toward the tip.
                 half3 baseColor = input.baseColor.rgb;
                 half3 tipColor = baseColor * type.shade.y;
-                tipColor = lerp(tipColor, tipColor * type.tint.rgb, saturate(input.surface.z * 0.5 + 0.5));
+                tipColor = lerp(tipColor, tipColor * type.tint.rgb, saturate(clump * 0.5h + 0.5h));
                 half3 albedo = lerp(baseColor * type.shade.x, tipColor, smoothstep(0, 0.85, t));
                 half detail = input.detail;
                 // Thin blade smoothing: on a blade only one to four pixels wide, the root to tip contrast shows as
@@ -107,11 +142,11 @@ Shader "Hidden/Looga/Terrain/Procedural Grass"
                 // move to their values at the smoothing height, as the mip levels of a texture average its texels. The
                 // upper part of the blades covers most of the view, so a height near the tip keeps the field
                 // brightness. Only these linear inputs change: averaged normals and gloss removed the sun sheen.
-                half smoothing = (1.0h - detail) * (half)_GrassDrawParameters2.y;
+                half smoothing = max((1.0h - detail) * (half)_GrassDrawParameters2.y, farAverage);
                 half smoothingHeight = (half)saturate(_GrassDrawParameters3.x);
                 albedo = lerp(albedo, lerp(baseColor * type.shade.x, tipColor, smoothstep(0, 0.85, smoothingHeight)),
                     smoothing);
-                albedo *= (1 + input.surface.z * type.wind.z) * lerp(1.0, lerp(1.06, 0.9, across), detail);
+                albedo *= (1 + clump * type.wind.z) * lerp(1.0, lerp(1.06, 0.9, across), detail);
                 half luminance = dot(albedo, half3(0.2126, 0.7152, 0.0722));
                 albedo = saturate(lerp(luminance.xxx, albedo, type.shade.z));
                 // Dense grass shades its lower part more, because the other blades hide the sky there.

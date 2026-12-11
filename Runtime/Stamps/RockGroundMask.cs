@@ -50,7 +50,8 @@ namespace LoogaSoft.Terrain.Stamps
             public Vector2 SlopeWidth;
             public float FullSlope;
 
-            public float Reach => Mathf.Max(Width.x, Width.y) * (1f + Variation) * Mathf.Max(1f, SlopeWidth.x, SlopeWidth.y);
+            public float Reach =>
+                Mathf.Max(Width.x, Width.y) * (1f + Variation) * Mathf.Max(Mathf.Max(1f, SlopeWidth.x), SlopeWidth.y);
         }
 
         internal struct Seed

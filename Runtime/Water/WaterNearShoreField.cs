@@ -1,9 +1,8 @@
 using System.Collections.Generic;
-using Unity.Burst;
-using Unity.Collections;
-using Unity.Jobs;
-using Unity.Mathematics;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
+using UnityEngine.Profiling;
+using UnityEngine.Rendering;
 
 namespace LoogaSoft.Terrain.Water
 {
@@ -13,413 +12,338 @@ namespace LoogaSoft.Terrain.Water
     /// the surface). The shore texture of a large body has texels of several metres, so the water edge, the shore waves
     /// and the shore foam that follow it show the texel polygons. This window reads the ground every half metre.
     /// The shader blends to the shore texture of the body at the border of the window.
-    /// The main thread reads the terrain heights of the window. A job finds the depth and the distances, and the next
-    /// camera after the job puts the result in the texture. Until then the previous window stays in use.
     /// </summary>
+    /// <remarks>
+    /// As the water info texture of Unreal, the GPU builds the window from the terrain heightmaps, and a jump flood
+    /// finds the distances. The window follows the camera one texel at a time, so its border moves smoothly. A window
+    /// that moved in large steps changed the water edge and the shore foam at once (a visible pop).
+    /// </remarks>
     internal sealed class WaterNearShoreField
     {
+        private const string ComputeName = "LoogaWaterNearShore";
         // Texels along each side of the window and their size in metres.
         private const int Size = 256;
         private const float Texel = 0.5f;
-        // The window moves when the camera is this far from its centre, in metres.
-        private const float MoveDistance = 24f;
-        // The window centre snaps to this step, in metres, so the texels stay on the same world grid.
-        private const float Snap = 8f;
-        private const float OutsideDepth = -1f;
-        private const float MaximumDistance = 10000f;
+        private const int MaximumTerrains = 4;
+        // A heightmap value of 1 is this share of the terrain height (Unity stores heights up to 32766 / 65535).
+        private const float HeightmapRange = 32766f / 65535f;
 
-        private static readonly List<TileHeights> TileList = new();
-        private static readonly List<float[,]> TileValues = new();
+        private static readonly int WindowId = Shader.PropertyToID("_Window");
+        private static readonly int SizeId = Shader.PropertyToID("_Size");
+        private static readonly int CoarseId = Shader.PropertyToID("_Coarse");
+        private static readonly int CoarseObstacleId = Shader.PropertyToID("_CoarseObstacle");
+        private static readonly int CoarseRectId = Shader.PropertyToID("_CoarseRect");
+        private static readonly int CoarseSizeId = Shader.PropertyToID("_CoarseSize");
+        private static readonly int[] HeightIds =
+        {
+            Shader.PropertyToID("_Height0"), Shader.PropertyToID("_Height1"), Shader.PropertyToID("_Height2"),
+            Shader.PropertyToID("_Height3")
+        };
+        private static readonly int TerrainRectId = Shader.PropertyToID("_TerrainRect");
+        private static readonly int TerrainHeightId = Shader.PropertyToID("_TerrainHeight");
+        private static readonly int TerrainCountId = Shader.PropertyToID("_TerrainCount");
+        private static readonly int SeedsId = Shader.PropertyToID("_Seeds");
+        private static readonly int SeedsInId = Shader.PropertyToID("_SeedsIn");
+        private static readonly int StepId = Shader.PropertyToID("_Step");
+        private static readonly int DepthId = Shader.PropertyToID("_Depth");
+        private static readonly int DepthInId = Shader.PropertyToID("_DepthIn");
+        private static readonly int ResultId = Shader.PropertyToID("_Result");
+        // GPU time of a window build in the profiler.
+        private static readonly CustomSampler BuildSampler = CustomSampler.Create("Looga Water.Near Shore", true);
 
-        private Texture2D _texture;
+        private static readonly List<UnityEngine.Terrain> ActiveTerrains = new();
+        private static readonly List<UnityEngine.Terrain> WindowTerrains = new();
+        private static readonly Vector4[] TerrainRects = new Vector4[MaximumTerrains];
+        private static readonly Vector4[] TerrainHeights = new Vector4[MaximumTerrains];
+
+        private static ComputeShader _compute;
+        private static int _seedKernel;
+        private static int _floodKernel;
+        private static int _resolveKernel;
+
+        // Two results, used in turn. A renderer that still has the rectangle of the last build then also still has the
+        // texture of that build. The near grid of the ocean copies the property block of the surface before this build
+        // in some frames.
+        private readonly RenderTexture[] _results = new RenderTexture[2];
+        private int _current;
+        private RenderTexture _depth;
+        private RenderTexture _seedsA;
+        private RenderTexture _seedsB;
+        private CommandBuffer _commands;
+        // Obstacle texels of the shore texture of the body, and the shore texture that they belong to.
+        private Texture2D _obstacles;
+        private Texture _obstacleShore;
+        private bool _obstaclesStale = true;
         private Vector2 _origin;
-        private Vector2 _centre;
         private bool _stale = true;
 
-        private JobHandle _job;
-        private bool _pending;
-        private Vector2 _pendingOrigin;
-        private Vector2 _pendingCentre;
-        private NativeArray<TileHeights> _tiles;
-        private NativeArray<float> _heights;
-        private NativeArray<float> _coarseDepth;
-        private NativeArray<byte> _coarseObstacle;
-        private NativeArray<ushort> _pixels;
-
-        public Texture2D Texture => _texture;
+        public Texture Texture => _results[_current];
         /// <summary>True when the texture holds a window.</summary>
         public bool IsBuilt { get; private set; }
-        /// <summary>Main thread time of the last start of a build, in milliseconds.</summary>
-        public float ScheduleMilliseconds { get; private set; }
 
         /// <summary>Maps world XZ to texture UV: uv = (world - xy) * zw. Zero when the window is not built.</summary>
         public Vector4 UVRect => IsBuilt
             ? new Vector4(_origin.x, _origin.y, 1f / (Size * Texel), 1f / (Size * Texel))
             : Vector4.zero;
 
-        /// <summary>True when no build runs and the window is old or too far from the camera.</summary>
+        /// <summary>True when the window is old or the camera moved by a texel or more.</summary>
         public bool NeedsBuild(Vector3 camera)
         {
-            if (_pending) return false;
-
-            return _stale || !IsBuilt ||
-                (new Vector2(camera.x, camera.z) - _centre).sqrMagnitude > MoveDistance * MoveDistance;
+            return _stale || !IsBuilt || WindowOrigin(camera) != _origin;
         }
 
         /// <summary>The next camera builds the window again, for example after the shore changed.</summary>
         public void Invalidate()
         {
             _stale = true;
+            _obstaclesStale = true;
         }
 
-        /// <summary>Stops using the window. The texture stays for the next build.</summary>
+        /// <summary>Stops using the window. The textures stay for the next build.</summary>
         public void Clear()
         {
-            Complete(false);
             IsBuilt = false;
             _stale = true;
         }
 
         /// <summary>
-        /// Starts a build of the window around a camera from the ground and the shore texture of the body. The body has
-        /// one water level (Area shape).
+        /// Builds the window around a camera on the GPU from the terrain heightmaps and the shore texture of the body.
+        /// The body has one water level (Area shape).
         /// </summary>
-        /// <returns>False when a build runs or the shore texture or the terrain is missing.</returns>
-        public bool Schedule(WaterShoreField shore, float level, Vector3 camera)
+        /// <returns>False without the shore texture, the terrain or compute shader support.</returns>
+        public bool Build(WaterShoreField shore, float level, Vector3 camera)
         {
-            float start = Time.realtimeSinceStartup;
             Texture2D coarse = shore.Texture;
-            if (_pending || !shore.IsBuilt || !coarse || !coarse.isReadable) return false;
+            if (!shore.IsBuilt || !coarse || !Load()) return false;
 
-            var centre = new Vector2(Mathf.Round(camera.x / Snap) * Snap, Mathf.Round(camera.z / Snap) * Snap);
-            Vector2 origin = centre - Vector2.one * (Size * Texel * 0.5f);
-            var window = new Rect(origin, Vector2.one * (Size * Texel));
-            if (!WaterShoreField.CollectTerrains(window)) return false;
+            Vector2 origin = WindowOrigin(camera);
+            if (!CollectTerrains(new Rect(origin, Vector2.one * (Size * Texel)))) return false;
 
-            ReadHeights(window);
-            Vector4 coarseRect = shore.UVRect;
-            ReadCoarse(shore, coarse, coarseRect, window, out int firstColumn, out int firstRow, out int coarseWidth,
-                out int coarseHeight);
-            _pixels = new NativeArray<ushort>(Size * Size * 4, Allocator.Persistent);
-            var job = new BuildJob
+            EnsureTextures();
+            UpdateObstacles(shore);
+            _commands ??= new CommandBuffer { name = "Looga Water Near Shore" };
+            _commands.Clear();
+            _commands.BeginSample(BuildSampler);
+            int groups = Size / 8;
+            _commands.SetComputeVectorParam(_compute, WindowId, new Vector4(origin.x, origin.y, Texel, level));
+            _commands.SetComputeIntParam(_compute, SizeId, Size);
+            _commands.SetComputeVectorParam(_compute, CoarseRectId,
+                new Vector4(shore.Origin.x, shore.Origin.y, shore.TexelSize, 0f));
+            _commands.SetComputeIntParams(_compute, CoarseSizeId, shore.Width, shore.Height);
+            _commands.SetComputeVectorArrayParam(_compute, TerrainRectId, TerrainRects);
+            _commands.SetComputeVectorArrayParam(_compute, TerrainHeightId, TerrainHeights);
+            _commands.SetComputeIntParam(_compute, TerrainCountId, WindowTerrains.Count);
+            for (int index = 0; index < MaximumTerrains; index++)
             {
-                Tiles = _tiles,
-                Heights = _heights,
-                CoarseDepth = _coarseDepth,
-                CoarseObstacle = _coarseObstacle,
-                CoarseWidth = coarseWidth,
-                CoarseHeight = coarseHeight,
-                CoarseOrigin = new float2(coarseRect.x, coarseRect.y) +
-                    new float2(firstColumn, firstRow) * shore.TexelSize,
-                CoarseTexel = shore.TexelSize,
-                Origin = origin,
-                Level = level,
-                Pixels = _pixels
-            };
-            _job = job.Schedule();
-            JobHandle.ScheduleBatchedJobs();
-            _pending = true;
-            _pendingOrigin = origin;
-            _pendingCentre = centre;
-            ScheduleMilliseconds = (Time.realtimeSinceStartup - start) * 1000f;
+                Texture heightmap = index < WindowTerrains.Count
+                    ? WindowTerrains[index].terrainData.heightmapTexture
+                    : Texture2D.blackTexture;
+                _commands.SetComputeTextureParam(_compute, _seedKernel, HeightIds[index], heightmap);
+            }
+            _commands.SetComputeTextureParam(_compute, _seedKernel, CoarseId, coarse);
+            _commands.SetComputeTextureParam(_compute, _seedKernel, CoarseObstacleId,
+                _obstacles ? _obstacles : Texture2D.blackTexture);
+            _commands.SetComputeTextureParam(_compute, _seedKernel, SeedsId, _seedsA);
+            _commands.SetComputeTextureParam(_compute, _seedKernel, DepthId, _depth);
+            _commands.DispatchCompute(_compute, _seedKernel, groups, groups, 1);
+
+            // Steps of half the window down to one texel, then one more pass of one texel (JFA+1), which corrects most
+            // of the errors of the jump flood.
+            RenderTexture source = _seedsA;
+            RenderTexture target = _seedsB;
+            for (int step = Size / 2; step >= 1; step /= 2)
+            {
+                Flood(step, ref source, ref target);
+            }
+            Flood(1, ref source, ref target);
+
+            _commands.SetComputeTextureParam(_compute, _resolveKernel, CoarseId, coarse);
+            _commands.SetComputeTextureParam(_compute, _resolveKernel, SeedsInId, source);
+            _commands.SetComputeTextureParam(_compute, _resolveKernel, DepthInId, _depth);
+            int next = 1 - _current;
+            _commands.SetComputeTextureParam(_compute, _resolveKernel, ResultId, _results[next]);
+            _commands.DispatchCompute(_compute, _resolveKernel, groups, groups, 1);
+            _commands.EndSample(BuildSampler);
+            Graphics.ExecuteCommandBuffer(_commands);
+
+            _current = next;
+            _origin = origin;
+            _stale = false;
+            IsBuilt = true;
             return true;
         }
 
-        /// <summary>Puts the result of a finished build in the texture.</summary>
-        /// <returns>True when the texture and its window changed.</returns>
-        public bool TryComplete()
-        {
-            if (!_pending || !_job.IsCompleted) return false;
-
-            return Complete(true);
-        }
-
-        /// <summary>Waits for a running build and destroys the texture.</summary>
+        /// <summary>Destroys the textures.</summary>
         public void Release()
         {
-            Complete(false);
             IsBuilt = false;
             _stale = true;
-            if (!_texture) return;
+            _obstaclesStale = true;
+            _obstacleShore = null;
+            ReleaseTextures();
+            if (_obstacles)
+            {
+                DestroyObject(_obstacles);
+                _obstacles = null;
+            }
+            _commands?.Release();
+            _commands = null;
+        }
 
+        // The window origin snaps to the texel grid, so each texel stays on the same world point.
+        private static Vector2 WindowOrigin(Vector3 camera)
+        {
+            float half = Size * Texel * 0.5f;
+            return new Vector2(Mathf.Floor((camera.x - half) / Texel) * Texel,
+                Mathf.Floor((camera.z - half) / Texel) * Texel);
+        }
+
+        private void Flood(int step, ref RenderTexture source, ref RenderTexture target)
+        {
+            int groups = Size / 8;
+            _commands.SetComputeIntParam(_compute, StepId, step);
+            _commands.SetComputeTextureParam(_compute, _floodKernel, SeedsInId, source);
+            _commands.SetComputeTextureParam(_compute, _floodKernel, SeedsId, target);
+            _commands.DispatchCompute(_compute, _floodKernel, groups, groups, 1);
+            (source, target) = (target, source);
+        }
+
+        // The terrains that cover the window, smallest first, at most MaximumTerrains, with their heightmap mapping.
+        private static bool CollectTerrains(Rect window)
+        {
+            WindowTerrains.Clear();
+            UnityEngine.Terrain.GetActiveTerrains(ActiveTerrains);
+            foreach (UnityEngine.Terrain terrain in ActiveTerrains)
+            {
+                if (!terrain || !terrain.terrainData || !terrain.terrainData.heightmapTexture) continue;
+                Vector3 position = terrain.GetPosition();
+                Vector3 size = terrain.terrainData.size;
+                if (new Rect(position.x, position.z, size.x, size.z).Overlaps(window)) WindowTerrains.Add(terrain);
+            }
+            WindowTerrains.Sort((a, b) =>
+            {
+                Vector3 sizeA = a.terrainData.size;
+                Vector3 sizeB = b.terrainData.size;
+                return (sizeA.x * sizeA.z).CompareTo(sizeB.x * sizeB.z);
+            });
+            if (WindowTerrains.Count > MaximumTerrains)
+            {
+                WindowTerrains.RemoveRange(MaximumTerrains, WindowTerrains.Count - MaximumTerrains);
+            }
+            for (int index = 0; index < WindowTerrains.Count; index++)
+            {
+                TerrainData data = WindowTerrains[index].terrainData;
+                Vector3 position = WindowTerrains[index].GetPosition();
+                TerrainRects[index] = new Vector4(position.x, position.z, data.size.x, data.size.z);
+                TerrainHeights[index] = new Vector4(data.size.y / HeightmapRange, position.y,
+                    data.heightmapResolution, 0f);
+            }
+            return WindowTerrains.Count > 0;
+        }
+
+        // The obstacle texels of the shore texture as a texture, built again when the shore changed.
+        private void UpdateObstacles(WaterShoreField shore)
+        {
+            if (!_obstaclesStale && _obstacleShore == shore.Texture) return;
+
+            _obstaclesStale = false;
+            _obstacleShore = shore.Texture;
+            bool[] obstacles = shore.Obstacles;
+            if (obstacles == null || obstacles.Length != shore.Width * shore.Height)
+            {
+                if (_obstacles) DestroyObject(_obstacles);
+                _obstacles = null;
+                return;
+            }
+            if (!_obstacles || _obstacles.width != shore.Width || _obstacles.height != shore.Height)
+            {
+                if (_obstacles) DestroyObject(_obstacles);
+                _obstacles = new Texture2D(shore.Width, shore.Height, TextureFormat.R8, false, true)
+                {
+                    name = "Looga Water Near Shore Obstacles", hideFlags = HideFlags.DontSave,
+                    wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Point
+                };
+            }
+            var bytes = new byte[obstacles.Length];
+            for (int index = 0; index < obstacles.Length; index++)
+            {
+                bytes[index] = obstacles[index] ? (byte)255 : (byte)0;
+            }
+            _obstacles.SetPixelData(bytes, 0);
+            _obstacles.Apply(false, false);
+        }
+
+        private void EnsureTextures()
+        {
+            if (_results[0] && _results[0].IsCreated() && _results[1] && _results[1].IsCreated()) return;
+
+            ReleaseTextures();
+            for (int index = 0; index < _results.Length; index++)
+            {
+                _results[index] = CreateTexture("Looga Water Near Shore " + index, GraphicsFormat.R16G16_SFloat,
+                    FilterMode.Bilinear);
+            }
+            _depth = CreateTexture("Looga Water Near Shore Depth", GraphicsFormat.R16_SFloat, FilterMode.Point);
+            _seedsA = CreateTexture("Looga Water Near Shore Seeds A", GraphicsFormat.R16G16B16A16_SInt,
+                FilterMode.Point);
+            _seedsB = CreateTexture("Looga Water Near Shore Seeds B", GraphicsFormat.R16G16B16A16_SInt,
+                FilterMode.Point);
+        }
+
+        private void ReleaseTextures()
+        {
+            for (int index = 0; index < _results.Length; index++) Destroy(ref _results[index]);
+            Destroy(ref _depth);
+            Destroy(ref _seedsA);
+            Destroy(ref _seedsB);
+        }
+
+        private static RenderTexture CreateTexture(string name, GraphicsFormat format, FilterMode filter)
+        {
+            var texture = new RenderTexture(new RenderTextureDescriptor(Size, Size, format, 0)
+            {
+                enableRandomWrite = true
+            })
+            {
+                name = name,
+                hideFlags = HideFlags.DontSave,
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = filter
+            };
+            texture.Create();
+            return texture;
+        }
+
+        private static bool Load()
+        {
+            if (_compute) return true;
+            if (!SystemInfo.supportsComputeShaders) return false;
+
+            _compute = Resources.Load<ComputeShader>(ComputeName);
+            if (!_compute) return false;
+            _seedKernel = _compute.FindKernel("Seed");
+            _floodKernel = _compute.FindKernel("Flood");
+            _resolveKernel = _compute.FindKernel("Resolve");
+            return true;
+        }
+
+        private static void Destroy(ref RenderTexture texture)
+        {
+            if (!texture) return;
+            texture.Release();
+            DestroyObject(texture);
+            texture = null;
+        }
+
+        private static void DestroyObject(Object target)
+        {
             if (Application.isPlaying)
             {
-                Object.Destroy(_texture);
+                Object.Destroy(target);
             }
             else
             {
-                Object.DestroyImmediate(_texture);
-            }
-            _texture = null;
-        }
-
-        private bool Complete(bool apply)
-        {
-            if (!_pending) return false;
-
-            _job.Complete();
-            _pending = false;
-            if (apply)
-            {
-                if (!_texture)
-                {
-                    _texture = new Texture2D(Size, Size, TextureFormat.RGBAHalf, false, true)
-                    {
-                        name = "Looga Water Near Shore", hideFlags = HideFlags.DontSave,
-                        wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear
-                    };
-                }
-                _texture.SetPixelData(_pixels, 0);
-                _texture.Apply(false, false);
-                _origin = _pendingOrigin;
-                _centre = _pendingCentre;
-                _stale = false;
-                IsBuilt = true;
-            }
-            _tiles.Dispose();
-            _heights.Dispose();
-            _coarseDepth.Dispose();
-            _coarseObstacle.Dispose();
-            _pixels.Dispose();
-            return apply;
-        }
-
-        // Heights of the terrains under the window, smallest terrain first, with one sample of margin.
-        private void ReadHeights(Rect window)
-        {
-            TileList.Clear();
-            TileValues.Clear();
-            int total = 0;
-            foreach (UnityEngine.Terrain terrain in WaterShoreField.CollectedTerrains)
-            {
-                TerrainData data = terrain.terrainData;
-                Vector3 position = terrain.GetPosition();
-                int resolution = data.heightmapResolution;
-                var step = new Vector2(data.size.x / (resolution - 1), data.size.z / (resolution - 1));
-                int firstX = Mathf.Clamp(Mathf.FloorToInt((window.xMin - position.x) / step.x) - 1, 0, resolution - 1);
-                int firstZ = Mathf.Clamp(Mathf.FloorToInt((window.yMin - position.z) / step.y) - 1, 0, resolution - 1);
-                int lastX = Mathf.Clamp(Mathf.CeilToInt((window.xMax - position.x) / step.x) + 1, 0, resolution - 1);
-                int lastZ = Mathf.Clamp(Mathf.CeilToInt((window.yMax - position.z) / step.y) + 1, 0, resolution - 1);
-                if (lastX <= firstX || lastZ <= firstZ) continue;
-
-                int width = lastX - firstX + 1;
-                int height = lastZ - firstZ + 1;
-                TileValues.Add(data.GetHeights(firstX, firstZ, width, height));
-                TileList.Add(new TileHeights
-                {
-                    Origin = new float2(position.x + firstX * step.x, position.z + firstZ * step.y),
-                    Step = new float2(step.x, step.y),
-                    Width = width,
-                    Height = height,
-                    Offset = total,
-                    Scale = data.size.y,
-                    Base = position.y
-                });
-                total += width * height;
-            }
-            _tiles = new NativeArray<TileHeights>(TileList.Count, Allocator.Persistent);
-            _heights = new NativeArray<float>(Mathf.Max(total, 1), Allocator.Persistent);
-            for (int tile = 0; tile < TileList.Count; tile++)
-            {
-                _tiles[tile] = TileList[tile];
-                float[,] values = TileValues[tile];
-                int width = TileList[tile].Width;
-                int offset = TileList[tile].Offset;
-                // GetHeights returns [z, x].
-                for (int z = 0; z < TileList[tile].Height; z++)
-                {
-                    for (int x = 0; x < width; x++) _heights[offset + z * width + x] = values[z, x];
-                }
-            }
-            TileValues.Clear();
-        }
-
-        // Depth (-1 outside the surface mesh) and collider texels of the shore texture of the body under the window.
-        private void ReadCoarse(WaterShoreField shore, Texture2D coarse, Vector4 coarseRect, Rect window,
-            out int firstColumn, out int firstRow, out int width, out int height)
-        {
-            float texel = shore.TexelSize;
-            firstColumn = Mathf.Clamp(Mathf.FloorToInt((window.xMin - coarseRect.x) / texel), 0, coarse.width - 1);
-            firstRow = Mathf.Clamp(Mathf.FloorToInt((window.yMin - coarseRect.y) / texel), 0, coarse.height - 1);
-            int lastColumn = Mathf.Clamp(Mathf.CeilToInt((window.xMax - coarseRect.x) / texel), 0, coarse.width - 1);
-            int lastRow = Mathf.Clamp(Mathf.CeilToInt((window.yMax - coarseRect.y) / texel), 0, coarse.height - 1);
-            width = lastColumn - firstColumn + 1;
-            height = lastRow - firstRow + 1;
-            Color[] block = coarse.GetPixels(firstColumn, firstRow, width, height);
-            _coarseDepth = new NativeArray<float>(block.Length, Allocator.Persistent);
-            _coarseObstacle = new NativeArray<byte>(block.Length, Allocator.Persistent);
-            for (int row = 0; row < height; row++)
-            {
-                for (int column = 0; column < width; column++)
-                {
-                    int index = row * width + column;
-                    _coarseDepth[index] = block[index].g;
-                    var point = new Vector2(coarseRect.x + (firstColumn + column + 0.5f) * texel,
-                        coarseRect.y + (firstRow + row + 0.5f) * texel);
-                    bool obstacle = shore.IsObstacle(point);
-                    _coarseObstacle[index] = (byte)(obstacle ? 1 : 0);
-                }
-            }
-        }
-
-        private struct TileHeights
-        {
-            public float2 Origin;
-            public float2 Step;
-            public int Width;
-            public int Height;
-            public int Offset;
-            // Height of the value 1, and the world height of the value 0.
-            public float Scale;
-            public float Base;
-        }
-
-        [BurstCompile]
-        private struct BuildJob : IJob
-        {
-            [ReadOnly] public NativeArray<TileHeights> Tiles;
-            [ReadOnly] public NativeArray<float> Heights;
-            [ReadOnly] public NativeArray<float> CoarseDepth;
-            [ReadOnly] public NativeArray<byte> CoarseObstacle;
-            public int CoarseWidth;
-            public int CoarseHeight;
-            public float2 CoarseOrigin;
-            public float CoarseTexel;
-            public float2 Origin;
-            public float Level;
-            public NativeArray<ushort> Pixels;
-
-            public void Execute()
-            {
-                const int count = Size * Size;
-                var dry = new NativeArray<bool>(count, Allocator.Temp);
-                var depth = new NativeArray<float>(count, Allocator.Temp);
-                for (int row = 0; row < Size; row++)
-                {
-                    for (int column = 0; column < Size; column++)
-                    {
-                        int index = row * Size + column;
-                        float2 point = Origin + new float2(column + 0.5f, row + 0.5f) * Texel;
-                        // The shore texture of the body tells where its surface mesh is (depth -1 outside it) and where
-                        // a collider goes through the surface. The fine ground decides the water edge everywhere, so
-                        // the edge does not follow the texels of the shore texture.
-                        var cell = (int2)math.floor((point - CoarseOrigin) / CoarseTexel);
-                        bool covered = cell.x >= 0 && cell.y >= 0 && cell.x < CoarseWidth && cell.y < CoarseHeight;
-                        int coarseIndex = covered ? cell.y * CoarseWidth + cell.x : 0;
-                        bool outside = covered && CoarseDepth[coarseIndex] < -0.5f;
-                        bool obstacle = covered && !outside && CoarseObstacle[coarseIndex] != 0;
-                        float waterDepth = TrySampleGround(point, out float ground)
-                            ? Level - ground
-                            : covered ? CoarseDepth[coarseIndex] : 0f;
-                        bool isDry = obstacle || waterDepth <= 0f;
-                        // Dry ground outside the surface keeps depth -1, so the shader knows the outline there.
-                        depth[index] = isDry ? (outside ? OutsideDepth : 0f) : waterDepth;
-                        dry[index] = isDry;
-                    }
-                }
-
-                var toDry = new NativeArray<float>(count, Allocator.Temp);
-                var toWet = new NativeArray<float>(count, Allocator.Temp);
-                DistanceTo(dry, true, toDry);
-                DistanceTo(dry, false, toWet);
-                for (int index = 0; index < count; index++)
-                {
-                    // The edge is between a dry texel and a wet one, as in the shore texture of the body.
-                    float metres = dry[index]
-                        ? -math.max(math.sqrt(toWet[index]) - 0.5f, 0f) * Texel
-                        : math.max(math.sqrt(toDry[index]) - 0.5f, 0f) * Texel;
-                    metres = math.clamp(metres, -MaximumDistance, MaximumDistance);
-                    Pixels[index * 4] = (ushort)math.f32tof16(metres);
-                    Pixels[index * 4 + 1] = (ushort)math.f32tof16(depth[index]);
-                    Pixels[index * 4 + 2] = 0;
-                    Pixels[index * 4 + 3] = 0;
-                }
-            }
-
-            // Bilinear height from the smallest terrain that covers the point.
-            private bool TrySampleGround(float2 point, out float height)
-            {
-                for (int tile = 0; tile < Tiles.Length; tile++)
-                {
-                    TileHeights heights = Tiles[tile];
-                    float2 local = (point - heights.Origin) / heights.Step;
-                    if (local.x < 0f || local.y < 0f || local.x > heights.Width - 1 || local.y > heights.Height - 1)
-                    {
-                        continue;
-                    }
-                    int2 cell = math.min((int2)math.floor(local), new int2(heights.Width - 2, heights.Height - 2));
-                    float2 f = local - cell;
-                    int index = heights.Offset + cell.y * heights.Width + cell.x;
-                    float bottom = math.lerp(Heights[index], Heights[index + 1], f.x);
-                    float top = math.lerp(Heights[index + heights.Width], Heights[index + heights.Width + 1], f.x);
-                    height = math.lerp(bottom, top, f.y) * heights.Scale + heights.Base;
-                    return true;
-                }
-                height = 0f;
-                return false;
-            }
-
-            // Squared distance in texels to the nearest texel whose dry value is the target. The same transform as the
-            // shore texture of the body (Felzenszwalb and Huttenlocher).
-            private static void DistanceTo(NativeArray<bool> dry, bool target, NativeArray<float> result)
-            {
-                const float infinity = 1e20f;
-                for (int index = 0; index < result.Length; index++) result[index] = dry[index] == target ? 0f : infinity;
-                var line = new NativeArray<float>(Size, Allocator.Temp);
-                var output = new NativeArray<float>(Size, Allocator.Temp);
-                var hull = new NativeArray<int>(Size, Allocator.Temp);
-                var bounds = new NativeArray<float>(Size + 1, Allocator.Temp);
-                for (int column = 0; column < Size; column++)
-                {
-                    for (int row = 0; row < Size; row++) line[row] = result[row * Size + column];
-                    Transform1D(line, output, hull, bounds);
-                    for (int row = 0; row < Size; row++) result[row * Size + column] = output[row];
-                }
-                for (int row = 0; row < Size; row++)
-                {
-                    for (int column = 0; column < Size; column++) line[column] = result[row * Size + column];
-                    Transform1D(line, output, hull, bounds);
-                    for (int column = 0; column < Size; column++) result[row * Size + column] = output[column];
-                }
-            }
-
-            // Lower envelope of the parabolas at each sample: output[q] = min over p of (q - p)^2 + values[p].
-            private static void Transform1D(NativeArray<float> values, NativeArray<float> output, NativeArray<int> hull,
-                NativeArray<float> bounds)
-            {
-                const float infinity = 1e20f;
-                int k = 0;
-                hull[0] = 0;
-                bounds[0] = -infinity;
-                bounds[1] = infinity;
-                for (int q = 1; q < Size; q++)
-                {
-                    float s;
-                    while (true)
-                    {
-                        int p = hull[k];
-                        s = (values[q] + q * q - (values[p] + p * p)) / (2f * q - 2f * p);
-                        if (s > bounds[k] || k == 0) break;
-                        k--;
-                    }
-                    if (s <= bounds[k] && k == 0)
-                    {
-                        hull[0] = q;
-                        bounds[1] = infinity;
-                        continue;
-                    }
-                    k++;
-                    hull[k] = q;
-                    bounds[k] = s;
-                    bounds[k + 1] = infinity;
-                }
-                k = 0;
-                for (int q = 0; q < Size; q++)
-                {
-                    while (bounds[k + 1] < q) k++;
-                    int p = hull[k];
-                    output[q] = (q - p) * (q - p) + values[p];
-                }
+                Object.DestroyImmediate(target);
             }
         }
     }

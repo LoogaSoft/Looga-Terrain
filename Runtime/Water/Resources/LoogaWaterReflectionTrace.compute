@@ -1,0 +1,291 @@
+// Screen-space reflection of the water, traced once per texel at half resolution (as Unreal and KWS do it in a pass of
+// their own, not in the water shader). Each water texel reflects a flat mirror at the water surface: one ray through
+// the closest-depth pyramid (hierarchical Z), and the hit reads the color pyramid (LoogaWaterReflectionColor.compute).
+// The result is the reflected color times the hit weight (rgb) and the hit weight (a). The water shader reads it at
+// its screen position moved by the ripples, with a mip level from the screen derivatives of that position. So small
+// far ripples average the reflection instead of sending each pixel to a different point of the scene.
+// Resolve blends the trace with the result of the last frame (temporal accumulation, as Unreal smooths its SSR). The
+// last result is read where the reflected point was then and clamped to the current 3 x 3 neighbourhood, so it cannot
+// smear.
+#pragma kernel Trace
+#pragma kernel Downsample
+#pragma kernel Resolve
+#pragma target 4.5
+
+#include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Common.hlsl"
+
+// Depth of the water surfaces over the opaque depth, and the opaque depth (both camera resolution).
+Texture2D<float> _WaterDepth;
+Texture2D<float> _SceneDepth;
+// Closest-depth pyramid: mip n holds level n + 1 (level 0 is _SceneDepth).
+Texture2D<float> _HiZ;
+// Color pyramid of the reflection (level 0 = half the camera resolution).
+Texture2D<float4> _Color;
+Texture2D<float4> _Source;
+RWTexture2D<float4> _Destination;
+// Trace: screen UV in the last frame of what each texel reflects (Resolve reads it as _MotionInput).
+RWTexture2D<float2> _Motion;
+Texture2D<float2> _MotionInput;
+Texture2D<float4> _Current;
+Texture2D<float4> _History;
+SamplerState sampler_LinearClamp;
+
+// GPU matrices of the current frame, with jitter (they match the depth textures).
+float4x4 _ViewProjection;
+float4x4 _InverseViewProjection;
+float4x4 _View;
+// View projection of the current and the last frame, without jitter (for the reprojection).
+float4x4 _StableViewProjection;
+float4x4 _PreviousViewProjection;
+// x: 1 = the history is valid. y: share of the history in the result.
+float4 _Temporal;
+float4 _CameraPosition;
+// x: P[2][3], y: P[2][2] of the GPU projection (eye depth = x / (device depth + y)). z: near plane in meters.
+// w: size of one pixel at 1 m eye depth, in meters.
+float4 _ProjectionTerms;
+// xy: camera depth size in pixels. z: trace level count.
+float4 _HiZSize;
+// x: maximum trace steps. y: hit thickness in meters. z: screen edge fade. w: maximum ray length in meters.
+float4 _Trace;
+// x: color pyramid level count.
+float4 _ColorLevels;
+// xy: destination size. zw: source size (camera size for Trace, the level before for Downsample). In texels.
+int4 _Size;
+int _SourceMip;
+
+#if UNITY_REVERSED_Z
+    static const float DepthSign = -1;
+#else
+    static const float DepthSign = 1;
+#endif
+
+// GGX alpha of the reflection cone. The water materials use a smoothness of about 0.9 (roughness 0.1).
+static const float ConeAlpha = 0.01;
+
+float EyeDepth(float deviceDepth)
+{
+    return _ProjectionTerms.x / (deviceDepth + _ProjectionTerms.y);
+}
+
+// Signed device depth of the closest surface in a cell of a trace level.
+float HiZDepth(int2 cell, int level)
+{
+    int2 levelSize = max(int2(_HiZSize.xy) >> level, 1);
+    cell = clamp(cell, 0, levelSize - 1);
+    float depth = level == 0 ? _SceneDepth.Load(int3(cell, 0)) : _HiZ.Load(int3(cell, level - 1));
+    return depth * DepthSign;
+}
+
+// Traces a ray through the closest-depth pyramid. The ray climbs to coarser levels over empty cells and goes down to
+// finer levels near a surface. Returns the screen UV of the hit in xy, the hit weight in z and the device depth of the
+// hit in w. The weight goes smoothly to 0 toward each limit: depth behind the surface, the last trace steps, the screen
+// edge and rays toward the camera.
+float4 TraceRay(float3 positionWS, float3 directionWS)
+{
+    float rayLength = _Trace.w;
+    float3 startVS = mul(_View, float4(positionWS, 1)).xyz;
+    float3 directionVS = mul((float3x3)_View, directionWS);
+    // A ray toward the camera ends in front of the near plane, so its end projects correctly.
+    if (directionVS.z > 0)
+    {
+        rayLength = min(rayLength, (-_ProjectionTerms.z * 1.01 - startVS.z) / directionVS.z);
+    }
+    if (rayLength <= 0) return 0;
+    float facing = 1 - smoothstep(0, 0.5, directionVS.z);
+    if (facing <= 0) return 0;
+
+    float2 size = _HiZSize.xy;
+    float3 start = ComputeNormalizedDeviceCoordinatesWithZ(positionWS, _ViewProjection);
+    float3 end = ComputeNormalizedDeviceCoordinatesWithZ(positionWS + directionWS * rayLength, _ViewProjection);
+    // Pixel position and signed depth. Both change linearly along the ray on the screen.
+    float3 origin = float3(start.xy * size, start.z * DepthSign);
+    float3 ray = float3(end.xy * size, end.z * DepthSign) - origin;
+    float2 direction = ray.xy >= 0 ? 1 : -1;
+    float2 inverseRay = 1 / (direction * max(abs(ray.xy), 1e-4));
+
+    // The ray stops at the screen edge and at the far plane.
+    float2 screenExit = ((ray.xy >= 0 ? size - 0.5 : 0.5) - origin.xy) * inverseRay;
+    float endT = min(1, min(screenExit.x, screenExit.y));
+    if (ray.z > 0)
+    {
+        float farDepth = DepthSign > 0 ? 1 : 0;
+        endT = min(endT, (farDepth - origin.z) / ray.z * 0.999);
+    }
+    float pixelT = 1 / max(max(abs(ray.x), abs(ray.y)), 1e-4);
+    if (endT < pixelT) return 0;
+
+    int maxLevel = (int)_HiZSize.z - 1;
+    int maxSteps = (int)_Trace.x;
+    float2 crossStep = ray.xy >= 0 ? 1 : 0;
+    // The ray moves this many pixels past a cell boundary, so the next cell lookup is in the new cell.
+    float2 crossOffset = direction * 0.005;
+    float t = 0.5 * pixelT;
+    int level = 0;
+    float weight = 0;
+    int step = 0;
+    [loop] for (; step < maxSteps; step++)
+    {
+        float3 position = origin + ray * t;
+        float cellSize = exp2(level);
+        float2 cell = floor(position.xy / cellSize);
+        float2 boundaryT = ((cell + crossStep) * cellSize + crossOffset - origin.xy) * inverseRay;
+        float cellT = min(boundaryT.x, boundaryT.y);
+        float sceneDepth = HiZDepth(int2(cell), level);
+        if (position.z < sceneDepth)
+        {
+            // In front of every surface in the cell: reach the closest surface in the cell or go to the next cell.
+            float surfaceT = ray.z > 0 ? (sceneDepth - origin.z) / ray.z : cellT + 1;
+            if (surfaceT < cellT)
+            {
+                t = surfaceT;
+                if (level == 0)
+                {
+                    weight = 1;
+                    break;
+                }
+                level--;
+            }
+            else
+            {
+                t = cellT;
+                level = min(level + 1, maxLevel);
+            }
+        }
+        else if (level > 0)
+        {
+            level--;
+        }
+        else
+        {
+            // Behind the surface in this pixel. A thin gap counts as a hit. Otherwise the ray passes behind it.
+            float sceneEye = EyeDepth(sceneDepth * DepthSign);
+            float behind = EyeDepth(position.z * DepthSign) - sceneEye;
+            float thickness = _Trace.y + sceneEye * 0.01;
+            if (behind < thickness)
+            {
+                weight = 1 - smoothstep(0, 1, behind / thickness);
+                break;
+            }
+            t = cellT;
+        }
+        if (t > endT) return 0;
+    }
+
+    float2 uv = (origin.xy + ray.xy * t) / size;
+    float2 edge = saturate(min(uv, 1 - uv) / _Trace.z);
+    weight *= smoothstep(0, 1, edge.x) * smoothstep(0, 1, edge.y);
+    // A hit on the last steps is close to a ray that runs out of steps (no hit).
+    weight *= facing * (1 - smoothstep(0.75, 1, (float)step / maxSteps));
+    return float4(uv, weight, (origin.z + ray.z * t) * DepthSign);
+}
+
+// Color at a hit. The reflection cone widens along the ray, so the hit reads the pyramid level whose texels match half
+// the cone width there (a level 0 texel covers 2 x 2 pixels).
+float3 HitColor(float2 uv, float rayLength, float hitEyeDepth)
+{
+    float coneWidth = 2 * ConeAlpha * rayLength;
+    float pixelWidth = hitEyeDepth * _ProjectionTerms.w;
+    float lod = min(log2(max(0.25 * coneWidth / pixelWidth, 1)), _ColorLevels.x - 1);
+    return _Color.SampleLevel(sampler_LinearClamp, uv, lod).rgb;
+}
+
+[numthreads(8, 8, 1)]
+void Trace(uint3 id : SV_DispatchThreadID)
+{
+    int2 texel = (int2)id.xy;
+    if (any(texel >= _Size.xy)) return;
+
+    // The first of the 2 x 2 camera pixels that shows water. Water is closer than the opaque depth there.
+    int2 pixel = -1;
+    float waterDepth = 0;
+    [unroll] for (int i = 0; i < 4; i++)
+    {
+        int2 candidate = min(texel * 2 + int2(i & 1, i >> 1), _Size.zw - 1);
+        float depth = _WaterDepth.Load(int3(candidate, 0));
+        bool water = EyeDepth(depth) < EyeDepth(_SceneDepth.Load(int3(candidate, 0))) - 0.01;
+        if (water && pixel.x < 0)
+        {
+            pixel = candidate;
+            waterDepth = depth;
+        }
+    }
+    float4 result = 0;
+    float2 previousUV = ((float2)texel + 0.5) / _Size.xy;
+    [branch] if (pixel.x >= 0)
+    {
+        float2 uv = (pixel + 0.5) / _Size.zw;
+        float3 positionWS = ComputeWorldSpacePosition(uv, waterDepth, _InverseViewProjection);
+        float3 view = normalize(_CameraPosition.xyz - positionWS);
+        // A flat mirror. The ripples move the lookup in the water shader.
+        float3 direction = reflect(-view, float3(0, 1, 0));
+        direction.y = abs(direction.y);
+        float4 hit = TraceRay(positionWS, direction);
+        // A miss moves with the water surface. A hit moves with its mirror image under the water plane.
+        float3 reprojected = positionWS;
+        [branch] if (hit.z > 0)
+        {
+            float3 hitWS = ComputeWorldSpacePosition(hit.xy, hit.w, _InverseViewProjection);
+            float3 color = HitColor(hit.xy, distance(hitWS, positionWS), EyeDepth(hit.w));
+            result = float4(color * hit.z, hit.z);
+            reprojected = float3(hitWS.x, 2 * positionWS.y - hitWS.y, hitWS.z);
+        }
+        // The same texel of the last frame is where the stable (unjittered) projection moves the point.
+        float2 now = ComputeNormalizedDeviceCoordinatesWithZ(reprojected, _StableViewProjection).xy;
+        float2 then = ComputeNormalizedDeviceCoordinatesWithZ(reprojected, _PreviousViewProjection).xy;
+        previousUV += then - now;
+    }
+    _Destination[texel] = result;
+    _Motion[texel] = previousUV;
+}
+
+// Next mip level: the 4 x 4 texel average around the destination texel (premultiplied color, so empty texels do not
+// darken the color).
+[numthreads(8, 8, 1)]
+void Downsample(uint3 id : SV_DispatchThreadID)
+{
+    int2 texel = (int2)id.xy;
+    if (any(texel >= _Size.xy)) return;
+
+    float2 uv = (texel + 0.5) / _Size.xy;
+    float2 sourceTexel = 1.0 / _Size.zw;
+    float4 sum = 0;
+    [unroll] for (int i = 0; i < 4; i++)
+    {
+        float2 offset = float2(i & 1 ? 1 : -1, i & 2 ? 1 : -1) * sourceTexel;
+        sum += _Source.SampleLevel(sampler_LinearClamp, uv + offset, _SourceMip);
+    }
+    _Destination[texel] = sum * 0.25;
+}
+
+// Spatial and temporal smoothing of the traced reflection. Each texel first blends its 3 x 3 neighbourhood (1-2-1
+// weights), which softens the hit and miss edges of the half-resolution trace. Then the last result at the reprojected
+// position, clamped to the range of the neighbourhood, blends in.
+[numthreads(8, 8, 1)]
+void Resolve(uint3 id : SV_DispatchThreadID)
+{
+    int2 texel = (int2)id.xy;
+    if (any(texel >= _Size.xy)) return;
+
+    float4 center = _Current.Load(int3(texel, 0));
+    float4 low = center;
+    float4 high = center;
+    float4 current = 0;
+    [unroll] for (int y = -1; y <= 1; y++)
+    {
+        [unroll] for (int x = -1; x <= 1; x++)
+        {
+            float4 neighbour = _Current.Load(int3(clamp(texel + int2(x, y), 0, _Size.xy - 1), 0));
+            low = min(low, neighbour);
+            high = max(high, neighbour);
+            current += neighbour * ((2 - abs(x)) * (2 - abs(y)) / 16.0);
+        }
+    }
+    float4 result = current;
+    float2 previousUV = _MotionInput.Load(int3(texel, 0));
+    [branch] if (_Temporal.x > 0 && all(previousUV > 0) && all(previousUV < 1))
+    {
+        float4 history = clamp(_History.SampleLevel(sampler_LinearClamp, previousUV, 0), low, high);
+        result = lerp(current, history, _Temporal.y);
+    }
+    _Destination[texel] = result;
+}

@@ -286,7 +286,7 @@ namespace LoogaSoft.Terrain.Geology
         private List<(Vector2, Vector2)> OpeningPath()
         {
             float half = _width * 0.5f;
-            float radius = Mathf.Min(_cornerRadius, half, _height * 0.5f);
+            float radius = Mathf.Min(Mathf.Min(_cornerRadius, half), _height * 0.5f);
             var path = new List<(Vector2, Vector2)>();
             void Line(Vector2 from, Vector2 to, Vector2 normal, bool last)
             {

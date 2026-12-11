@@ -18,7 +18,13 @@ namespace LoogaSoft.Terrain.Stamps
     [Serializable]
     public sealed class ObjectPrototype
     {
-        [SerializeField] private GameObject _prefab;
+        // Lazy in the editor: the prefab and its meshes and textures load at the first read of Prefab. A disabled stamp
+        // or a prototype without placements then keeps nothing in memory (Kubera World: about 0.6 GB of textures).
+        // A player loads it with the scene.
+        [SerializeField] private LazyLoadReference<GameObject> _prefab;
+        // A prefab that is not an asset, for example one that a test or a tool makes in memory. A lazy reference cannot
+        // hold it, and it is not saved.
+        [NonSerialized] private GameObject _unsavedPrefab;
         [Tooltip("Off: the stamp never picks this prefab. Its pick weight still counts in the total.")]
         [SerializeField] private bool _enabled = true;
         [Tooltip("Pick weight. Each prefab gets weight + 1.")]
@@ -56,7 +62,11 @@ namespace LoogaSoft.Terrain.Stamps
             "of the lowest 5 % of the LOD 0 mesh vertices. A player build needs readable meshes for the automatic radius.")]
         [SerializeField, Min(0f)] private float _groundFitRadius;
 
-        public GameObject Prefab => _prefab;
+        /// <summary>The prefab. The first read loads it in the editor.</summary>
+        public GameObject Prefab => _unsavedPrefab ? _unsavedPrefab : _prefab.asset;
+
+        /// <summary>True when the prototype references an existing prefab. It does not load the prefab.</summary>
+        public bool HasPrefab => _unsavedPrefab || _prefab.isSet && !_prefab.isBroken;
         public bool Enabled => _enabled;
         public float Weight => _weight;
         public Vector2 WeightRange => _weightRange;
@@ -77,6 +87,13 @@ namespace LoogaSoft.Terrain.Stamps
 
         public ObjectPrototype(GameObject prefab)
         {
+#if UNITY_EDITOR
+            if (prefab && !UnityEditor.EditorUtility.IsPersistent(prefab))
+            {
+                _unsavedPrefab = prefab;
+                return;
+            }
+#endif
             _prefab = prefab;
         }
 
@@ -190,6 +207,23 @@ namespace LoogaSoft.Terrain.Stamps
     }
 
     /// <summary>
+    /// The radius with which an object stamp prunes its own placements (<see cref="LoogaObjectStamp.Pruning"/>), as the
+    /// self-pruning of Unreal PCG: the largest placements stay, and a placement nearer to a kept one than the pruning
+    /// scale times the sum of their radii is removed.
+    /// </summary>
+    public enum PlacementPruning
+    {
+        /// <summary>No pruning: placements can overlap.</summary>
+        None,
+
+        /// <summary>The radius of the base of each prefab: its lowest quarter, at most 2 m high, for example a trunk.</summary>
+        Footprint,
+
+        /// <summary>Half the width of the bounds of each prefab, for example the crown of a tree.</summary>
+        Crown
+    }
+
+    /// <summary>
     /// Places prefabs in an area. The stamp makes round(512 x density^2) candidates for each 1 km of terrain, on a grid
     /// that a Poisson disk moves. A candidate spawns where the filtered stamp weight is at least a random value. The
     /// stamp world writes the placements into its instance set.
@@ -259,6 +293,16 @@ namespace LoogaSoft.Terrain.Stamps
                  "its lowest quarter (at most 2 m high) for Footprint.")]
         [SerializeField, Range(0.1f, 2f)] private float _fieldRadiusScale = 1f;
 
+        [Header("Pruning")]
+        [Tooltip("Removes placements of this stamp that stand too near a larger placement of it, as the self-pruning of " +
+                 "Unreal PCG: the largest placements stay. None: placements can overlap. Footprint: the radius of the " +
+                 "base of each prefab (its lowest quarter, at most 2 m high). Crown: half the width of its bounds. The " +
+                 "radius grows with the placement scale. Placement fields and the instance set read the kept placements.")]
+        [SerializeField] private PlacementPruning _pruning;
+        [Tooltip("Two placements conflict when they are nearer than this share of the sum of their radii. 1 = the circles " +
+                 "do not overlap. Less lets them overlap, for example crowns that grow into each other at their edges.")]
+        [SerializeField, Range(0.1f, 2f)] private float _pruningScale = 0.75f;
+
         [Header("Raise Ground")]
         [Tooltip("Height in metres that the terrain rises around each placement. 0 = no rise. The stamp world " +
                  "needs a Ground Rise stamp.")]
@@ -284,7 +328,8 @@ namespace LoogaSoft.Terrain.Stamps
         public Texture2D PoissonDisk => _poissonDisk;
         public float PoissonDiskStrength => _poissonDiskStrength;
         public float Weight => _weight;
-        public StampFalloff Falloff => _falloff;
+        /// <summary>The area of the stamp: the area of its biome (<see cref="LoogaBiome"/>) when it is under one.</summary>
+        public StampFalloff Falloff => LoogaBiome.Of(this) is { } biome ? biome.Area : _falloff;
         public bool ClampFalloffTexture => _clampFalloffTexture;
         public StampWeightNoise WeightNoise => _weightNoise;
         public StampWeightNoise Weight2Noise => _weight2Noise;
@@ -295,12 +340,15 @@ namespace LoogaSoft.Terrain.Stamps
         public StampWaterFilter WaterFilter => _waterFilter;
         public TerrainFieldFilter FieldFilter => _fieldFilter;
         public TerrainFieldFilter FieldFilter2 => _fieldFilter2;
-        public bool TextureFilterEnabled => _textureFilterEnabled;
+        /// <summary>True when the stamp's own texture filter is on, or its biome has a ground filter.</summary>
+        public bool TextureFilterEnabled => _textureFilterEnabled || LoogaBiome.Of(this) is { GroundFilterEnabled: true };
         public float OtherTextureWeight => _otherTextureWeight;
         public IReadOnlyList<TextureFilterLayer> TextureFilters => _textureFilters;
         public bool OccludedByPaths => _occludedByPaths;
         public PlacementFieldSource FieldSource => _fieldSource;
         public float FieldRadiusScale => _fieldRadiusScale;
+        public PlacementPruning Pruning => _pruning;
+        public float PruningScale => _pruningScale;
         public float RaiseHeight => _raiseHeight;
         public float RaiseWidth => _raiseWidth;
         public float RaiseRadius => _raiseRadius;
@@ -360,6 +408,17 @@ namespace LoogaSoft.Terrain.Stamps
             MarkChanged();
         }
 
+        /// <summary>Sets how the stamp prunes its own placements, and the share of the sum of the radii.</summary>
+        public void SetPruning(PlacementPruning pruning, float scale = 0.75f)
+        {
+            _pruning = pruning;
+            _pruningScale = Mathf.Clamp(scale, 0.1f, 2f);
+            MarkChanged();
+        }
+
+        /// <summary>True when the stamp prunes its own placements.</summary>
+        internal bool Prunes => _pruning != PlacementPruning.None;
+
         /// <summary>Sets how the terrain rises around the placements. A height of 0 turns it off.</summary>
         public void SetRaise(float height, float width, float radius, float lift)
         {
@@ -400,11 +459,12 @@ namespace LoogaSoft.Terrain.Stamps
         internal void GetTextureFilterWeights(TerrainLayer[] layers, Vector4[] weights)
         {
             TextureFilterLayer.GetWeights(_textureFilters, _otherTextureWeight, layers, weights);
+            LoogaBiome.Of(this)?.ApplyGround(layers, weights, _textureFilterEnabled);
         }
 
         internal override Rect GetCullRect(HeightMapping mapping)
         {
-            return _waterFilter.Limit(FalloffCullRect(_falloff, transform, mapping));
+            return _waterFilter.Limit(FalloffCullRect(Falloff, transform, mapping));
         }
 
         private void OnDrawGizmosSelected()

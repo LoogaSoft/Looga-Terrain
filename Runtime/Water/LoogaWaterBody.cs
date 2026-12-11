@@ -1213,8 +1213,20 @@ namespace LoogaSoft.Terrain.Water
             meshRenderer.SetPropertyBlock(_properties);
         }
 
-        // Steps the foam simulation before a game or scene view camera renders.
+        /// <summary>
+        /// Raised for each camera after the body set its shore, foam and near shore data on its renderer. A renderer
+        /// that copies those properties, such as the near grid of <see cref="LoogaOceanWaves"/>, copies them here.
+        /// </summary>
+        internal event Action<Camera> CameraPrepared;
+
         private void OnBeginCamera(ScriptableRenderContext context, Camera camera)
+        {
+            PrepareCamera(camera);
+            CameraPrepared?.Invoke(camera);
+        }
+
+        // Steps the foam simulation before a game or scene view camera renders.
+        private void PrepareCamera(Camera camera)
         {
             ApplySwashGlobals();
             UpdateNearShore(camera);
@@ -1319,8 +1331,11 @@ namespace LoogaSoft.Terrain.Water
                 ImpactSegments.Add(new Vector4(start.x, start.y, end.x, end.y));
                 ImpactStrengths.Add(1f);
             }
-            foreach (LoogaWaterFlow zone in LoogaWaterFlow.Active)
+            // An index loop: a foreach over the IReadOnlyList allocates its enumerator (each camera, each frame).
+            IReadOnlyList<LoogaWaterFlow> zones = LoogaWaterFlow.Active;
+            for (int zoneIndex = 0; zoneIndex < zones.Count; zoneIndex++)
             {
+                LoogaWaterFlow zone = zones[zoneIndex];
                 if (!zone || zone.Shape != LoogaWaterFlow.FlowShape.Inlet || !zone.Reach.Overlaps(ShoreRect) ||
                     !ReachesSurface(zone)) continue;
 
@@ -1373,7 +1388,8 @@ namespace LoogaSoft.Terrain.Water
 
         // A body with shore waves reads the ground every half metre in a window around the camera, so the water edge, the
         // shore waves and the shore foam follow the ground and not the large texels of the shore texture. Game cameras
-        // move the window. Scene view cameras move it only when no game camera renders.
+        // move the window. Scene view cameras move it only when no game camera renders. The GPU builds the window
+        // before the camera renders, each time the camera moves by a texel.
         private void UpdateNearShore(Camera camera)
         {
             if (!_shoreWaves || !_shore.IsBuilt || _shape != WaterShape.Area)
@@ -1381,11 +1397,9 @@ namespace LoogaSoft.Terrain.Water
                 if (!_nearShore.IsBuilt) return;
 
                 _nearShore.Clear();
-                ApplyShore();
+                ApplyNearShore();
                 return;
             }
-            // A build runs in a job. Its result goes in when it is ready.
-            if (_nearShore.TryComplete()) ApplyShore();
             if (camera.cameraType == CameraType.Game)
             {
                 _lastGameCamera = Time.realtimeSinceStartup;
@@ -1396,7 +1410,19 @@ namespace LoogaSoft.Terrain.Water
             }
             if (!_nearShore.NeedsBuild(camera.transform.position)) return;
 
-            _nearShore.Schedule(_shore, transform.position.y, camera.transform.position);
+            if (_nearShore.Build(_shore, transform.position.y, camera.transform.position)) ApplyNearShore();
+        }
+
+        // Sets only the near shore window on the renderer. The window moves often, the other shore data does not.
+        private void ApplyNearShore()
+        {
+            var meshRenderer = GetComponent<MeshRenderer>();
+            _properties ??= new MaterialPropertyBlock();
+            meshRenderer.GetPropertyBlock(_properties);
+            _properties.SetTexture(ShoreFineMapId,
+                _nearShore.IsBuilt && _nearShore.Texture ? _nearShore.Texture : Texture2D.blackTexture);
+            _properties.SetVector(ShoreFineRectId, _nearShore.IsBuilt ? _nearShore.UVRect : Vector4.zero);
+            meshRenderer.SetPropertyBlock(_properties);
         }
 
         // Gives the terrain the swash of this body, so it wets the ground where the water runs up. The material
@@ -1669,6 +1695,12 @@ namespace LoogaSoft.Terrain.Water
                 OutputKey = _outputKey.ToString()
             });
             _foam.Release();
+            // The wave fields are not handed over: the next domain builds them again (AdoptAfterReload, PrepareCamera).
+            // Their DontSave textures outlive the domain, so without the release each script reload leaked them
+            // (Kubera World 12-07: 295 textures, 1.5 GB GPU and 3.1 GB RAM after a day of reloads).
+            _shoreWaveField.Release();
+            _plungeWaveField.Release();
+            _plungeWaveInputs = default;
             return true;
 #else
             return false;

@@ -1,0 +1,103 @@
+// Builds the color pyramid of the water screen-space reflections. As in Unreal, the reflection reads the anti-aliased
+// color of the previous frame (the temporal anti-aliasing history), moved to the current frame with the camera motion:
+// each texel finds its surface with the current depth and reads the history where that surface was in the previous
+// frame. Where the history has no value (first frame, no temporal anti-aliasing, off screen), the texel reads the
+// opaque color of the current frame. Level 0 has half the camera resolution. Each next level is a blurred half-size copy
+// of the level before it, so rough or far reflections read a level that matches their cone. All taps are averaged
+// with weights 1 / (1 + luminance), so a single bright pixel cannot become a bright spot in the coarser levels.
+#pragma kernel Reproject
+#pragma kernel Downsample
+#pragma target 4.5
+
+#include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Common.hlsl"
+#include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Color.hlsl"
+
+Texture2D<float4> _History;
+Texture2D<float4> _Opaque;
+Texture2D<float> _Depth;
+Texture2D<float4> _Source;
+RWTexture2D<float4> _Destination;
+SamplerState sampler_LinearClamp;
+
+// Current frame: clip space to world space, without jitter. Previous frame (the history): world space to clip space.
+float4x4 _InverseViewProjection;
+float4x4 _PreviousViewProjection;
+// xy: destination size. zw: camera depth size (Reproject) or source level size (Downsample). In texels.
+int4 _ColorSize;
+int _SourceMip;
+// 1 = the history and the previous matrix are valid.
+int _HistoryValid;
+
+float KarisWeight(float3 color)
+{
+    return rcp(1 + Luminance(color));
+}
+
+// Four bilinear taps around the center, one source texel away diagonally: a 4 x 4 texel average.
+float3 FilteredColor(Texture2D<float4> source, float2 uv, float2 texel, float lod)
+{
+    float3 sum = 0;
+    float weight = 0;
+    [unroll] for (int i = 0; i < 4; i++)
+    {
+        float2 offset = float2(i & 1 ? 1 : -1, i & 2 ? 1 : -1) * texel;
+        float3 color = source.SampleLevel(sampler_LinearClamp, uv + offset, lod).rgb;
+        float w = KarisWeight(color);
+        sum += color * w;
+        weight += w;
+    }
+    return sum / weight;
+}
+
+[numthreads(8, 8, 1)]
+void Reproject(uint3 id : SV_DispatchThreadID)
+{
+    int2 texel = (int2)id.xy;
+    if (any(texel >= _ColorSize.xy)) return;
+
+    float2 uv = (texel + 0.5) / _ColorSize.xy;
+    float2 depthTexel = 1.0 / _ColorSize.zw;
+    float3 color = 0;
+    bool fromHistory = false;
+    [branch] if (_HistoryValid != 0)
+    {
+        // The closest of the 2 x 2 depth texels keeps thin objects in front of the sky.
+        int2 depthCell = min(texel * 2, _ColorSize.zw - 2);
+        float4 depths = float4(_Depth.Load(int3(depthCell, 0)), _Depth.Load(int3(depthCell + int2(1, 0), 0)),
+            _Depth.Load(int3(depthCell + int2(0, 1), 0)), _Depth.Load(int3(depthCell + int2(1, 1), 0)));
+        #if UNITY_REVERSED_Z
+        float depth = max(max(depths.x, depths.y), max(depths.z, depths.w));
+        #else
+        float depth = min(min(depths.x, depths.y), min(depths.z, depths.w));
+        #endif
+        float3 positionWS = ComputeWorldSpacePosition(uv, depth, _InverseViewProjection);
+        float4 previousCS = mul(_PreviousViewProjection, float4(positionWS, 1));
+        float2 previousUV = previousCS.xy / previousCS.w * 0.5 + 0.5;
+        #if UNITY_UV_STARTS_AT_TOP
+        previousUV.y = 1 - previousUV.y;
+        #endif
+        // The history has the camera resolution: the taps are half a camera texel from the center.
+        if (previousCS.w > 0 && all(previousUV > depthTexel) && all(previousUV < 1 - depthTexel))
+        {
+            color = FilteredColor(_History, previousUV, 0.5 * depthTexel, 0);
+            fromHistory = true;
+        }
+    }
+    if (!fromHistory)
+    {
+        color = _Opaque.SampleLevel(sampler_LinearClamp, uv, 0).rgb;
+    }
+    // No negative or invalid values from the history reach the reflection.
+    _Destination[texel] = float4(max(color, 0), 1);
+}
+
+[numthreads(8, 8, 1)]
+void Downsample(uint3 id : SV_DispatchThreadID)
+{
+    int2 texel = (int2)id.xy;
+    if (any(texel >= _ColorSize.xy)) return;
+
+    float2 uv = (texel + 0.5) / _ColorSize.xy;
+    float2 sourceTexel = 1.0 / _ColorSize.zw;
+    _Destination[texel] = float4(FilteredColor(_Source, uv, sourceTexel, _SourceMip), 1);
+}

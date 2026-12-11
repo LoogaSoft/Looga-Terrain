@@ -390,7 +390,8 @@ namespace LoogaSoft.Terrain.Stamps
                 SetTile(tile, heights);
                 _rowsLeft = CountCandidateRows(tile, modifiers);
                 RenderPathMasks(tile, pathClears, maskSize, out placementMask, out objectMask);
-                clearMap = RenderClearMap(tile, modifiers, false, data.alphamapResolution, layers);
+                clearMap = RenderClearMap(tile, modifiers, false, TextureStampEvaluator.ControlResolution(tile.Terrain),
+                    layers);
                 detailClearMap = RenderClearMap(tile, modifiers, true, data.detailResolution, layers);
                 var masks = new PathMasks { Placement = placementMask, Objects = objectMask };
                 // The clear layers count the clears of each kind that come before the stamp.
@@ -454,7 +455,7 @@ namespace LoogaSoft.Terrain.Stamps
             try
             {
                 SetTile(tile, heights);
-                return RenderClearMap(tile, modifiers, false, tile.Terrain.terrainData.alphamapResolution, null);
+                return RenderClearMap(tile, modifiers, false, TextureStampEvaluator.ControlResolution(tile.Terrain), null);
             }
             finally
             {
@@ -771,7 +772,8 @@ namespace LoogaSoft.Terrain.Stamps
         // The base radius of the ground fit in prefab units, or 0 when the prototype has no ground fit.
         private float GroundFitRadius(ObjectPrototype prototype)
         {
-            if (prototype.GroundFit <= 0f || !prototype.Prefab) return 0f;
+            // HasPrefab does not load the prefab: an explicit radius needs no prefab data.
+            if (prototype.GroundFit <= 0f || !prototype.HasPrefab) return 0f;
             if (prototype.GroundFitRadius > 0f) return prototype.GroundFitRadius;
             if (!_baseRadii.TryGetValue(prototype.Prefab, out float radius))
             {

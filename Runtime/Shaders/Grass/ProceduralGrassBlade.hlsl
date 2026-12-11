@@ -10,7 +10,8 @@ StructuredBuffer<GrassType> _GrassTypes;
 StructuredBuffer<uint> _GrassCounters;
 float4 _GrassDrawParameters; // World size of one pixel per meter, minimum pixels, view widening, far offset.
 float4 _GrassDrawParameters2; // Level of detail distance, thin blade smoothing, sway coherence, minimum screen width.
-float4 _GrassDrawParameters3; // Thin blade smoothing height, unused, unused, unused.
+float4 _GrassDrawParameters3; // Thin blade smoothing height, world size of one screen pixel per meter, far average start, far average end.
+float4 _GrassDrawParameters4; // 1 when far blades take the color of the local type mix, unused, unused, unused.
 int _GrassLevel;
 
 // One vertex of a blade strip.
@@ -156,7 +157,8 @@ GrassBladeVertex GrassBuildVertex(GrassBlade blade, GrassType type, uint vertex,
     }
     // Blades only a few pixels wide cannot show their rounding, vein and gloss stripe. Those details then
     // change from pixel to pixel as the blade moves, so they fade out like the mip levels of a texture.
-    float bladePixels = blade.shape.z / max(_GrassDrawParameters.x * cameraDistance, 1e-5);
+    // Screen pixels, not the reference pixels of the minimum widths: the fade follows the real pixel size.
+    float bladePixels = blade.shape.z / max(_GrassDrawParameters3.y * cameraDistance, 1e-5);
     float detail = saturate((bladePixels - 1.0) / 3.0);
 
     GrassBladeVertex output;
@@ -187,5 +189,12 @@ float4 GrassClipPosition(float3 positionWS, GrassBlade blade)
         positionWS += toCamera * (pull / max(cameraDistance, 1e-4));
     }
     return TransformWorldToHClip(positionWS);
+}
+
+// Share of the far average at a camera distance: 0 before the far average start, 1 after the end, 0 when it is off.
+half GrassFarAverage(float cameraDistance)
+{
+    return _GrassDrawParameters3.w > _GrassDrawParameters3.z
+        ? (half)smoothstep(_GrassDrawParameters3.z, _GrassDrawParameters3.w, cameraDistance) : 0.0h;
 }
 #endif

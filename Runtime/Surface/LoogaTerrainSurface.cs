@@ -142,12 +142,25 @@ namespace LoogaSoft.Terrain.Surface
             [Tooltip("Height steps at a low view angle. A view from above uses fewer steps.")]
             [Range(4, 32)]
             [SerializeField] private int _maxSteps = 12;
+            [Tooltip("Strength of the shadow that the texture relief casts on itself in the main light. 0 turns it off.")]
+            [Range(0f, 1f)]
+            [SerializeField] private float _shadowStrength = 1f;
+            [Tooltip("Height steps of the shadow ray toward the main light.")]
+            [Range(2, 16)]
+            [SerializeField] private int _shadowSteps = 6;
+            [Tooltip("Rise of the relief above the shadow ray, as a fraction of the depth, that gives a full shadow. " +
+                "A larger value gives softer shadows.")]
+            [Range(0.01f, 1f)]
+            [SerializeField] private float _shadowSoftness = 0.25f;
 
             public bool Enabled { get => _enabled; set => _enabled = value; }
             public float Depth { get => _depth; set => _depth = Mathf.Clamp(value, 0f, 0.5f); }
             public float FadeStart { get => _fadeStart; set => _fadeStart = Mathf.Max(0f, value); }
             public float FadeEnd { get => _fadeEnd; set => _fadeEnd = Mathf.Max(0f, value); }
             public int MaxSteps { get => _maxSteps; set => _maxSteps = Mathf.Clamp(value, 4, 32); }
+            public float ShadowStrength { get => _shadowStrength; set => _shadowStrength = Mathf.Clamp01(value); }
+            public int ShadowSteps { get => _shadowSteps; set => _shadowSteps = Mathf.Clamp(value, 2, 16); }
+            public float ShadowSoftness { get => _shadowSoftness; set => _shadowSoftness = Mathf.Clamp(value, 0.01f, 1f); }
             public bool IsActive => _enabled && _depth > 0f;
         }
 
@@ -942,6 +955,7 @@ namespace LoogaSoft.Terrain.Surface
         private static readonly int TriplanarId = Shader.PropertyToID("_LoogaTriplanar");
         private static readonly int Triplanar2Id = Shader.PropertyToID("_LoogaTriplanar2");
         private static readonly int ParallaxId = Shader.PropertyToID("_LoogaParallax");
+        private static readonly int ParallaxShadowId = Shader.PropertyToID("_LoogaParallaxShadow");
         private static readonly int FarDetailId = Shader.PropertyToID("_LoogaFarDetail");
         private static readonly int FarStrataId = Shader.PropertyToID("_LoogaFarStrata");
         private static readonly int FarCurvatureId = Shader.PropertyToID("_LoogaFarCurvature");
@@ -1633,6 +1647,8 @@ namespace LoogaSoft.Terrain.Surface
             ParallaxSettings parallax = Parallax;
             material.SetVector(ParallaxId, new Vector4(parallax.IsActive ? parallax.Depth : 0f, parallax.FadeStart,
                 Mathf.Max(parallax.FadeEnd, parallax.FadeStart + 0.01f), parallax.MaxSteps));
+            material.SetVector(ParallaxShadowId, new Vector4(parallax.IsActive ? parallax.ShadowStrength : 0f,
+                parallax.ShadowSteps, parallax.ShadowSoftness, 0f));
             ApplyFarDetail(material);
             ApplyFields(material);
             foreach ((int id, Vector4 value) in CoverValues())

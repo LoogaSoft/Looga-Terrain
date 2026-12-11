@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using LoogaSoft.Terrain.Stamps;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using Debug = UnityEngine.Debug;
 using Object = UnityEngine.Object;
@@ -17,6 +18,9 @@ namespace LoogaSoft.Terrain.Surface.Editor
     /// up-to-date arrays, and it starts a background build for out-of-date arrays when the surface has Auto Rebuild on.
     /// A build runs one layer per editor update, shows its progress in the status bar and can be cancelled. It does not
     /// run in play mode, during compilation or a player build, or while a stamp world updates the terrain.
+    /// Only loaded surfaces are checked: the surfaces of the open scenes and of an open inspector. An opened scene and an
+    /// inspector queue theirs. A check of every surface in the project would load the arrays and source textures of
+    /// surfaces that nothing draws (Kubera World: test and mockup surfaces, about 0.3 GB), and keep them loaded.
     /// </summary>
     [InitializeOnLoad]
     public static class LoogaTerrainSurfaceAutoBuild
@@ -53,6 +57,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 if (state == PlayModeStateChange.EnteredEditMode) QueueAll();
             };
             EditorApplication.quitting += () => StopRun("The editor closed.");
+            EditorSceneManager.sceneOpened += (_, _) => QueueAll();
         }
 
         /// <summary>Queues a check of one surface.</summary>
@@ -65,7 +70,18 @@ namespace LoogaSoft.Terrain.Surface.Editor
             _checkTime = EditorApplication.timeSinceStartup + CheckDelay;
         }
 
-        /// <summary>Queues a check of every surface in the project.</summary>
+        /// <summary>
+        /// Queues a check of a surface that was not loaded at the last check, for example one that an inspector loaded.
+        /// Unlike <see cref="Queue"/>, a failed build stays failed.
+        /// </summary>
+        internal static void QueueLoaded(LoogaTerrainSurface surface)
+        {
+            if (!surface || !EditorUtility.IsPersistent(surface)) return;
+            Pending.Add(surface);
+            _checkTime = EditorApplication.timeSinceStartup + CheckDelay;
+        }
+
+        /// <summary>Queues a check of every loaded surface.</summary>
         public static void QueueAll()
         {
             _checkAll = true;
@@ -150,10 +166,9 @@ namespace LoogaSoft.Terrain.Surface.Editor
             if (_checkAll)
             {
                 _checkAll = false;
-                foreach (string guid in AssetDatabase.FindAssets("t:" + nameof(LoogaTerrainSurface)))
+                foreach (LoogaTerrainSurface surface in LoadedSurfaces())
                 {
-                    var surface = AssetDatabase.LoadAssetAtPath<LoogaTerrainSurface>(AssetDatabase.GUIDToAssetPath(guid));
-                    if (surface && !surfaces.Contains(surface)) surfaces.Add(surface);
+                    if (!surfaces.Contains(surface)) surfaces.Add(surface);
                 }
             }
             foreach (LoogaTerrainSurface surface in surfaces)
@@ -323,6 +338,17 @@ namespace LoogaSoft.Terrain.Surface.Editor
         {
             Failed.Clear();
         }
+
+        /// <summary>The loaded surface assets. The search does not load a surface.</summary>
+        internal static List<LoogaTerrainSurface> LoadedSurfaces()
+        {
+            var surfaces = new List<LoogaTerrainSurface>();
+            foreach (LoogaTerrainSurface surface in Resources.FindObjectsOfTypeAll<LoogaTerrainSurface>())
+            {
+                if (surface && EditorUtility.IsPersistent(surface)) surfaces.Add(surface);
+            }
+            return surfaces;
+        }
     }
 
     /// <summary>
@@ -361,14 +387,23 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 string surfacePath = AssetDatabase.GUIDToAssetPath(guid);
                 surfaces[surfacePath] = new HashSet<string>(AssetDatabase.GetDependencies(surfacePath, true));
             }
+            // Only loaded surfaces are queued: a surface that is not loaded is checked when a scene or an inspector
+            // loads it.
+            var loaded = new Dictionary<string, LoogaTerrainSurface>();
+            foreach (LoogaTerrainSurface surface in LoogaTerrainSurfaceAutoBuild.LoadedSurfaces())
+            {
+                loaded[AssetDatabase.GetAssetPath(surface)] = surface;
+            }
             foreach (KeyValuePair<string, HashSet<string>> surface in surfaces)
             {
                 bool reads = Dependencies.TryGetValue(surface.Key, out HashSet<string> earlier) &&
                     earlier.Overlaps(changed) || surface.Value.Overlaps(changed);
                 if (!checkAll && !reads) continue;
 
-                var asset = AssetDatabase.LoadAssetAtPath<LoogaTerrainSurface>(surface.Key);
-                LoogaTerrainSurfaceAutoBuild.Queue(asset);
+                if (loaded.TryGetValue(surface.Key, out LoogaTerrainSurface asset))
+                {
+                    LoogaTerrainSurfaceAutoBuild.Queue(asset);
+                }
             }
             Dependencies.Clear();
             foreach (KeyValuePair<string, HashSet<string>> surface in surfaces)

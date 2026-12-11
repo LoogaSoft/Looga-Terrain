@@ -57,6 +57,8 @@ CBUFFER_START(UnityPerMaterial)
     float4 _LoogaTriplanar2;         // x mode (0 plain, 1 height blended), y height blend contrast, z face normal
                                      // threshold (1 - cos, 1 = off), w face normal blend range
     float4 _LoogaParallax;           // x depth in meters (0 = off), y fade start, z fade end distance, w maximum steps
+    float4 _LoogaParallaxShadow;     // x main light self-shadow strength (0 = off), y steps toward the light,
+                                     // z softness as a fraction of the depth
     // World colour tint. A strength of 0 or a blend mode of 0 turns it off.
     float4 _LoogaWorldColor;         // x near strength, y far strength, z fade start, w fade end distance
     float4 _LoogaWorldColor2;        // x blend mode (0 off, 1 multiply x2, 2 overlay, 3 cross-fade), y cosine of the

@@ -9,9 +9,13 @@ using UnityEngine.Rendering.Universal;
 namespace LoogaSoft.Terrain.Water
 {
     /// <summary>
-    /// Gives the Looga water shader screen-space reflections. The feature builds a closest-depth pyramid after the
-    /// opaque objects. The water traces one reflection ray for each pixel through the pyramid. Where the ray leaves
-    /// the screen or finds nothing, the water uses the reflection probes and the sky. It also draws the soft depth
+    /// Gives the Looga water shader screen-space reflections. After the opaque objects the feature builds a
+    /// closest-depth pyramid and a color pyramid. As in Unreal, the color is the anti-aliased color of the previous
+    /// frame (the temporal anti-aliasing history), moved to the current frame with the camera motion. Then a pass of
+    /// its own (as in Unreal and KWS) draws the depth of the water surfaces and traces one flat-mirror reflection ray
+    /// for each half-resolution texel of water into a reflection texture with mip levels. The water shader reads that
+    /// texture at its screen position moved by the ripples. Where nothing is hit, the water uses the reflection probes
+    /// and the sky. It also draws the soft depth
     /// (_LoogaSoftDepth): the depth of passes with the LightMode tag LoogaSoftDepth, such as the jets of a fall sheet
     /// (Looga/Water fall mode), before the transparent objects. Looga/Water Mist fades out in front of it. With Surface
     /// Depth on, the transparent objects after the water read a camera depth texture with the water surfaces in it,
@@ -19,13 +23,41 @@ namespace LoogaSoft.Terrain.Water
     /// </summary>
     public sealed class LoogaWaterReflectionFeature : ScriptableRendererFeature
     {
+        // CommandBuffer.SetComputeIntParams with separate values allocates an array for each call (each pass, each
+        // frame). The command buffer copies the values, so one array serves every call (all are int4 variables).
+        private static readonly int[] Ints4 = new int[4];
+
+        private static void SetInts(CommandBuffer cmd, ComputeShader shader, int id, int x, int y, int z, int w)
+        {
+            Ints4[0] = x;
+            Ints4[1] = y;
+            Ints4[2] = z;
+            Ints4[3] = w;
+            cmd.SetComputeIntParams(shader, id, Ints4);
+        }
+
         private const string ComputeName = "LoogaWaterDepthPyramid";
+        private const string ColorComputeName = "LoogaWaterReflectionColor";
+        private const string TraceComputeName = "LoogaWaterReflectionTrace";
+        // Mip levels of the reflection texture (level 0 = half the camera resolution).
+        private const int ReflectionLevels = 5;
+        // Level 0 has half the camera resolution. Level 4 (1/32) is wider than any water reflection cone needs.
+        private const int ColorLevels = 5;
         // Level 0 is the camera depth texture. Coarser levels than 7 skip too much detail and save few steps.
         private const int MaximumLevels = 8;
 
         private static readonly int PyramidId = Shader.PropertyToID("_LoogaWaterHiZ");
         private static readonly int PyramidSizeId = Shader.PropertyToID("_LoogaWaterHiZSize");
         private static readonly int ReflectionId = Shader.PropertyToID("_LoogaWaterReflection");
+        private static readonly int ColorId = Shader.PropertyToID("_LoogaWaterReflectionColor");
+        private static readonly int ColorParamsId = Shader.PropertyToID("_LoogaWaterReflectionColorParams");
+        private static readonly int HistoryId = Shader.PropertyToID("_History");
+        private static readonly int OpaqueId = Shader.PropertyToID("_Opaque");
+        private static readonly int DepthId = Shader.PropertyToID("_Depth");
+        private static readonly int InverseViewProjectionId = Shader.PropertyToID("_InverseViewProjection");
+        private static readonly int PreviousViewProjectionId = Shader.PropertyToID("_PreviousViewProjection");
+        private static readonly int ColorSizeId = Shader.PropertyToID("_ColorSize");
+        private static readonly int HistoryValidId = Shader.PropertyToID("_HistoryValid");
         private static readonly int SourceId = Shader.PropertyToID("_Source");
         private static readonly int DestinationId = Shader.PropertyToID("_Destination");
         private static readonly int ReductionSizeId = Shader.PropertyToID("_ReductionSize");
@@ -36,10 +68,37 @@ namespace LoogaSoft.Terrain.Water
         private static readonly int CameraDepthId = Shader.PropertyToID("_CameraDepthTexture");
         private static readonly int OpaqueDepthId = Shader.PropertyToID("_LoogaOpaqueDepth");
         private static readonly int OpaqueDepthOnId = Shader.PropertyToID("_LoogaOpaqueDepthOn");
+        private static readonly int ScreenReflectionId = Shader.PropertyToID("_LoogaWaterSsr");
+        private static readonly int ScreenReflectionParamsId = Shader.PropertyToID("_LoogaWaterSsrParams");
+        private static readonly int ReflectionDepthPassId = Shader.PropertyToID("_LoogaWaterReflectionDepthPass");
+        private static readonly int WaterDepthId = Shader.PropertyToID("_WaterDepth");
+        private static readonly int SceneDepthId = Shader.PropertyToID("_SceneDepth");
+        private static readonly int HiZId = Shader.PropertyToID("_HiZ");
+        private static readonly int TraceColorId = Shader.PropertyToID("_Color");
+        private static readonly int ViewProjectionId = Shader.PropertyToID("_ViewProjection");
+        private static readonly int ViewId = Shader.PropertyToID("_View");
+        private static readonly int CameraPositionId = Shader.PropertyToID("_CameraPosition");
+        private static readonly int ProjectionTermsId = Shader.PropertyToID("_ProjectionTerms");
+        private static readonly int HiZSizeId = Shader.PropertyToID("_HiZSize");
+        private static readonly int TraceId = Shader.PropertyToID("_Trace");
+        private static readonly int ColorLevelsId = Shader.PropertyToID("_ColorLevels");
+        private static readonly int SizeId = Shader.PropertyToID("_Size");
+        private static readonly int MotionId = Shader.PropertyToID("_Motion");
+        private static readonly int MotionInputId = Shader.PropertyToID("_MotionInput");
+        private static readonly int CurrentId = Shader.PropertyToID("_Current");
+        private static readonly int TraceHistoryId = Shader.PropertyToID("_History");
+        private static readonly int StableViewProjectionId = Shader.PropertyToID("_StableViewProjection");
+        private static readonly int TemporalId = Shader.PropertyToID("_Temporal");
+        // Share of the last frame in the resolved reflection (Unreal uses about this much for its SSR).
+        private const float HistoryWeight = 0.9f;
         private const string SurfaceDepthShaderName = "LoogaWaterSurfaceDepth";
 
         [Tooltip("Compute shader that builds the depth pyramid. Empty = the package shader.")]
         [SerializeField] private ComputeShader _depthPyramid;
+        [Tooltip("Compute shader that builds the reflection color pyramid. Empty = the package shader.")]
+        [SerializeField] private ComputeShader _colorPyramid;
+        [Tooltip("Compute shader that traces the reflection texture. Empty = the package shader.")]
+        [SerializeField] private ComputeShader _reflectionTrace;
 
         [Header("Screen-Space Reflections")]
         [Tooltip("Off = the water reflects only the reflection probes and the sky.")]
@@ -53,6 +112,10 @@ namespace LoogaSoft.Terrain.Water
         [SerializeField, Range(0.01f, 0.5f)] private float _edgeFade = 0.08f;
         [Tooltip("Maximum length of a reflection ray, in meters.")]
         [SerializeField, Min(1)] private float _maximumDistance = 2000;
+        [Tooltip("The reflection reads the anti-aliased color of the previous frame (temporal anti-aliasing " +
+                 "history), as in Unreal. Off, or without temporal anti-aliasing, it reads the opaque color of the " +
+                 "current frame, which has jagged edges.")]
+        [SerializeField] private bool _antiAliasedColor = true;
 
         [Header("Surface Depth")]
         [Tooltip("The transparent objects after the water read a camera depth texture with the water surfaces in it, " +
@@ -61,6 +124,8 @@ namespace LoogaSoft.Terrain.Water
         [SerializeField] private bool _surfaceDepth;
 
         private PyramidPass _pyramidPass;
+        private ColorPass _colorPass;
+        private TracePass _tracePass;
         private SoftDepthPass _softDepthPass;
         private SurfaceDepthPass _surfaceDepthPass;
         private Material _surfaceDepthMaterial;
@@ -76,6 +141,16 @@ namespace LoogaSoft.Terrain.Water
         }
 
         /// <summary>
+        /// The reflection reads the anti-aliased color of the previous frame. Off = the opaque color of the current
+        /// frame (both in the blurred pyramid).
+        /// </summary>
+        public bool AntiAliasedColor
+        {
+            get => _antiAliasedColor;
+            set => _antiAliasedColor = value;
+        }
+
+        /// <summary>
         /// Diagnostics. Times all transparent objects of game cameras on the GPU in the sampler
         /// "Looga Water.Transparents". The URP transparent pass gives no GPU time of its own.
         /// </summary>
@@ -85,6 +160,8 @@ namespace LoogaSoft.Terrain.Water
         public override void Create()
         {
             _pyramidPass = new PyramidPass();
+            _colorPass = new ColorPass();
+            _tracePass = new TracePass();
             _softDepthPass = new SoftDepthPass();
             _surfaceDepthPass = new SurfaceDepthPass();
             _resetPass = new ResetPass();
@@ -113,6 +190,20 @@ namespace LoogaSoft.Terrain.Water
                 _pyramidPass.Shader = shader;
                 _pyramidPass.Settings = new Vector4(_maximumSteps, _thickness, _edgeFade, _maximumDistance);
                 renderer.EnqueuePass(_pyramidPass);
+                ComputeShader colorShader = _colorPyramid ? _colorPyramid :
+                    Resources.Load<ComputeShader>(ColorComputeName);
+                ComputeShader traceShader = _reflectionTrace ? _reflectionTrace :
+                    Resources.Load<ComputeShader>(TraceComputeName);
+                if (colorShader && traceShader && RequireSurfaceDepthMaterial())
+                {
+                    _colorPass.Shader = colorShader;
+                    _colorPass.AntiAliasedColor = _antiAliasedColor;
+                    renderer.EnqueuePass(_colorPass);
+                    _tracePass.Shader = traceShader;
+                    _tracePass.DepthMaterial = _surfaceDepthMaterial;
+                    _tracePass.Settings = _pyramidPass.Settings;
+                    renderer.EnqueuePass(_tracePass);
+                }
             }
             // After the pyramid, which reads the opaque depth.
             if (_surfaceDepth && RequireSurfaceDepthMaterial())
@@ -191,6 +282,9 @@ namespace LoogaSoft.Terrain.Water
                 builder.UseTexture(depth, AccessFlags.Read);
                 builder.UseTexture(pyramid, AccessFlags.ReadWrite);
                 builder.SetGlobalTextureAfterPass(pyramid, PyramidId);
+                ReflectionFrameData shared = frame.GetOrCreate<ReflectionFrameData>();
+                shared.HiZ = pyramid;
+                shared.HiZLevels = levels;
                 builder.AllowGlobalStateModification(true);
                 builder.AllowPassCulling(false);
                 builder.SetRenderFunc(static (PassData pass, UnsafeGraphContext context) => Build(pass, context));
@@ -216,7 +310,7 @@ namespace LoogaSoft.Terrain.Water
                         cmd.SetComputeTextureParam(pass.Shader, pass.Kernel, SourceId, pass.Pyramid);
                     }
                     cmd.SetComputeIntParam(pass.Shader, SourceMipId, Mathf.Max(0, level - 2));
-                    cmd.SetComputeIntParams(pass.Shader, ReductionSizeId, sourceWidth, sourceHeight, width, height);
+                    SetInts(cmd, pass.Shader, ReductionSizeId, sourceWidth, sourceHeight, width, height);
                     cmd.SetComputeTextureParam(pass.Shader, pass.Kernel, DestinationId, pass.Pyramid, level - 1);
                     cmd.DispatchCompute(pass.Shader, pass.Kernel, (width + 7) / 8, (height + 7) / 8, 1);
                     sourceWidth = width;
@@ -236,6 +330,569 @@ namespace LoogaSoft.Terrain.Water
                 internal int Height;
                 internal int Levels;
                 internal Vector4 Settings;
+            }
+        }
+
+        // Builds the color pyramid that the water reflection reads (_LoogaWaterReflectionColor). Level 0 has half the
+        // camera resolution and holds the previous frame's anti-aliased color moved to the current frame; each next
+        // level is a blurred half-size copy. Runs after the depth pyramid, before the water draws.
+        private sealed class ColorPass : ScriptableRenderPass
+        {
+            internal ComputeShader Shader;
+            internal bool AntiAliasedColor;
+
+            public ColorPass()
+            {
+                renderPassEvent = RenderPassEvent.BeforeRenderingTransparents;
+                profilingSampler = new ProfilingSampler("Looga Water.Reflection Color");
+                ConfigureInput(ScriptableRenderPassInput.Depth | ScriptableRenderPassInput.Color);
+            }
+
+            public override void RecordRenderGraph(RenderGraph graph, ContextContainer frame)
+            {
+                UniversalResourceData resources = frame.Get<UniversalResourceData>();
+                UniversalCameraData camera = frame.Get<UniversalCameraData>();
+                TextureHandle depth = resources.cameraDepthTexture;
+                TextureHandle opaque = resources.cameraOpaqueTexture;
+                if (!depth.IsValid() || !opaque.IsValid()) return;
+
+                int width = camera.cameraTargetDescriptor.width;
+                int height = camera.cameraTargetDescriptor.height;
+                if (width < 4 || height < 4) return;
+
+                // The temporal anti-aliasing output has no jitter, so both frames use the matrices without jitter.
+                // The camera renders into intermediate textures (the opaque and depth copies), so the projection
+                // is the one for a render texture.
+                Matrix4x4 projection = GL.GetGPUProjectionMatrix(camera.camera.projectionMatrix, true);
+                Matrix4x4 viewProjection = projection * camera.GetViewMatrix();
+                Matrix4x4 previousViewProjection = viewProjection;
+                RTHandle history = AntiAliasedColor
+                    ? PreviousColor(camera, viewProjection, ref previousViewProjection) : null;
+
+                int colorWidth = Mathf.Max(1, width >> 1);
+                int colorHeight = Mathf.Max(1, height >> 1);
+                GraphicsFormat format = SystemInfo.IsFormatSupported(GraphicsFormat.B10G11R11_UFloatPack32,
+                    GraphicsFormatUsage.LoadStore) ? GraphicsFormat.B10G11R11_UFloatPack32
+                    : GraphicsFormat.R16G16B16A16_SFloat;
+                var description = new TextureDesc(colorWidth, colorHeight)
+                {
+                    format = format,
+                    enableRandomWrite = true,
+                    useMipMap = true,
+                    autoGenerateMips = false,
+                    filterMode = FilterMode.Trilinear,
+                    wrapMode = TextureWrapMode.Clamp,
+                    name = "Looga Water Reflection Color"
+                };
+                TextureHandle pyramid = graph.CreateTexture(description);
+                // A level is written to this texture and copied into the pyramid, so no pass reads and writes the
+                // same texture.
+                var levelDescription = new TextureDesc(Mathf.Max(1, colorWidth >> 1), Mathf.Max(1, colorHeight >> 1))
+                {
+                    format = format,
+                    enableRandomWrite = true,
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                    name = "Looga Water Reflection Color Level"
+                };
+                TextureHandle level = graph.CreateTexture(levelDescription);
+
+                using var builder = graph.AddUnsafePass("Looga Water.Reflection Color", out PassData data,
+                    profilingSampler);
+                data.Shader = Shader;
+                data.ReprojectKernel = Shader.FindKernel("Reproject");
+                data.DownsampleKernel = Shader.FindKernel("Downsample");
+                data.Depth = depth;
+                data.Opaque = opaque;
+                data.HistoryValid = history != null;
+                data.History = history != null ? graph.ImportTexture(history) : opaque;
+                data.Pyramid = pyramid;
+                data.Level = level;
+                data.DepthWidth = width;
+                data.DepthHeight = height;
+                data.Width = colorWidth;
+                data.Height = colorHeight;
+                data.Levels = Mathf.Min(ColorLevels,
+                    1 + Mathf.FloorToInt(Mathf.Log(Mathf.Min(colorWidth, colorHeight), 2)));
+                data.InverseViewProjection = viewProjection.inverse;
+                data.PreviousViewProjection = previousViewProjection;
+                builder.UseTexture(depth, AccessFlags.Read);
+                builder.UseTexture(opaque, AccessFlags.Read);
+                if (history != null) builder.UseTexture(data.History, AccessFlags.Read);
+                builder.UseTexture(pyramid, AccessFlags.ReadWrite);
+                builder.UseTexture(level, AccessFlags.ReadWrite);
+                builder.SetGlobalTextureAfterPass(pyramid, ColorId);
+                ReflectionFrameData shared = frame.GetOrCreate<ReflectionFrameData>();
+                shared.Color = pyramid;
+                shared.ColorLevels = data.Levels;
+                builder.AllowGlobalStateModification(true);
+                builder.AllowPassCulling(false);
+                builder.SetRenderFunc(static (PassData pass, UnsafeGraphContext context) => Build(pass, context));
+            }
+
+            // The temporal anti-aliasing history of the camera and the view projection of the frame it holds. Null
+            // where the camera has no history or the frame of the history is unknown.
+            private static RTHandle PreviousColor(UniversalCameraData camera, Matrix4x4 viewProjection,
+                ref Matrix4x4 previousViewProjection)
+            {
+                UniversalCameraHistory historyManager = camera.historyManager;
+                if (historyManager == null) return null;
+
+                historyManager.RequestAccess<ReflectionHistory>();
+                var matrices = historyManager.GetHistoryForWrite<ReflectionHistory>();
+                if (matrices == null) return null;
+
+                matrices.Record(Time.frameCount, viewProjection);
+                var taa = historyManager.GetHistoryForRead<TaaHistory>();
+                RTHandle texture = taa?.GetAccumulationTexture();
+                if (texture == null || !texture.rt) return null;
+
+                return matrices.TryGet(taa.GetAccumulationVersion(), out previousViewProjection) ? texture : null;
+            }
+
+            private static void Build(PassData pass, UnsafeGraphContext context)
+            {
+                CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(context.cmd);
+                ComputeShader shader = pass.Shader;
+                int kernel = pass.ReprojectKernel;
+                cmd.SetComputeMatrixParam(shader, InverseViewProjectionId, pass.InverseViewProjection);
+                cmd.SetComputeMatrixParam(shader, PreviousViewProjectionId, pass.PreviousViewProjection);
+                cmd.SetComputeIntParam(shader, HistoryValidId, pass.HistoryValid ? 1 : 0);
+                SetInts(cmd, shader, ColorSizeId, pass.Width, pass.Height, pass.DepthWidth,
+                    pass.DepthHeight);
+                cmd.SetComputeTextureParam(shader, kernel, HistoryId, pass.History);
+                cmd.SetComputeTextureParam(shader, kernel, OpaqueId, pass.Opaque);
+                cmd.SetComputeTextureParam(shader, kernel, DepthId, pass.Depth);
+                cmd.SetComputeTextureParam(shader, kernel, DestinationId, pass.Pyramid, 0);
+                cmd.DispatchCompute(shader, kernel, (pass.Width + 7) / 8, (pass.Height + 7) / 8, 1);
+
+                kernel = pass.DownsampleKernel;
+                int sourceWidth = pass.Width;
+                int sourceHeight = pass.Height;
+                for (int level = 1; level < pass.Levels; level++)
+                {
+                    int width = Mathf.Max(1, sourceWidth >> 1);
+                    int height = Mathf.Max(1, sourceHeight >> 1);
+                    cmd.SetComputeTextureParam(shader, kernel, SourceId, pass.Pyramid);
+                    cmd.SetComputeIntParam(shader, SourceMipId, level - 1);
+                    SetInts(cmd, shader, ColorSizeId, width, height, sourceWidth, sourceHeight);
+                    cmd.SetComputeTextureParam(shader, kernel, DestinationId, pass.Level, 0);
+                    cmd.DispatchCompute(shader, kernel, (width + 7) / 8, (height + 7) / 8, 1);
+                    cmd.CopyTexture(pass.Level, 0, 0, 0, 0, width, height, pass.Pyramid, 0, level, 0, 0);
+                    sourceWidth = width;
+                    sourceHeight = height;
+                }
+                cmd.SetGlobalVector(ColorParamsId, new Vector4(pass.Levels, 1, pass.HistoryValid ? 1 : 0, 0));
+            }
+
+            private sealed class PassData
+            {
+                internal ComputeShader Shader;
+                internal int ReprojectKernel;
+                internal int DownsampleKernel;
+                internal TextureHandle Depth;
+                internal TextureHandle Opaque;
+                internal TextureHandle History;
+                internal bool HistoryValid;
+                internal TextureHandle Pyramid;
+                internal TextureHandle Level;
+                internal int DepthWidth;
+                internal int DepthHeight;
+                internal int Width;
+                internal int Height;
+                internal int Levels;
+                internal Matrix4x4 InverseViewProjection;
+                internal Matrix4x4 PreviousViewProjection;
+            }
+        }
+
+        // The textures that the reflection passes of one camera frame share.
+        private sealed class ReflectionFrameData : ContextItem
+        {
+            public TextureHandle HiZ;
+            public int HiZLevels;
+            public TextureHandle Color;
+            public int ColorLevels;
+
+            public override void Reset()
+            {
+                HiZ = TextureHandle.nullHandle;
+                Color = TextureHandle.nullHandle;
+                HiZLevels = 0;
+                ColorLevels = 0;
+            }
+        }
+
+        // Draws the depth of the water surfaces over the opaque depth, then traces one flat-mirror reflection ray for
+        // each half-resolution texel of water into the reflection texture (_LoogaWaterSsr) and builds its mip levels.
+        private sealed class TracePass : ScriptableRenderPass
+        {
+            internal ComputeShader Shader;
+            internal Material DepthMaterial;
+            internal Vector4 Settings;
+            private readonly ShaderTagId _depthTag;
+
+            public TracePass()
+            {
+                _depthTag = new ShaderTagId("LoogaWaterDepth");
+                renderPassEvent = RenderPassEvent.BeforeRenderingTransparents;
+                profilingSampler = new ProfilingSampler("Looga Water.Reflection Trace");
+                ConfigureInput(ScriptableRenderPassInput.Depth);
+            }
+
+            public override void RecordRenderGraph(RenderGraph graph, ContextContainer frame)
+            {
+                if (!frame.Contains<ReflectionFrameData>()) return;
+                ReflectionFrameData shared = frame.Get<ReflectionFrameData>();
+                if (!shared.HiZ.IsValid() || !shared.Color.IsValid() || !DepthMaterial) return;
+
+                UniversalResourceData resources = frame.Get<UniversalResourceData>();
+                UniversalCameraData camera = frame.Get<UniversalCameraData>();
+                UniversalRenderingData rendering = frame.Get<UniversalRenderingData>();
+                TextureHandle sceneDepth = resources.cameraDepthTexture;
+                if (!sceneDepth.IsValid()) return;
+
+                int width = camera.cameraTargetDescriptor.width;
+                int height = camera.cameraTargetDescriptor.height;
+                TextureHandle waterDepth = RecordWaterDepth(graph, camera, rendering, sceneDepth, width, height);
+
+                int reflectionWidth = Mathf.Max(1, width >> 1);
+                int reflectionHeight = Mathf.Max(1, height >> 1);
+                var description = new TextureDesc(reflectionWidth, reflectionHeight)
+                {
+                    format = GraphicsFormat.R16G16B16A16_SFloat,
+                    enableRandomWrite = true,
+                    useMipMap = true,
+                    autoGenerateMips = false,
+                    filterMode = FilterMode.Trilinear,
+                    wrapMode = TextureWrapMode.Clamp,
+                    name = "Looga Water Reflection"
+                };
+                TextureHandle reflection = graph.CreateTexture(description);
+                // A level is written here and copied into the reflection texture, so no pass reads and writes the
+                // same texture.
+                var levelDescription = new TextureDesc(Mathf.Max(1, reflectionWidth >> 1),
+                    Mathf.Max(1, reflectionHeight >> 1))
+                {
+                    format = GraphicsFormat.R16G16B16A16_SFloat,
+                    enableRandomWrite = true,
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                    name = "Looga Water Reflection Level"
+                };
+                TextureHandle level = graph.CreateTexture(levelDescription);
+                // The trace of this frame and the screen position of each texel in the last frame.
+                var currentDescription = new TextureDesc(reflectionWidth, reflectionHeight)
+                {
+                    format = GraphicsFormat.R16G16B16A16_SFloat,
+                    enableRandomWrite = true,
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                    name = "Looga Water Reflection Current"
+                };
+                TextureHandle current = graph.CreateTexture(currentDescription);
+                var motionDescription = new TextureDesc(reflectionWidth, reflectionHeight)
+                {
+                    format = GraphicsFormat.R16G16_SFloat,
+                    enableRandomWrite = true,
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                    name = "Looga Water Reflection Motion"
+                };
+                TextureHandle motion = graph.CreateTexture(motionDescription);
+
+                // The trace uses the jittered matrices, as the depth textures do. The reprojection uses the matrices
+                // without jitter.
+                Matrix4x4 projection = GL.GetGPUProjectionMatrix(camera.GetProjectionMatrix(), true);
+                Matrix4x4 view = camera.GetViewMatrix();
+                Matrix4x4 viewProjection = projection * view;
+                Matrix4x4 stableViewProjection =
+                    GL.GetGPUProjectionMatrix(camera.camera.projectionMatrix, true) * view;
+                TraceHistory history = GetHistory(camera);
+                RTHandle historyTexture = history?.Require(reflectionWidth, reflectionHeight);
+                bool historyValid = history != null && history.Valid;
+                Matrix4x4 previousViewProjection = historyValid ? history.ViewProjection : stableViewProjection;
+                if (history != null)
+                {
+                    history.ViewProjection = stableViewProjection;
+                    history.Valid = true;
+                }
+
+                using var builder = graph.AddUnsafePass("Looga Water.Reflection Trace", out TraceData data,
+                    profilingSampler);
+                data.Shader = Shader;
+                data.TraceKernel = Shader.FindKernel("Trace");
+                data.DownsampleKernel = Shader.FindKernel("Downsample");
+                data.ResolveKernel = Shader.FindKernel("Resolve");
+                data.WaterDepth = waterDepth;
+                data.SceneDepth = sceneDepth;
+                data.HiZ = shared.HiZ;
+                data.Color = shared.Color;
+                data.Reflection = reflection;
+                data.Level = level;
+                data.Current = current;
+                data.Motion = motion;
+                data.HasHistory = historyTexture != null;
+                data.History = historyTexture != null ? graph.ImportTexture(historyTexture) : current;
+                data.HistoryValid = historyValid;
+                data.StableViewProjection = stableViewProjection;
+                data.PreviousViewProjection = previousViewProjection;
+                data.CameraWidth = width;
+                data.CameraHeight = height;
+                data.Width = reflectionWidth;
+                data.Height = reflectionHeight;
+                data.Levels = Mathf.Min(ReflectionLevels,
+                    1 + Mathf.FloorToInt(Mathf.Log(Mathf.Min(reflectionWidth, reflectionHeight), 2)));
+                data.ViewProjection = viewProjection;
+                data.InverseViewProjection = viewProjection.inverse;
+                data.View = view;
+                data.CameraPosition = camera.worldSpaceCameraPos;
+                data.ProjectionTerms = new Vector4(projection.m23, projection.m22, camera.camera.nearClipPlane,
+                    2f / (height * Mathf.Abs(projection.m11)));
+                data.HiZSize = new Vector4(width, height, shared.HiZLevels, 1);
+                data.Trace = Settings;
+                data.ColorLevels = shared.ColorLevels;
+                builder.UseTexture(waterDepth, AccessFlags.Read);
+                builder.UseTexture(sceneDepth, AccessFlags.Read);
+                builder.UseTexture(shared.HiZ, AccessFlags.Read);
+                builder.UseTexture(shared.Color, AccessFlags.Read);
+                builder.UseTexture(reflection, AccessFlags.ReadWrite);
+                builder.UseTexture(level, AccessFlags.ReadWrite);
+                builder.UseTexture(current, AccessFlags.ReadWrite);
+                builder.UseTexture(motion, AccessFlags.ReadWrite);
+                if (historyTexture != null) builder.UseTexture(data.History, AccessFlags.ReadWrite);
+                builder.SetGlobalTextureAfterPass(reflection, ScreenReflectionId);
+                builder.AllowGlobalStateModification(true);
+                builder.AllowPassCulling(false);
+                builder.SetRenderFunc(static (TraceData pass, UnsafeGraphContext context) => Trace(pass, context));
+            }
+
+            // The per-camera history of the resolved reflection. Null on the first frame of a camera.
+            private static TraceHistory GetHistory(UniversalCameraData camera)
+            {
+                UniversalCameraHistory historyManager = camera.historyManager;
+                if (historyManager == null) return null;
+
+                historyManager.RequestAccess<TraceHistory>();
+                return historyManager.GetHistoryForWrite<TraceHistory>();
+            }
+
+            // The opaque depth with the water surfaces drawn over it (pass LoogaWaterDepth of Looga/Water). The fall
+            // sheets do not draw (_LoogaWaterReflectionDepthPass): they have no screen-space reflection.
+            private TextureHandle RecordWaterDepth(RenderGraph graph, UniversalCameraData camera,
+                UniversalRenderingData rendering, TextureHandle sceneDepth, int width, int height)
+            {
+                var description = new TextureDesc(width, height)
+                {
+                    depthBufferBits = DepthBits.Depth32,
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                    clearBuffer = false,
+                    name = "Looga Water Reflection Depth"
+                };
+                TextureHandle waterDepth = graph.CreateTexture(description);
+                var listDescription = new RendererListDesc(_depthTag, rendering.cullResults, camera.camera)
+                {
+                    renderQueueRange = RenderQueueRange.all,
+                    sortingCriteria = SortingCriteria.CommonOpaque
+                };
+                RendererListHandle list = graph.CreateRendererList(listDescription);
+
+                using var builder = graph.AddRasterRenderPass("Looga Water.Reflection Depth", out DepthData data,
+                    profilingSampler);
+                data.Material = DepthMaterial;
+                data.OpaqueDepth = sceneDepth;
+                data.List = list;
+                builder.UseTexture(sceneDepth, AccessFlags.Read);
+                builder.UseRendererList(list);
+                builder.SetRenderAttachmentDepth(waterDepth, AccessFlags.Write);
+                builder.AllowGlobalStateModification(true);
+                builder.AllowPassCulling(false);
+                builder.SetRenderFunc(static (DepthData pass, RasterGraphContext context) =>
+                {
+                    context.cmd.SetGlobalTexture(OpaqueDepthId, pass.OpaqueDepth);
+                    context.cmd.SetGlobalFloat(ReflectionDepthPassId, 1f);
+                    context.cmd.DrawProcedural(Matrix4x4.identity, pass.Material, 0, MeshTopology.Triangles, 3);
+                    context.cmd.DrawRendererList(pass.List);
+                    context.cmd.SetGlobalFloat(ReflectionDepthPassId, 0f);
+                });
+                return waterDepth;
+            }
+
+            private static void Trace(TraceData pass, UnsafeGraphContext context)
+            {
+                CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(context.cmd);
+                ComputeShader shader = pass.Shader;
+                int kernel = pass.TraceKernel;
+                cmd.SetComputeMatrixParam(shader, ViewProjectionId, pass.ViewProjection);
+                cmd.SetComputeMatrixParam(shader, InverseViewProjectionId, pass.InverseViewProjection);
+                cmd.SetComputeMatrixParam(shader, ViewId, pass.View);
+                cmd.SetComputeVectorParam(shader, CameraPositionId, pass.CameraPosition);
+                cmd.SetComputeVectorParam(shader, ProjectionTermsId, pass.ProjectionTerms);
+                cmd.SetComputeVectorParam(shader, HiZSizeId, pass.HiZSize);
+                cmd.SetComputeVectorParam(shader, TraceId, pass.Trace);
+                cmd.SetComputeVectorParam(shader, ColorLevelsId, new Vector4(pass.ColorLevels, 0, 0, 0));
+                SetInts(cmd, shader, SizeId, pass.Width, pass.Height, pass.CameraWidth, pass.CameraHeight);
+                cmd.SetComputeTextureParam(shader, kernel, WaterDepthId, pass.WaterDepth);
+                cmd.SetComputeTextureParam(shader, kernel, SceneDepthId, pass.SceneDepth);
+                cmd.SetComputeTextureParam(shader, kernel, HiZId, pass.HiZ);
+                cmd.SetComputeTextureParam(shader, kernel, TraceColorId, pass.Color);
+                cmd.SetComputeMatrixParam(shader, StableViewProjectionId, pass.StableViewProjection);
+                cmd.SetComputeMatrixParam(shader, PreviousViewProjectionId, pass.PreviousViewProjection);
+                cmd.SetComputeTextureParam(shader, kernel, DestinationId, pass.Current, 0);
+                cmd.SetComputeTextureParam(shader, kernel, MotionId, pass.Motion, 0);
+                cmd.DispatchCompute(shader, kernel, (pass.Width + 7) / 8, (pass.Height + 7) / 8, 1);
+
+                // Temporal accumulation into level 0, then the history for the next frame.
+                kernel = pass.ResolveKernel;
+                cmd.SetComputeVectorParam(shader, TemporalId,
+                    new Vector4(pass.HistoryValid ? 1 : 0, HistoryWeight, 0, 0));
+                cmd.SetComputeTextureParam(shader, kernel, CurrentId, pass.Current);
+                cmd.SetComputeTextureParam(shader, kernel, TraceHistoryId, pass.History);
+                cmd.SetComputeTextureParam(shader, kernel, MotionInputId, pass.Motion);
+                cmd.SetComputeTextureParam(shader, kernel, DestinationId, pass.Reflection, 0);
+                cmd.DispatchCompute(shader, kernel, (pass.Width + 7) / 8, (pass.Height + 7) / 8, 1);
+                if (pass.HasHistory)
+                {
+                    cmd.CopyTexture(pass.Reflection, 0, 0, pass.History, 0, 0);
+                }
+
+                kernel = pass.DownsampleKernel;
+                int sourceWidth = pass.Width;
+                int sourceHeight = pass.Height;
+                for (int level = 1; level < pass.Levels; level++)
+                {
+                    int width = Mathf.Max(1, sourceWidth >> 1);
+                    int height = Mathf.Max(1, sourceHeight >> 1);
+                    cmd.SetComputeTextureParam(shader, kernel, SourceId, pass.Reflection);
+                    cmd.SetComputeIntParam(shader, SourceMipId, level - 1);
+                    SetInts(cmd, shader, SizeId, width, height, sourceWidth, sourceHeight);
+                    cmd.SetComputeTextureParam(shader, kernel, DestinationId, pass.Level, 0);
+                    cmd.DispatchCompute(shader, kernel, (width + 7) / 8, (height + 7) / 8, 1);
+                    cmd.CopyTexture(pass.Level, 0, 0, 0, 0, width, height, pass.Reflection, 0, level, 0, 0);
+                    sourceWidth = width;
+                    sourceHeight = height;
+                }
+                cmd.SetGlobalVector(ScreenReflectionParamsId, new Vector4(pass.Levels, 1, pass.Width, pass.Height));
+            }
+
+            private sealed class DepthData
+            {
+                internal Material Material;
+                internal TextureHandle OpaqueDepth;
+                internal RendererListHandle List;
+            }
+
+            private sealed class TraceData
+            {
+                internal ComputeShader Shader;
+                internal int TraceKernel;
+                internal int DownsampleKernel;
+                internal int ResolveKernel;
+                internal TextureHandle WaterDepth;
+                internal TextureHandle SceneDepth;
+                internal TextureHandle HiZ;
+                internal TextureHandle Color;
+                internal TextureHandle Reflection;
+                internal TextureHandle Level;
+                internal TextureHandle Current;
+                internal TextureHandle Motion;
+                internal TextureHandle History;
+                internal bool HasHistory;
+                internal bool HistoryValid;
+                internal Matrix4x4 StableViewProjection;
+                internal Matrix4x4 PreviousViewProjection;
+                internal int CameraWidth;
+                internal int CameraHeight;
+                internal int Width;
+                internal int Height;
+                internal int Levels;
+                internal Matrix4x4 ViewProjection;
+                internal Matrix4x4 InverseViewProjection;
+                internal Matrix4x4 View;
+                internal Vector3 CameraPosition;
+                internal Vector4 ProjectionTerms;
+                internal Vector4 HiZSize;
+                internal Vector4 Trace;
+                internal int ColorLevels;
+            }
+        }
+
+        // The resolved reflection of the last frame of a camera (half resolution) and the view projection of that frame,
+        // for the temporal accumulation of the reflection trace.
+        private sealed class TraceHistory : CameraHistoryItem
+        {
+            private int _id;
+            private int _width;
+            private int _height;
+
+            internal Matrix4x4 ViewProjection;
+            // True once the texture holds a resolved reflection.
+            internal bool Valid;
+
+            public override void OnCreate(BufferedRTHandleSystem owner, uint typeId)
+            {
+                base.OnCreate(owner, typeId);
+                _id = MakeId(0);
+            }
+
+            public override void Reset()
+            {
+                ReleaseHistoryFrameRT(_id);
+                _width = 0;
+                _height = 0;
+                Valid = false;
+            }
+
+            // The history texture at this size. A new size starts without history.
+            internal RTHandle Require(int width, int height)
+            {
+                if (width != _width || height != _height)
+                {
+                    ReleaseHistoryFrameRT(_id);
+                    var description = new RenderTextureDescriptor(width, height, GraphicsFormat.R16G16B16A16_SFloat, 0)
+                    {
+                        enableRandomWrite = true
+                    };
+                    AllocHistoryFrameRT(_id, 1, ref description, "Looga Water Reflection History");
+                    _width = width;
+                    _height = height;
+                    Valid = false;
+                }
+                return GetCurrentFrameRT(_id);
+            }
+        }
+
+        // The view projection matrices of the last two frames of a camera, so the reflection can move the temporal
+        // anti-aliasing history (which holds one of these frames) to the current frame.
+        private sealed class ReflectionHistory : CameraHistoryItem
+        {
+            private Matrix4x4 _current;
+            private Matrix4x4 _previous;
+            private int _currentFrame = -1;
+            private int _previousFrame = -1;
+
+            public override void Reset()
+            {
+                _currentFrame = -1;
+                _previousFrame = -1;
+            }
+
+            internal void Record(int frame, Matrix4x4 viewProjection)
+            {
+                if (frame != _currentFrame)
+                {
+                    _previous = _current;
+                    _previousFrame = _currentFrame;
+                    _currentFrame = frame;
+                }
+                _current = viewProjection;
+            }
+
+            internal bool TryGet(int frame, out Matrix4x4 viewProjection)
+            {
+                viewProjection = frame == _currentFrame ? _current : _previous;
+                return frame >= 0 && (frame == _currentFrame || frame == _previousFrame);
             }
         }
 
@@ -398,6 +1055,8 @@ namespace LoogaSoft.Terrain.Water
                 builder.SetRenderFunc(static (PassData _, UnsafeGraphContext context) =>
                 {
                     context.cmd.SetGlobalVector(PyramidSizeId, Vector4.zero);
+                    context.cmd.SetGlobalVector(ColorParamsId, Vector4.zero);
+                    context.cmd.SetGlobalVector(ScreenReflectionParamsId, Vector4.zero);
                     context.cmd.SetGlobalFloat(SoftDepthOnId, 0f);
                     context.cmd.SetGlobalFloat(OpaqueDepthOnId, 0f);
                 });
