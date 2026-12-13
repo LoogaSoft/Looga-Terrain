@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Vegetation streams no longer turn their instance renderers off at the start of each update.
+  `InstanceRenderer.RenderingEnabled` now changes only when the stream's rendering state changes. Each change moves the
+  renderer's instances and ranges out of or into the virtual geometry sink, so the old off/on in every update re-added
+  all GPU-resident detail ranges each frame. In a Kubera World player this cost 4.6-13 ms of main thread, megabytes of
+  garbage per frame and cached shadow pages redrawn under every range.
 - `LoogaPaintedArea` keeps its mask in a binary scene data asset next to the scene (`ISceneDataOwner` of Looga
   Graphics Pro) instead of the scene file. In Kubera World the masks were 38 MB of the scene. The serialized field is
   now `_storedMask` (formerly `_mask`) and holds the mask only while it differs from the asset.

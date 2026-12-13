@@ -510,7 +510,10 @@ namespace LoogaSoft.Terrain.Instances
                 }
             }
             _pending.Sort(CellOrder);
-            _treeRenderer.RenderingEnabled = _detailRenderer.RenderingEnabled = false;
+            // RenderingEnabled changes only at the end of the update (IsRendering). A change moves every instance and
+            // range of the renderer out of or into the virtual geometry sink, so turning it off and on in each update
+            // re-added all detail ranges each frame (stage F 8f: +4.6-13 ms main thread, MB of garbage, cached shadow
+            // pages redrawn under every range).
             foreach (Cell cell in _pending)
             {
                 // GPU pages have no CPU work for each instance. The record and cell caps limit CPU staging only.
