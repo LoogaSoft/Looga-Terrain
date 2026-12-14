@@ -8,6 +8,8 @@
     "LoogaSoft.Instancing.Runtime",
     "LoogaSoft.Inspector.Editor",
     "Unity.Mathematics",
+    "Unity.Burst",
+    "Unity.Collections",
     "Unity.Splines"
   ],
   "includePlatforms": [

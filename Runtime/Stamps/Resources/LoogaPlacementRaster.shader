@@ -79,13 +79,15 @@ Shader "Hidden/Looga/PlacementRaster"
             ENDCG
         }
 
-        // Pass 1: object candidates. Each target texel is one candidate cell. The source is the Poisson disk.
+        // Pass 1: object candidates. Each target texel is one candidate cell. MicroVerse layout: the source is the
+        // Poisson disk. Blue Noise layout (LOOGA_BLUE_NOISE_LAYOUT): one candidate for each world cell of a window.
         Pass
         {
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
             #pragma target 5.0
+            #pragma multi_compile_local __ LOOGA_BLUE_NOISE_LAYOUT
 
             // Values must agree with PlacementEvaluator.PrototypeData.
             #define LOOGA_PROTOTYPE_DENSITY_BY_WEIGHT 1
@@ -124,6 +126,28 @@ Shader "Hidden/Looga/PlacementRaster"
             // 64 x 64 random values, point sampled with repeat.
             sampler2D _RandomTex;
 
+            #if defined(LOOGA_BLUE_NOISE_LAYOUT)
+            // The cell window (PlacementEvaluator.CellWindow): first cell, cells in a row, cell count, cell size in metres.
+            int _CellX;
+            int _CellZ;
+            int _CellsAcross;
+            int _CellCount;
+            float _CellSize;
+            // First candidate row of this pass, and the rows of the target.
+            int _FirstRow;
+            float _PassRows;
+            // World rectangle of the tile: x min, z min, x max, z max.
+            float4 _TileRect;
+            float _Looseness;
+            int _CellSeed;
+            // Rank map transform of the seed (PlacementRanks.Transform).
+            int _RankOffsetX;
+            int _RankOffsetZ;
+            int _RankSymmetry;
+            // R16 ranks, 256 x 256 (PlacementRanks.Size).
+            Texture2D<float> _RankMap;
+            #endif
+
             struct VertexInput
             {
                 float4 vertex : POSITION;
@@ -134,6 +158,10 @@ Shader "Hidden/Looga/PlacementRaster"
             {
                 float4 vertex : SV_POSITION;
                 float2 uv : TEXCOORD0;
+                #if defined(LOOGA_BLUE_NOISE_LAYOUT)
+                // UV of the target of this pass.
+                float2 localUv : TEXCOORD1;
+                #endif
             };
 
             struct CandidateOutput
@@ -148,8 +176,57 @@ Shader "Hidden/Looga/PlacementRaster"
                 FragmentInput output;
                 output.vertex = UnityObjectToClipPos(input.vertex);
                 output.uv = float2(input.uv.x, input.uv.y * _CandidateRows.y + _CandidateRows.x);
+                #if defined(LOOGA_BLUE_NOISE_LAYOUT)
+                output.localUv = input.uv;
+                #endif
                 return output;
             }
+
+            #if defined(LOOGA_BLUE_NOISE_LAYOUT)
+            // PCG4D hash (Jarzynski and Olano 2020).
+            uint4 Pcg4d(uint4 v)
+            {
+                v = v * 1664525u + 1013904223u;
+                v.x += v.y * v.w;
+                v.y += v.z * v.x;
+                v.z += v.x * v.y;
+                v.w += v.y * v.z;
+                v ^= v >> 16u;
+                v.x += v.y * v.w;
+                v.y += v.z * v.x;
+                v.z += v.x * v.y;
+                v.w += v.y * v.z;
+                return v;
+            }
+
+            // Four random values 0..1 of a world cell, as the PCG point seed: they depend only on the cell, the stamp
+            // seed and the stream, so an edit elsewhere does not change them.
+            float4 CellRandom(int2 cell, uint stream)
+            {
+                uint4 bits = Pcg4d(uint4(asuint(cell.x), asuint(cell.y), asuint(_CellSeed), stream));
+                return float4(bits >> 8) * (1.0 / 16777216.0);
+            }
+
+            // Rank of a world cell, 0..1. The weight keeps the cell when it reaches the rank.
+            float CellRank(int2 cell)
+            {
+                int2 texel = cell;
+                if (_RankSymmetry & 1)
+                {
+                    texel = texel.yx;
+                }
+                if (_RankSymmetry & 2)
+                {
+                    texel.x = -texel.x;
+                }
+                if (_RankSymmetry & 4)
+                {
+                    texel.y = -texel.y;
+                }
+                texel = (texel + int2(_RankOffsetX, _RankOffsetZ)) & 255;
+                return (round(_RankMap.Load(int3(texel, 0)) * 65535.0) + 0.5) / 65536.0;
+            }
+            #endif
 
             float4 NextRandom(float cellIndex)
             {
@@ -176,6 +253,18 @@ Shader "Hidden/Looga/PlacementRaster"
 
             CandidateOutput frag(FragmentInput input)
             {
+                #if defined(LOOGA_BLUE_NOISE_LAYOUT)
+                // One candidate in each world cell of the window, in row order. Only the tile whose half-open
+                // rectangle holds the candidate keeps it.
+                uint column = (uint)(input.localUv.x * 512);
+                uint candidate = ((uint)_FirstRow + (uint)(input.localUv.y * _PassRows)) * 512 + column;
+                int2 cell = int2(_CellX + (int)(candidate % (uint)_CellsAcross),
+                    _CellZ + (int)(candidate / (uint)_CellsAcross));
+                float2 fraction = 0.5 + (CellRandom(cell, 0).xy - 0.5) * _Looseness;
+                float2 world = (float2(cell) + fraction) * _CellSize;
+                float2 uv = (world - _TileRect.xy) / (_TileRect.zw - _TileRect.xy);
+                bool outside = candidate >= (uint)_CellCount || any(world < _TileRect.xy) || any(world >= _TileRect.zw);
+                #else
                 // Candidate cell on a sqrt(count) grid, moved by the disk. The last row and column can leave the tile.
                 float cellCount = sqrt(_InstanceCount);
                 float cellIndex = floor(floor(input.uv.y * _YCount) * 512 + input.uv.x * 512);
@@ -192,6 +281,7 @@ Shader "Hidden/Looga/PlacementRaster"
                 float2 disk = tex2D(_MainTex, float2(diskU, 0.5)).xy * _DiskStrength;
                 uv += disk;
                 uv /= floor(cellCount);
+                #endif
 
                 float2 stampUv = mul(_TileToStamp, float4(uv, 0, 1)).xy;
                 float2 noiseUv = (uv * _NoiseUv.z) + _NoiseUv.xy;
@@ -203,12 +293,21 @@ Shader "Hidden/Looga/PlacementRaster"
                 float height = _Heightmap.Sample(looga_linear_clamp_sampler, uv);
                 float textureMask = TextureMask(uv);
 
+                #if defined(LOOGA_BLUE_NOISE_LAYOUT)
+                float r = CellRank(cell);
+                float w = result * textureMask * mask * mask2;
+                if (outside || w < r)
+                {
+                    w = -1;
+                }
+                #else
                 float r = NextRandom(cellIndex * 3).x;
                 float w = result * textureMask * mask * mask2;
                 if (uv.x < 0 || uv.x > 1 || uv.y < 0 || uv.y > 1 || w < r || cellIndex > _InstanceCount)
                 {
                     w = -1;
                 }
+                #endif
                 // The clear factor applies after the spawn test. The sum removes the candidate only when it reaches 1.
                 float2 clearMask = tex2D(_ClearMask, uv).xy;
                 if (round(clearMask.r * 256) > _ClearLayer + 0.5)
@@ -220,7 +319,11 @@ Shader "Hidden/Looga/PlacementRaster"
                 CandidateOutput output = (CandidateOutput)0;
                 if (w > 0)
                 {
+                    #if defined(LOOGA_BLUE_NOISE_LAYOUT)
+                    float4 randomValues = CellRandom(cell, 1);
+                    #else
                     float4 randomValues = NextRandom(cellIndex * 5);
+                    #endif
                     // Weighted pick. Disabled prototypes are skipped, but their weights count in the total.
                     float pick = randomValues.x * _TotalWeights;
                     float sum = 0;
@@ -252,7 +355,11 @@ Shader "Hidden/Looga/PlacementRaster"
                         float rotationY = lerp(prototype.rotationY.x, prototype.rotationY.y, randomValues.z);
                         float rotationZ = lerp(prototype.rotationZ.x, prototype.rotationZ.y, randomValues.w);
 
+                        #if defined(LOOGA_BLUE_NOISE_LAYOUT)
+                        randomValues = CellRandom(cell, 2);
+                        #else
                         randomValues = NextRandom(cellIndex * 3 + 1927);
+                        #endif
                         float scaleX = lerp(prototype.scaleX.x, prototype.scaleX.y, randomValues.y);
                         float scaleY = lerp(prototype.scaleY.x, prototype.scaleY.y, randomValues.z);
                         float scaleZ = lerp(prototype.scaleZ.x, prototype.scaleZ.y, randomValues.w);
@@ -322,7 +429,12 @@ Shader "Hidden/Looga/PlacementRaster"
                         float3 rotation = float3(rotationX, rotationY, rotationZ);
                         rotation = radians(rotation);
                         output.rotation = MultiplyQuaternions(slopeRotation, EulerToQuaternion(rotation));
+                        #if defined(LOOGA_BLUE_NOISE_LAYOUT)
+                        // The position in the cell. The CPU adds the cell (PlacementEvaluator.Unpack).
+                        output.positionWeight.xyz = float3(fraction.x, height * 2, fraction.y);
+                        #else
                         output.positionWeight.xyz = float3(uv.x, height * 2, uv.y);
+                        #endif
                         output.positionWeight.w = w;
                         output.scaleIndex.xyz = float3(scaleX, scaleY, scaleZ) * scaleByWeight;
                         output.scaleIndex.w = index;

@@ -46,10 +46,13 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             StampPlacements placements = Placements(false);
 
             // Large at 0 (radius 4) and at 30 with scale 0.5 (radius 2). Small (radius 1): 4.5 m from the large one is
-            // nearer than 4 + 1, 6 m is not; 10 and 11 conflict with each other (the smaller x stays); 32.5 is 2.5 m
-            // from the scaled large one, nearer than 2 + 1.
+            // nearer than 4 + 1, 6 m is not; 10 and 11 conflict with each other (the position hash decides which one
+            // stays); 32.5 is 2.5 m from the scaled large one, nearer than 2 + 1.
             Assert.That(Xs(placements, 0), Is.EqualTo(new[] { 0f, 30f }), "large");
-            Assert.That(Xs(placements, 1), Is.EqualTo(new[] { 6f, 10f }), "small");
+            float[] small = Xs(placements, 1);
+            Assert.That(small.Length, Is.EqualTo(2), "small");
+            Assert.That(small[0], Is.EqualTo(6f), "small at 6");
+            Assert.That(small[1], Is.EqualTo(10f).Or.EqualTo(11f), "one of the small ones at 10 and 11");
             Assert.That(placements.Count, Is.EqualTo(4), "count of the kept placements");
             Assert.That(placements.GetLists(_stamp, _b)[1].Count, Is.EqualTo(1), "terrain B keeps the small one at 6");
             Assert.That(placements.RawLists(_stamp).Sum(pair => pair.Value.Sum(list => list.Count)), Is.EqualTo(7),
@@ -176,6 +179,27 @@ namespace LoogaSoft.Terrain.Stamps.Tests
 
             Assert.That(sources.Get(second, _b)[1].Select(placement => placement.Position.x), Is.EqualTo(new[] { 6f }),
                 "the stored large one of the earlier stamp prunes the current small one at 4.5");
+        }
+
+        [Test]
+        public void EqualRadiiHaveNoDirectionBias()
+        {
+            _stamp.SetPruning(PlacementPruning.Crown, 1f);
+            var placements = new StampPlacements();
+            // 200 pairs of small placements (radius 1) 1 m apart: one stays in each pair. Half of the pairs lie along x,
+            // half along z. A position order would always keep the west or south one.
+            for (int i = 0; i < 200; i++)
+            {
+                var west = new Vector3(i % 20 * 20f, 0f, i / 20 * 20f);
+                Vector3 east = west + (i % 2 == 0 ? Vector3.right : Vector3.forward);
+                placements.Add(_stamp, _a, 1, west, Quaternion.identity, Vector3.one);
+                placements.Add(_stamp, _a, 1, east, Quaternion.identity, Vector3.one);
+            }
+            IReadOnlyList<StampPlacements.Placement> kept = placements.Get(_stamp, 1);
+            Assert.That(kept.Count, Is.EqualTo(200), "one of each pair");
+            int westKept = kept.Count(placement => Mathf.Repeat(placement.Position.x, 20f) < 0.5f &&
+                Mathf.Repeat(placement.Position.z, 20f) < 0.5f);
+            Assert.That(westKept, Is.InRange(60, 140), "the first of a pair stays in about half of the pairs");
         }
 
         // Two pruning stamps (Crown, scale 1) with the prefabs of SetUp under one parent: first, then second.

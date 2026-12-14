@@ -31,6 +31,27 @@
   prune the current field sources together with the stored placements of all pruning stamps
   (`PlacementFieldSources`), so field filters of other stamps read the kept trees. A hierarchy move of a pruning
   stamp takes effect from the next frame. Off by default. Tests: `PlacementPruningTests`.
+- Object stamps: Blue Noise candidate layout (`LoogaObjectStamp.Layout` = `CandidateLayout.BlueNoise`, `Looseness`,
+  `SetLayout`), as the Unreal PCG surface sampler with a ranked blue-noise threshold. Each world grid cell
+  (44.19 m / density, so 512 x density^2 candidates for each square kilometre) has one candidate. The candidate moves
+  inside its cell by the looseness (0 = centre, 1 = whole cell); at full weight two candidates are at least
+  (1 - looseness) x the cell size apart. A tileable 256 x 256 void-and-cluster rank map
+  (`Runtime/Stamps/Resources/LoogaPlacementRanks.asset`, `PlacementRanks`, built by Tools > Looga Terrain > Rebuild
+  Placement Rank Map) gives each cell a rank. A candidate spawns where the weight reaches its rank, so the kept
+  candidates are evenly spaced at each weight, and a weight edit only adds or removes candidates. The seed selects an
+  offset and one of 8 symmetries of the map. Pick, rotation, scale, sink and the cell jitter come from a PCG4D hash of
+  the cell and the seed (as the PCG point seed). Positions are world-aligned and exact: a candidate belongs to the
+  terrain whose half-open rectangle holds it, so tile seams, tile order and region updates give the same result. The
+  MicroVerse Grid layout (grid in terrain UV moved by the Poisson disk) is unchanged and stays the default for
+  existing stamps and for `SetSpawning`; a new stamp gets Blue Noise. The MicroVerse grid placed only
+  floor(sqrt(n))^2 of n candidates on a tile, so the same density gives a few percent more Blue Noise candidates
+  (Kubera World: +4.9 % placements, no coincident placements, no tile repetition, evaluation time unchanged).
+  Shader: local keyword `LOOGA_BLUE_NOISE_LAYOUT` in pass 1 of `LoogaPlacementRaster`. Tests:
+  `PlacementBlueNoiseTests`, `PlacementRankTests`.
+- Object stamp pruning visits equal radii in a hash order, as the randomized pruning of Unreal PCG: radii in one
+  similarity step (ratio 1.25) count as equal and are ordered by a mixed hash of the position. Before, the smaller X
+  and then Z won, so pairs kept their west or south placement. `PlacementRanks.Mix` (lowbias32) mixes the hash:
+  `math.hash` of a vector is a weighted sum, and near positions gave near hashes.
 - Virtual texture direct-shading pages (`VirtualTextureSettings` Direct Shading Page Texel,
   `ConfigureDirectShadingPages`; off by default). A pixel that shades directly (Preserve Close Detail, slope or
   footprint limit) requests no page, so other readers of the cache, such as the ground cache of vegetation

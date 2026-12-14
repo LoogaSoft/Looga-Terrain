@@ -95,6 +95,21 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int MaskSmoothnessId = Shader.PropertyToID("_MaskSmoothness");
         private static readonly int MergeId = Shader.PropertyToID("_Merge");
         private static readonly int DisplacementId = Shader.PropertyToID("_Displacement");
+        private static readonly int CellXId = Shader.PropertyToID("_CellX");
+        private static readonly int CellZId = Shader.PropertyToID("_CellZ");
+        private static readonly int CellsAcrossId = Shader.PropertyToID("_CellsAcross");
+        private static readonly int CellCountId = Shader.PropertyToID("_CellCount");
+        private static readonly int CellSizeId = Shader.PropertyToID("_CellSize");
+        private static readonly int FirstRowId = Shader.PropertyToID("_FirstRow");
+        private static readonly int PassRowsId = Shader.PropertyToID("_PassRows");
+        private static readonly int TileRectId = Shader.PropertyToID("_TileRect");
+        private static readonly int LoosenessId = Shader.PropertyToID("_Looseness");
+        private static readonly int CellSeedId = Shader.PropertyToID("_CellSeed");
+        private static readonly int RankOffsetXId = Shader.PropertyToID("_RankOffsetX");
+        private static readonly int RankOffsetZId = Shader.PropertyToID("_RankOffsetZ");
+        private static readonly int RankSymmetryId = Shader.PropertyToID("_RankSymmetry");
+        private static readonly int RankMapId = Shader.PropertyToID("_RankMap");
+        private const string BlueNoiseKeyword = "LOOGA_BLUE_NOISE_LAYOUT";
         private static readonly Vector4[] ChannelMasks =
         {
             new Vector4(1f, 0f, 0f, 0f), new Vector4(0f, 1f, 0f, 0f), new Vector4(0f, 0f, 1f, 0f),
@@ -236,6 +251,22 @@ namespace LoogaSoft.Terrain.Stamps
             internal LoogaObjectStamp Stamp;
             internal int Offset;
             internal int Count;
+            // Blue Noise layout only: the cell window and the candidate index of the first texel of the rows.
+            internal CellWindow Cells;
+            internal int FirstIndex;
+        }
+
+        // The candidate cells of a Blue Noise stamp on a tile: a window of world cells, one candidate for each texel in
+        // row order. Width 0 = the MicroVerse layout.
+        private struct CellWindow
+        {
+            internal int X;
+            internal int Z;
+            internal int Width;
+            internal int Height;
+            internal double CellSize;
+
+            internal int Count => Width * Height;
         }
 
         // Readback of one detail layer of one tile: one byte for each texel, row = z.
@@ -656,7 +687,9 @@ namespace LoogaSoft.Terrain.Stamps
             RenderTexture clearMap, int clearLayer, PathMasks masks, StampPlacements output)
         {
             IReadOnlyList<ObjectPrototype> prototypes = stamp.Prototypes;
-            Texture2D disk = stamp.PoissonDisk;
+            bool blueNoise = stamp.Layout == CandidateLayout.BlueNoise;
+            CellWindow cells = blueNoise ? GetCellWindow(tile, stamp) : default;
+            Texture source = blueNoise ? PlacementRanks.Map : stamp.PoissonDisk;
             int count = CandidateCount(tile, stamp);
             if (count <= 0) return;
             int rowCount = CandidateRows(count);
@@ -686,15 +719,24 @@ namespace LoogaSoft.Terrain.Stamps
             _material.SetFloat(ClearLayerId, clearLayer);
             SetPathMasks(masks, stamp.OccludedByPaths, true);
 
-            _material.SetTexture(RandomTexId, GetRandomTexture());
-            _material.SetFloat(DiskStrengthId, stamp.PoissonDiskStrength);
-            _material.SetFloat(InstanceCountId, count);
-            _material.SetFloat(YCountId, rowCount);
-            _material.SetFloat(SeedId, stamp.Seed);
-            disk.wrapMode = TextureWrapMode.Repeat;
-            disk.filterMode = FilterMode.Point;
-            _material.SetTexture(MainTexId, disk);
-            _material.SetVector(MainTexTexelSizeId, TexelSize(disk));
+            if (blueNoise)
+            {
+                SetCellWindow(tile, stamp, cells);
+            }
+            else
+            {
+                _material.DisableKeyword(BlueNoiseKeyword);
+                _material.SetTexture(RandomTexId, GetRandomTexture());
+                _material.SetFloat(DiskStrengthId, stamp.PoissonDiskStrength);
+                _material.SetFloat(InstanceCountId, count);
+                _material.SetFloat(YCountId, rowCount);
+                _material.SetFloat(SeedId, stamp.Seed);
+                Texture2D disk = stamp.PoissonDisk;
+                disk.wrapMode = TextureWrapMode.Repeat;
+                disk.filterMode = FilterMode.Point;
+                _material.SetTexture(MainTexId, disk);
+                _material.SetVector(MainTexTexelSizeId, TexelSize(disk));
+            }
 
             var data = new PrototypeData[prototypes.Count];
             float totalWeight = 0f;
@@ -714,7 +756,8 @@ namespace LoogaSoft.Terrain.Stamps
                 int passRows = rowCount <= SystemInfo.maxTextureSize ? rowCount : MaxAtlasRows;
                 for (int row = firstRow; row < endRow; row += passRows)
                 {
-                    RenderCandidateRows(tile, stamp, disk, row, Mathf.Min(passRows, endRow - row), rowCount, output);
+                    RenderCandidateRows(tile, stamp, source, cells, row, Mathf.Min(passRows, endRow - row), rowCount,
+                        output);
                     if (_readbackBytes > ReadbackBudget)
                     {
                         CompleteReadbacks(true);
@@ -728,11 +771,13 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         // Renders candidate rows of the stamp whose material values are set, and adds them to the batch.
-        private void RenderCandidateRows(in StampTile tile, LoogaObjectStamp stamp, Texture2D disk, int firstRow, int rows,
-            int rowCount, StampPlacements output)
+        private void RenderCandidateRows(in StampTile tile, LoogaObjectStamp stamp, Texture source, in CellWindow cells,
+            int firstRow, int rows, int rowCount, StampPlacements output)
         {
             // The rows of the target in the UV range of all rows. All rows give exactly (0, 1).
             _material.SetVector(CandidateRowsId, new Vector4(firstRow / (float)rowCount, rows / (float)rowCount));
+            _material.SetInteger(FirstRowId, firstRow);
+            _material.SetFloat(PassRowsId, rows);
             RenderTexture positionWeight = CreateCandidateTarget(rows, "Looga Stamps Candidates Position");
             RenderTexture rotation = CreateCandidateTarget(rows, "Looga Stamps Candidates Rotation");
             RenderTexture scaleIndex = CreateCandidateTarget(rows, "Looga Stamps Candidates Scale");
@@ -742,8 +787,9 @@ namespace LoogaSoft.Terrain.Stamps
                 _renderTargets[1] = rotation.colorBuffer;
                 _renderTargets[2] = scaleIndex.colorBuffer;
                 Graphics.SetRenderTarget(_renderTargets, positionWeight.depthBuffer);
-                Graphics.Blit(disk, _material, ObjectPass);
-                AddToBatch(tile, output, stamp, positionWeight, rotation, scaleIndex, rows);
+                Graphics.Blit(source, _material, ObjectPass);
+                AddToBatch(tile, output, stamp, positionWeight, rotation, scaleIndex, rows, cells,
+                    firstRow * CandidateWidth);
                 LastObjectPassCount++;
             }
             finally
@@ -854,10 +900,59 @@ namespace LoogaSoft.Terrain.Stamps
             };
         }
 
+        // Sets the Blue Noise values of the object pass: the cell window, the tile edges, the seed and the rank map.
+        private void SetCellWindow(in StampTile tile, LoogaObjectStamp stamp, in CellWindow cells)
+        {
+            _material.EnableKeyword(BlueNoiseKeyword);
+            _material.SetInteger(CellXId, cells.X);
+            _material.SetInteger(CellZId, cells.Z);
+            _material.SetInteger(CellsAcrossId, cells.Width);
+            _material.SetInteger(CellCountId, cells.Count);
+            _material.SetFloat(CellSizeId, (float)cells.CellSize);
+            Rect rect = tile.WorldRect;
+            _material.SetVector(TileRectId, new Vector4(rect.xMin, rect.yMin, rect.xMax, rect.yMax));
+            _material.SetFloat(LoosenessId, stamp.Looseness);
+            _material.SetInteger(CellSeedId, unchecked((int)stamp.Seed));
+            Vector3Int rankTransform = PlacementRanks.Transform(stamp.Seed);
+            _material.SetInteger(RankOffsetXId, rankTransform.x);
+            _material.SetInteger(RankOffsetZId, rankTransform.y);
+            _material.SetInteger(RankSymmetryId, rankTransform.z);
+            _material.SetTexture(RankMapId, PlacementRanks.Map);
+        }
+
+        // The world cells whose area meets the tile and the cull rectangle of the stamp. A candidate belongs to the tile
+        // whose half-open rectangle holds its position, so a cell at a tile edge is in the window of both tiles.
+        private static CellWindow GetCellWindow(in StampTile tile, LoogaObjectStamp stamp)
+        {
+            Rect tileRect = tile.WorldRect;
+            Rect cull = stamp.GetCullRect(HeightMapping.MicroVerseParity);
+            double xMin = Math.Max(tileRect.xMin, cull.xMin);
+            double xMax = Math.Min(tileRect.xMax, cull.xMax);
+            double zMin = Math.Max(tileRect.yMin, cull.yMin);
+            double zMax = Math.Min(tileRect.yMax, cull.yMax);
+            if (xMax <= xMin || zMax <= zMin) return default;
+            double cell = PlacementRanks.CellSize(stamp.Density);
+            int x = (int)Math.Floor(xMin / cell);
+            int z = (int)Math.Floor(zMin / cell);
+            return new CellWindow
+            {
+                X = x,
+                Z = z,
+                Width = (int)Math.Floor(xMax / cell) - x + 1,
+                Height = (int)Math.Floor(zMax / cell) - z + 1,
+                CellSize = cell
+            };
+        }
+
         // Candidates of the stamp on the tile. 0 when the stamp places nothing.
         private static int CandidateCount(in StampTile tile, LoogaObjectStamp stamp)
         {
-            if (!stamp.PoissonDisk || stamp.Prototypes.Count == 0) return 0;
+            if (stamp.Prototypes.Count == 0) return 0;
+            if (stamp.Layout == CandidateLayout.BlueNoise)
+            {
+                return PlacementRanks.Map ? GetCellWindow(tile, stamp).Count : 0;
+            }
+            if (!stamp.PoissonDisk) return 0;
             float densityScale = tile.Size.x / 1000f;
             float density = stamp.Density;
             return Mathf.Max(0, Mathf.RoundToInt(512 * density * density * densityScale * densityScale));
@@ -883,7 +978,8 @@ namespace LoogaSoft.Terrain.Stamps
         {
             firstRow = 0;
             endRow = rowCount;
-            if (rowCount <= SystemInfo.maxTextureSize) return;
+            // A Blue Noise window holds only the cells in the cull rectangle.
+            if (rowCount <= SystemInfo.maxTextureSize || stamp.Layout == CandidateLayout.BlueNoise) return;
             Rect tileRect = tile.WorldRect;
             Rect cull = stamp.GetCullRect(HeightMapping.MicroVerseParity);
             double cells = Math.Sqrt(count);
@@ -1093,7 +1189,8 @@ namespace LoogaSoft.Terrain.Stamps
         #region Readback
         // Copies the candidates of one stamp into the atlases of the tile. A full batch is read back first.
         private void AddToBatch(in StampTile tile, StampPlacements output, LoogaObjectStamp stamp,
-            RenderTexture positionWeight, RenderTexture rotation, RenderTexture scaleIndex, int rows)
+            RenderTexture positionWeight, RenderTexture rotation, RenderTexture scaleIndex, int rows, in CellWindow cells,
+            int firstIndex)
         {
             if (_batch != null && _batch.Rows + rows > _batch.Capacity)
             {
@@ -1114,7 +1211,10 @@ namespace LoogaSoft.Terrain.Stamps
             Graphics.CopyTexture(positionWeight, 0, 0, 0, 0, CandidateWidth, rows, _batch.Atlases[0], 0, 0, 0, offset);
             Graphics.CopyTexture(rotation, 0, 0, 0, 0, CandidateWidth, rows, _batch.Atlases[1], 0, 0, 0, offset);
             Graphics.CopyTexture(scaleIndex, 0, 0, 0, 0, CandidateWidth, rows, _batch.Atlases[2], 0, 0, 0, offset);
-            _batch.Stamps.Add(new StampRows { Stamp = stamp, Offset = offset, Count = rows });
+            _batch.Stamps.Add(new StampRows
+            {
+                Stamp = stamp, Offset = offset, Count = rows, Cells = cells, FirstIndex = firstIndex
+            });
             _batch.Rows += rows;
             _rowsLeft -= rows;
         }
@@ -1328,7 +1428,8 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        // Like the MicroVerse unpack: position = half UV and height x terrain size + terrain position.
+        // Like the MicroVerse unpack: position = half UV and height x terrain size + terrain position. The Blue Noise layout
+        // writes the position in the cell instead of the UV: x, z = (cell + fraction) x cell size.
         private static void Unpack(ObjectReadback readback, in StampRows rows, in StampTile tile,
             StampPlacements output)
         {
@@ -1355,6 +1456,15 @@ namespace LoogaSoft.Terrain.Stamps
                 int index = (int)Mathf.HalfToFloat(scale[i + 3]);
                 var world = new Vector3(Mathf.HalfToFloat(position[i]) * size.x,
                     Mathf.HalfToFloat(position[i + 1]) * size.y, Mathf.HalfToFloat(position[i + 2]) * size.z) + origin;
+                CellWindow cells = rows.Cells;
+                if (cells.Width > 0)
+                {
+                    int candidate = rows.FirstIndex + i / 4;
+                    int cellX = cells.X + candidate % cells.Width;
+                    int cellZ = cells.Z + candidate / cells.Width;
+                    world.x = (float)((cellX + (double)Mathf.HalfToFloat(position[i])) * cells.CellSize);
+                    world.z = (float)((cellZ + (double)Mathf.HalfToFloat(position[i + 2])) * cells.CellSize);
+                }
                 var turn = new Quaternion(Mathf.HalfToFloat(rotation[i]), Mathf.HalfToFloat(rotation[i + 1]),
                     Mathf.HalfToFloat(rotation[i + 2]), Mathf.HalfToFloat(rotation[i + 3]));
                 var objectScale = new Vector3(Mathf.HalfToFloat(scale[i]), Mathf.HalfToFloat(scale[i + 1]),

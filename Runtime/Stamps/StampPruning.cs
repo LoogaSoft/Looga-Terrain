@@ -1,19 +1,26 @@
 using System;
 using System.Collections.Generic;
+using Unity.Mathematics;
 using UnityEngine;
 
 namespace LoogaSoft.Terrain.Stamps
 {
     /// <summary>
     /// The pruning of object stamps (<see cref="LoogaObjectStamp.Pruning"/>), as the "largest first" self-pruning of
-    /// Unreal PCG. The pruning stamps are visited in stamp order (the hierarchy order of the stamp world). The placements
-    /// of a stamp on all terrains are visited from the largest radius down, and a placement is kept when no kept
-    /// placement of this stamp or of an earlier pruning stamp is nearer than the pruning scale of this stamp times the sum
-    /// of their radii. An earlier stamp wins, as a clear stamp removes only the placements of earlier stamps. The order
-    /// depends only on the stamps and the placements, so the result is the same for any tile order and update region.
+    /// Unreal PCG with randomized pruning. The pruning stamps are visited in stamp order (the hierarchy order of the stamp
+    /// world). The placements of a stamp on all terrains are visited from the largest radius down. Radii in the same
+    /// similarity step count as equal, and equal radii are visited in the order of a hash of their positions, so no
+    /// direction wins. A placement is kept when no kept placement of this stamp or of an earlier pruning stamp is nearer
+    /// than the pruning scale of this stamp times the sum of their radii. An earlier stamp wins, as a clear stamp removes
+    /// only the placements of earlier stamps. The order depends only on the stamps and the placements, so the result is
+    /// the same for any tile order and update region.
     /// </summary>
     internal static class StampPruning
     {
+        // Radii whose ratio is below 1 + this share can fall in one similarity step, as the radius similarity factor of
+        // the PCG self-pruning.
+        private const double RadiusSimilarity = 0.25;
+
         private struct Item
         {
             public float X;
@@ -23,11 +30,16 @@ namespace LoogaSoft.Terrain.Stamps
             public int Prototype;
             public int List;
             public int Index;
+            // The similarity step of the radius, and a hash of the position for the order within a step.
+            public int Step;
+            public uint Hash;
         }
 
         private static readonly Comparison<Item> LargestFirst = (a, b) =>
         {
-            int order = b.Radius.CompareTo(a.Radius);
+            int order = b.Step.CompareTo(a.Step);
+            if (order == 0) order = a.Hash.CompareTo(b.Hash);
+            if (order == 0) order = b.Radius.CompareTo(a.Radius);
             if (order == 0) order = a.X.CompareTo(b.X);
             if (order == 0) order = a.Z.CompareTo(b.Z);
             if (order == 0) order = a.Y.CompareTo(b.Y);
@@ -120,15 +132,18 @@ namespace LoogaSoft.Terrain.Stamps
                     for (int i = 0; i < list.Count; i++)
                     {
                         StampPlacements.Placement placement = list[i];
+                        float radius = radii[p] * Horizontal(placement.Scale);
                         items.Add(new Item
                         {
                             X = placement.Position.x,
                             Z = placement.Position.z,
                             Y = placement.Position.y,
-                            Radius = radii[p] * Horizontal(placement.Scale),
+                            Radius = radius,
                             Prototype = p,
                             List = lists.Count,
-                            Index = i
+                            Index = i,
+                            Step = SimilarityStep(radius),
+                            Hash = PositionHash(placement.Position)
                         });
                     }
                     lists.Add(list);
@@ -178,6 +193,14 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         private static float Horizontal(Vector3 scale) => Mathf.Max(Mathf.Abs(scale.x), Mathf.Abs(scale.z));
+
+        private static int SimilarityStep(float radius) =>
+            radius > 0f ? (int)Math.Floor(Math.Log(radius) / Math.Log(1.0 + RadiusSimilarity)) : int.MinValue;
+
+        // A hash of the position in millimetres: the same placement gets the same order in each evaluation.
+        private static uint PositionHash(Vector3 position) => PlacementRanks.Mix(math.hash(new int3(
+            (int)Math.Round(position.x * 1000.0), (int)Math.Round(position.z * 1000.0),
+            (int)Math.Round(position.y * 1000.0))));
 
         // The scale of the stamp that places the item: a stamp sets how near it lets its placements stand to the kept
         // placements of itself and of earlier stamps.

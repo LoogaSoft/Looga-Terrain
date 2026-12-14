@@ -206,6 +206,24 @@ namespace LoogaSoft.Terrain.Stamps
         Undergrowth
     }
 
+    /// <summary>How an object stamp makes its candidates (<see cref="LoogaObjectStamp.Layout"/>).</summary>
+    public enum CandidateLayout
+    {
+        /// <summary>
+        /// A grid in terrain UV that a Poisson disk texture moves, as MicroVerse. Each terrain tile gets the same layout,
+        /// and candidates can come near each other.
+        /// </summary>
+        [InspectorName("MicroVerse Grid")]
+        MicroVerse,
+
+        /// <summary>
+        /// One candidate in each cell of a world grid, as the Unreal PCG surface sampler. A tileable blue-noise rank
+        /// decides which candidates a weight keeps, so the kept candidates are evenly spaced at each weight.
+        /// </summary>
+        [InspectorName("Blue Noise")]
+        BlueNoise
+    }
+
     /// <summary>
     /// The radius with which an object stamp prunes its own placements (<see cref="LoogaObjectStamp.Pruning"/>), as the
     /// self-pruning of Unreal PCG: the largest placements stay, and a placement nearer to a kept one than the pruning
@@ -224,9 +242,10 @@ namespace LoogaSoft.Terrain.Stamps
     }
 
     /// <summary>
-    /// Places prefabs in an area. The stamp makes round(512 x density^2) candidates for each 1 km of terrain, on a grid
-    /// that a Poisson disk moves. A candidate spawns where the filtered stamp weight is at least a random value. The
-    /// stamp world writes the placements into its instance set.
+    /// Places prefabs in an area. The stamp makes 512 x density^2 candidates for each square kilometre. The layout
+    /// (<see cref="CandidateLayout"/>) sets where they are and the value that the weight must reach. A candidate spawns
+    /// where the filtered stamp weight is at least that value. The stamp world writes the placements into its instance
+    /// set.
     /// </summary>
     [AddComponentMenu("Looga/Stamps/Object Stamp")]
     public sealed class LoogaObjectStamp : LoogaPlacementModifier
@@ -235,11 +254,20 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private List<ObjectPrototype> _prototypes = new();
 
         [Header("Spawning")]
-        [Tooltip("Candidates for each 1 km of terrain = round(512 x density^2).")]
+        [Tooltip("Candidates for each square kilometre = 512 x density^2. Blue Noise: the cell size is 44.19 m / density.")]
         [SerializeField, Min(0.01f)] private float _density = 1f;
+        [Tooltip("Blue Noise: changes the spacing pattern, the prefab picks, the rotation, the scale and the sink. " +
+                 "MicroVerse Grid: changes only the disk offsets.")]
         [SerializeField] private uint _seed;
-        [Tooltip("Texture that moves the candidates away from the grid. The parity mode uses the MicroVerse disk.")]
+        [Tooltip("MicroVerse Grid: a grid in terrain UV that the Poisson disk moves, as MicroVerse. Blue Noise: one " +
+                 "candidate in each world grid cell, evenly spaced at each weight, as the Unreal PCG surface sampler.")]
+        [SerializeField] private CandidateLayout _layout;
+        [Tooltip("Blue Noise only: the share of the cell in which a candidate can move. 0 = cell centres. 1 = anywhere in " +
+                 "the cell. The smallest distance at full weight is (1 - looseness) x the cell size.")]
+        [SerializeField, Range(0f, 1f)] private float _looseness = 0.5f;
+        [Tooltip("MicroVerse Grid only: texture that moves the candidates away from the grid (the MicroVerse disk).")]
         [SerializeField] private Texture2D _poissonDisk;
+        [Tooltip("MicroVerse Grid only: how far the disk moves a candidate. 1 = about one cell.")]
         [SerializeField, Range(0f, 2f)] private float _poissonDiskStrength = 1f;
         [Tooltip("Multiplies the stamp weight.")]
         [SerializeField, Min(0f)] private float _weight = 1f;
@@ -325,6 +353,8 @@ namespace LoogaSoft.Terrain.Stamps
         public IReadOnlyList<ObjectPrototype> Prototypes => _prototypes;
         public float Density => _density;
         public uint Seed => _seed;
+        public CandidateLayout Layout => _layout;
+        public float Looseness => _looseness;
         public Texture2D PoissonDisk => _poissonDisk;
         public float PoissonDiskStrength => _poissonDiskStrength;
         public float Weight => _weight;
@@ -356,16 +386,28 @@ namespace LoogaSoft.Terrain.Stamps
         public bool Colliders => _colliders;
         public int InstanceGroup => _instanceGroup;
 
-        /// <summary>Sets the spawn settings. Converters and tests use it.</summary>
+        /// <summary>
+        /// Sets the spawn settings and the MicroVerse Grid layout, which uses the disk. Converters and tests use it. For
+        /// the Blue Noise layout, call <see cref="SetLayout"/> after it.
+        /// </summary>
         public void SetSpawning(float density, uint seed, Texture2D poissonDisk, float poissonDiskStrength, float weight,
             bool clampFalloffTexture)
         {
+            _layout = CandidateLayout.MicroVerse;
             _density = density;
             _seed = seed;
             _poissonDisk = poissonDisk;
             _poissonDiskStrength = poissonDiskStrength;
             _weight = weight;
             _clampFalloffTexture = clampFalloffTexture;
+            MarkChanged();
+        }
+
+        /// <summary>Sets the candidate layout and the looseness of the Blue Noise layout (0 to 1).</summary>
+        public void SetLayout(CandidateLayout layout, float looseness = 0.5f)
+        {
+            _layout = layout;
+            _looseness = Mathf.Clamp01(looseness);
             MarkChanged();
         }
 
@@ -460,6 +502,12 @@ namespace LoogaSoft.Terrain.Stamps
         {
             TextureFilterLayer.GetWeights(_textureFilters, _otherTextureWeight, layers, weights);
             LoogaBiome.Of(this)?.ApplyGround(layers, weights, _textureFilterEnabled);
+        }
+
+        // A new stamp uses the Blue Noise layout. Stamps saved before the layout existed load as MicroVerse Grid.
+        private void Reset()
+        {
+            _layout = CandidateLayout.BlueNoise;
         }
 
         internal override Rect GetCullRect(HeightMapping mapping)
