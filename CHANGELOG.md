@@ -57,6 +57,10 @@
   does not prune them. Off by default (the pruning with earlier stamps is unchanged). Kubera World: Footprint pruning
   of the jungle understory with earlier stamps also removed the understory under the tree crowns (-10.8 %) and pruned
   later tree stamps; self-only at scale 1 removes only its own overlaps (-1.7 %). Tests: `PlacementPruningTests`.
+- Fixed: the stamp world could stay "updating" (`LoogaStampWorld.IsUpdating`) with no work left, when a caller completed
+  the placements outside the editor updater (`CompletePendingPlacements`, `EvaluatePlacements`) during an update. The
+  updater set the flag only while it had work, so only a script reload cleared it; the ground rise and the settled check
+  of a scene save waited for it. The updater now clears the flag in each tick without work.
 - Virtual texture direct-shading pages (`VirtualTextureSettings` Direct Shading Page Texel,
   `ConfigureDirectShadingPages`; off by default). A pixel that shades directly (Preserve Close Detail, slope or
   footprint limit) requests no page, so other readers of the cache, such as the ground cache of vegetation

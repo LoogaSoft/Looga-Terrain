@@ -541,9 +541,16 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     }
                     world.IsUpdating = state.Placements.Region.HasValue || world.PlacementsPending;
                 }
-                else if (state.SyncPending && SynchronizeHeights(world))
+                else
                 {
-                    state.SyncPending = false;
+                    // No region and no pending placements: the world is not updating. A caller that completes the
+                    // placements outside the updater (CompletePendingPlacements, EvaluatePlacements) leaves no region,
+                    // and the flag stayed true until the next script reload (the ground rise and saves waited for it).
+                    world.IsUpdating = false;
+                    if (state.SyncPending && SynchronizeHeights(world))
+                    {
+                        state.SyncPending = false;
+                    }
                 }
                 if (!state.SyncPending)
                 {
