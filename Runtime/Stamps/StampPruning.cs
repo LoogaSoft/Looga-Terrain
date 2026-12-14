@@ -12,8 +12,9 @@ namespace LoogaSoft.Terrain.Stamps
     /// similarity step count as equal, and equal radii are visited in the order of a hash of their positions, so no
     /// direction wins. A placement is kept when no kept placement of this stamp or of an earlier pruning stamp is nearer
     /// than the pruning scale of this stamp times the sum of their radii. An earlier stamp wins, as a clear stamp removes
-    /// only the placements of earlier stamps. The order depends only on the stamps and the placements, so the result is
-    /// the same for any tile order and update region.
+    /// only the placements of earlier stamps. A self-only stamp (<see cref="LoogaObjectStamp.PruneSelfOnly"/>) is pruned
+    /// only against its own kept placements and does not prune other stamps, as the Self Pruning node of PCG. The order
+    /// depends only on the stamps and the placements, so the result is the same for any tile order and update region.
     /// </summary>
     internal static class StampPruning
     {
@@ -81,7 +82,10 @@ namespace LoogaSoft.Terrain.Stamps
             var result = new Dictionary<LoogaObjectStamp, Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]>>();
             for (int s = 0; s < stamps.Count; s++)
             {
-                result.Add(stamps[s], PruneStamp(stamps[s], placements(stamps[s]), radii[s], cell, grid));
+                // A self-only stamp keeps its placements in a grid of its own.
+                Dictionary<(int, int), List<Item>> stampGrid =
+                    stamps[s].PruneSelfOnly ? new Dictionary<(int, int), List<Item>>() : grid;
+                result.Add(stamps[s], PruneStamp(stamps[s], placements(stamps[s]), radii[s], cell, stampGrid));
             }
             return result;
         }

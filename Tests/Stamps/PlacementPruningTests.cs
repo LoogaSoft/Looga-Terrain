@@ -202,6 +202,36 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(westKept, Is.InRange(60, 140), "the first of a pair stays in about half of the pairs");
         }
 
+        [Test]
+        public void SelfOnlyStampIsNotPrunedByEarlierStamps()
+        {
+            (LoogaObjectStamp first, LoogaObjectStamp second) = TwoStamps();
+            second.SetPruning(PlacementPruning.Crown, 1f, true);
+            var placements = new StampPlacements();
+            placements.Add(first, _a, 0, Vector3.zero, Quaternion.identity, Vector3.one);
+            // 4.5 m from the large one of the first stamp (4 + 1 = 5): kept, because the second stamp is self-only.
+            placements.Add(second, _a, 1, new Vector3(4.5f, 0f, 0f), Quaternion.identity, Vector3.one);
+            // 10 and 11 conflict with each other: one stays.
+            placements.Add(second, _a, 1, new Vector3(10f, 0f, 0f), Quaternion.identity, Vector3.one);
+            placements.Add(second, _a, 1, new Vector3(11f, 0f, 0f), Quaternion.identity, Vector3.one);
+            Assert.That(placements.Get(first, 0).Count, Is.EqualTo(1), "first");
+            float[] xs = placements.Get(second, 1).Select(placement => placement.Position.x).OrderBy(x => x).ToArray();
+            Assert.That(xs.Length, Is.EqualTo(2), "second keeps 4.5 and one of 10 and 11");
+            Assert.That(xs[0], Is.EqualTo(4.5f));
+        }
+
+        [Test]
+        public void SelfOnlyStampDoesNotPruneLaterStamps()
+        {
+            (LoogaObjectStamp first, LoogaObjectStamp second) = TwoStamps();
+            first.SetPruning(PlacementPruning.Crown, 1f, true);
+            var placements = new StampPlacements();
+            placements.Add(first, _a, 0, Vector3.zero, Quaternion.identity, Vector3.one);
+            placements.Add(second, _a, 1, new Vector3(4.5f, 0f, 0f), Quaternion.identity, Vector3.one);
+            Assert.That(placements.Get(second, 1).Count, Is.EqualTo(1), "the self-only first stamp does not prune");
+            Assert.That(placements.Get(first, 0).Count, Is.EqualTo(1));
+        }
+
         // Two pruning stamps (Crown, scale 1) with the prefabs of SetUp under one parent: first, then second.
         private (LoogaObjectStamp First, LoogaObjectStamp Second) TwoStamps()
         {

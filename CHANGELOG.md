@@ -52,6 +52,11 @@
   similarity step (ratio 1.25) count as equal and are ordered by a mixed hash of the position. Before, the smaller X
   and then Z won, so pairs kept their west or south placement. `PlacementRanks.Mix` (lowbias32) mixes the hash:
   `math.hash` of a vector is a weighted sum, and near positions gave near hashes.
+- Object stamp pruning can be self-only (`LoogaObjectStamp.PruneSelfOnly`, `SetPruning(..., selfOnly)`), as the Self
+  Pruning node of Unreal PCG: the stamp prunes only its own placements, other pruning stamps do not prune it, and it
+  does not prune them. Off by default (the pruning with earlier stamps is unchanged). Kubera World: Footprint pruning
+  of the jungle understory with earlier stamps also removed the understory under the tree crowns (-10.8 %) and pruned
+  later tree stamps; self-only at scale 1 removes only its own overlaps (-1.7 %). Tests: `PlacementPruningTests`.
 - Virtual texture direct-shading pages (`VirtualTextureSettings` Direct Shading Page Texel,
   `ConfigureDirectShadingPages`; off by default). A pixel that shades directly (Preserve Close Detail, slope or
   footprint limit) requests no page, so other readers of the cache, such as the ground cache of vegetation

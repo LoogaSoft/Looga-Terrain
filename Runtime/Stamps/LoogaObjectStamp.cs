@@ -330,6 +330,10 @@ namespace LoogaSoft.Terrain.Stamps
         [Tooltip("Two placements conflict when they are nearer than this share of the sum of their radii. 1 = the circles " +
                  "do not overlap. Less lets them overlap, for example crowns that grow into each other at their edges.")]
         [SerializeField, Range(0.1f, 2f)] private float _pruningScale = 0.75f;
+        [Tooltip("On: the stamp prunes only its own placements, as the Self Pruning node of Unreal PCG. Other pruning " +
+                 "stamps do not prune it, and it does not prune them. Off: earlier pruning stamps also prune it, and it " +
+                 "prunes later pruning stamps.")]
+        [SerializeField] private bool _pruneSelfOnly;
 
         [Header("Raise Ground")]
         [Tooltip("Height in metres that the terrain rises around each placement. 0 = no rise. The stamp world " +
@@ -379,6 +383,7 @@ namespace LoogaSoft.Terrain.Stamps
         public float FieldRadiusScale => _fieldRadiusScale;
         public PlacementPruning Pruning => _pruning;
         public float PruningScale => _pruningScale;
+        public bool PruneSelfOnly => _pruneSelfOnly;
         public float RaiseHeight => _raiseHeight;
         public float RaiseWidth => _raiseWidth;
         public float RaiseRadius => _raiseRadius;
@@ -450,11 +455,15 @@ namespace LoogaSoft.Terrain.Stamps
             MarkChanged();
         }
 
-        /// <summary>Sets how the stamp prunes its own placements, and the share of the sum of the radii.</summary>
-        public void SetPruning(PlacementPruning pruning, float scale = 0.75f)
+        /// <summary>
+        /// Sets how the stamp prunes its own placements, the share of the sum of the radii, and whether only its own
+        /// placements take part (selfOnly) or the other pruning stamps too.
+        /// </summary>
+        public void SetPruning(PlacementPruning pruning, float scale = 0.75f, bool selfOnly = false)
         {
             _pruning = pruning;
             _pruningScale = Mathf.Clamp(scale, 0.1f, 2f);
+            _pruneSelfOnly = selfOnly;
             MarkChanged();
         }
 
