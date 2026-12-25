@@ -1,0 +1,190 @@
+// The pixels of the compute ground shading (TerrainGroundShading.cs), after the G-buffer draws:
+// 1. Clear: the counts.
+// 2. Share: finds the marked pixels (LoogaGroundMark.hlsl). In each 2 x 2 block, pixels of one tile that looked alike in the
+//    finished picture of the last frame take the values of one of them. This is the rule of the shared shading of virtual
+//    geometry (LoogaVgClassify.compute VgShareShading): keep them in step.
+// 3. Prepare: the list start of each tile and its dispatch arguments.
+// 4. List: the pixels that shade, tile by tile.
+#pragma kernel Clear
+#pragma kernel Share
+#pragma kernel Prepare
+#pragma kernel List
+
+#include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaGroundMark.hlsl"
+
+// xy = target size, z = the pixels that one shading can serve (1 = no sharing), w = the frame.
+uint4 _GroundSize;
+// x = the largest difference in each channel of the displayed picture (0 to 1), y = the largest depth difference of one surface,
+// relative to the depth, zw = _ZBufferParams.zw of the camera.
+float4 _GroundShare;
+// The direction to the pixel (x, y) at a view depth of 1 is origin + x * right + y * down.
+float4 _GroundRayOrigin;
+float4 _GroundRayRight;
+float4 _GroundRayDown;
+float4 _GroundCamera;
+// The view projection of the last picture, without the jitter.
+float4x4 _GroundPreviousViewProj;
+Texture2D<float4> _GroundGBuffer0;
+Texture2D<float4> _GroundGBuffer1;
+Texture2D<float> _GroundDepth;
+// The last picture before the exposure (LoogaPreviousPicture) and its exposure (x of element 0).
+Texture2D<float4> _GroundPicture;
+StructuredBuffer<float4> _GroundExposure;
+SamplerState sampler_LinearClamp;
+SamplerState sampler_PointClamp;
+
+// A pixel that shades: the slot in bits 0 to 7, the pixels of its block that take its values in bits 12 to 15 (bit 12 + x + 2 y).
+// 0 = another pixel shades for it, or no marked ground.
+RWTexture2D<uint> _GroundPixels;
+Texture2D<uint> _GroundPixelsRead;
+RWByteAddressBuffer _GroundListData;
+RWByteAddressBuffer _GroundList;
+RWByteAddressBuffer _GroundArguments;
+
+[numthreads(64, 1, 1)]
+void Clear(uint id : SV_DispatchThreadID)
+{
+    if (id < LOOGA_GROUND_LIST_WORDS) _GroundListData.Store(id * 4u, 0u);
+}
+
+// The displayed color of the last picture where the point of this pixel was, roughly. w = 0: off that picture.
+float4 PreviousDisplay(uint2 pixel, float depth, float exposure)
+{
+    float2 place = float2(pixel) + 0.5;
+    float3 ray = _GroundRayOrigin.xyz + place.x * _GroundRayRight.xyz + place.y * _GroundRayDown.xyz;
+    float3 position = _GroundCamera.xyz + ray / (_GroundShare.z * depth + _GroundShare.w);
+    float4 previous = mul(_GroundPreviousViewProj, float4(position, 1.0));
+    float2 uv = float2(previous.x / previous.w * 0.5 + 0.5, 0.5 - previous.y / previous.w * 0.5);
+    bool inside = previous.w > 0.0 && all(uv >= 0.0) && all(uv <= 1.0);
+    float3 color = max(_GroundPicture.SampleLevel(sampler_LinearClamp, uv, 0.0).rgb, 0.0) * exposure;
+    return inside ? float4(pow(color / (1.0 + color), 1.0 / 2.2), 1.0) : 0.0;
+}
+
+groupshared uint GroupCounts[LOOGA_GROUND_SLOTS];
+
+// One thread for each 2 x 2 block.
+[numthreads(8, 8, 1)]
+void Share(uint3 block : SV_DispatchThreadID, uint index : SV_GroupIndex)
+{
+    if (index < LOOGA_GROUND_SLOTS) GroupCounts[index] = 0u;
+    GroupMemoryBarrierWithGroupSync();
+
+    uint2 corner = block.xy * 2u;
+    uint values[4] = { 0u, 0u, 0u, 0u };
+    // Gather order: (0, 1), (1, 1), (1, 0), (0, 0).
+    float4 flags = _GroundGBuffer0.GatherAlpha(sampler_PointClamp, float2(corner + 1u) / float2(_GroundSize.xy));
+    uint4 bytes = uint4(round(flags * 255.0));
+    bool4 marked = bytes.wzxy == LOOGA_GROUND_MARK;
+    // No pixel outside the target.
+    marked = marked && bool4(true, corner.x + 1u < _GroundSize.x, corner.y + 1u < _GroundSize.y,
+        all(corner + 1u < _GroundSize.xy));
+    [branch]
+    if (any(marked))
+    {
+        // The first pixel of the order shades. The order goes around the block, and another pixel is first in each frame.
+        uint start = _GroundSize.w + (_GroundSize.w >> 2) + (((block.x ^ block.y) & 1u) << 1) + (block.y & 1u);
+        uint2 pixels[4];
+        uint slots[4];
+        float depths[4];
+        float4 displays[4];
+        bool shares = _GroundSize.z > 1u;
+        float exposure = shares ? max(_GroundExposure[0].x, 1e-6) : 0.0;
+        uint turn;
+        [unroll]
+        for (turn = 0u; turn < 4u; turn++)
+        {
+            uint place = (start + turn) & 3u;
+            uint2 offset = uint2((place ^ (place >> 1)) & 1u, place >> 1);
+            uint2 pixel = corner + offset;
+            pixels[turn] = pixel;
+            slots[turn] = marked[offset.x + 2u * offset.y] ? (uint)round(_GroundGBuffer1.Load(int3(pixel, 0)).r * 255.0) : 0u;
+            depths[turn] = _GroundDepth.Load(int3(pixel, 0));
+            displays[turn] = shares ? PreviousDisplay(pixel, depths[turn], exposure) : 0.0;
+        }
+        uint sources[4] = { 0u, 1u, 2u, 3u };
+        uint served[4] = { 1u, 1u, 1u, 1u };
+        [unroll]
+        for (turn = 1u; turn < 4u; turn++)
+        {
+            [unroll]
+            for (uint other = 0u; other < turn; other++)
+            {
+                float3 difference = abs(displays[other].rgb - displays[turn].rgb);
+                bool takes = slots[turn] != 0u && slots[other] == slots[turn] &&
+                    abs(depths[other] - depths[turn]) <= _GroundShare.y * max(depths[other], depths[turn]) &&
+                    displays[other].w > 0.0 && displays[turn].w > 0.0 &&
+                    max(difference.r, max(difference.g, difference.b)) <= _GroundShare.x &&
+                    sources[turn] == turn && sources[other] == other && served[other] < _GroundSize.z;
+                sources[turn] = takes ? other : sources[turn];
+                served[other] += takes ? 1u : 0u;
+            }
+        }
+        [unroll]
+        for (turn = 0u; turn < 4u; turn++)
+        {
+            uint2 offset = pixels[turn] & 1u;
+            uint value = sources[turn] == turn ? slots[turn] : 0u;
+            [unroll]
+            for (uint taker = turn + 1u; taker < 4u; taker++)
+            {
+                uint2 takerOffset = pixels[taker] & 1u;
+                value |= sources[taker] == turn ? 1u << (12u + takerOffset.x + 2u * takerOffset.y) : 0u;
+            }
+            values[offset.x + 2u * offset.y] = value;
+            uint slot = value & 255u;
+            if (slot != 0u && slot < LOOGA_GROUND_SLOTS) InterlockedAdd(GroupCounts[slot], 1u);
+        }
+    }
+    // Writes outside the target have no effect.
+    _GroundPixels[corner] = values[0];
+    _GroundPixels[corner + uint2(1u, 0u)] = values[1];
+    _GroundPixels[corner + uint2(0u, 1u)] = values[2];
+    _GroundPixels[corner + uint2(1u, 1u)] = values[3];
+    GroupMemoryBarrierWithGroupSync();
+
+    if (index < LOOGA_GROUND_SLOTS && GroupCounts[index] != 0u)
+    {
+        _GroundListData.InterlockedAdd((LOOGA_GROUND_COUNT_WORD + index) * 4u, GroupCounts[index]);
+    }
+}
+
+[numthreads(1, 1, 1)]
+void Prepare()
+{
+    uint start = 0u;
+    for (uint slot = 0u; slot < LOOGA_GROUND_SLOTS; slot++)
+    {
+        uint count = _GroundListData.Load((LOOGA_GROUND_COUNT_WORD + slot) * 4u);
+        _GroundListData.Store((LOOGA_GROUND_START_WORD + slot) * 4u, start);
+        start += count;
+        uint groups = (count + 63u) / 64u;
+        _GroundArguments.Store3(slot * 12u, uint3(min(groups, LOOGA_GROUND_GROUP_ROW),
+            (groups + LOOGA_GROUND_GROUP_ROW - 1u) / LOOGA_GROUND_GROUP_ROW, 1u));
+    }
+}
+
+groupshared uint GroupStarts[LOOGA_GROUND_SLOTS];
+
+// A tile of 8 x 8 pixels adds its pixels together, so the pixels of a shading group are close to each other.
+[numthreads(8, 8, 1)]
+void List(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
+{
+    if (index < LOOGA_GROUND_SLOTS) GroupCounts[index] = 0u;
+    GroupMemoryBarrierWithGroupSync();
+
+    uint slot = all(id.xy < _GroundSize.xy) ? _GroundPixelsRead.Load(int3(id.xy, 0)) & 255u : 0u;
+    slot = slot < LOOGA_GROUND_SLOTS ? slot : 0u;
+    uint rank = 0u;
+    if (slot != 0u) InterlockedAdd(GroupCounts[slot], 1u, rank);
+    GroupMemoryBarrierWithGroupSync();
+
+    if (index < LOOGA_GROUND_SLOTS && GroupCounts[index] != 0u)
+    {
+        uint entry;
+        _GroundListData.InterlockedAdd((LOOGA_GROUND_CURSOR_WORD + index) * 4u, GroupCounts[index], entry);
+        GroupStarts[index] = _GroundListData.Load((LOOGA_GROUND_START_WORD + index) * 4u) + entry;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (slot != 0u) _GroundList.Store((GroupStarts[slot] + rank) * 4u, id.x | (id.y << 16));
+}

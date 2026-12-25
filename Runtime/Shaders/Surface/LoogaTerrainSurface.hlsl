@@ -172,8 +172,13 @@ float LoogaFbm(float2 position)
 // later without changes to the other stages.
 // ---------------------------------------------------------------------------------------------------------------
 
+// LOOGA_GROUND_PACKED_ONLY (the compute ground shading): the terrain has packed control maps, so the eight control maps
+// are not bound. A D3D12 compute shader of Unity can bind 64 resources.
 float4 SampleLoogaControl(int control, float2 uv, float2 dx, float2 dy)
 {
+#if defined(LOOGA_GROUND_PACKED_ONLY)
+    return 0;
+#else
     switch (control)
     {
         case 0: return SAMPLE_TEXTURE2D_GRAD(_Control0, sampler_LinearClamp, uv, dx, dy);
@@ -185,6 +190,7 @@ float4 SampleLoogaControl(int control, float2 uv, float2 dx, float2 dy)
         case 6: return SAMPLE_TEXTURE2D_GRAD(_Control6, sampler_LinearClamp, uv, dx, dy);
         default: return SAMPLE_TEXTURE2D_GRAD(_Control7, sampler_LinearClamp, uv, dx, dy);
     }
+#endif
 }
 
 // Inserts one layer into the sorted selection. On equal weights the later layer wins, as in the native terrain order.
@@ -256,7 +262,8 @@ LoogaLayerSelection ReadLoogaControlMaps(float2 controlUV, float2 controlDx, flo
         int mip = GetLoogaPackedMip(dx, dy, _LoogaControlTexelSize.zw, _LoogaControlPacked.y);
         LoogaPackedFootprint footprint = LoadLoogaPackedFootprint(
             TEXTURE2D_ARGS(_LoogaControlIndex, sampler_PointClamp),
-            TEXTURE2D_ARGS(_LoogaControlWeight, sampler_PointClamp), uv, _LoogaControlTexelSize.zw, mip);
+            TEXTURE2D_ARGS(_LoogaControlWeight, sampler_PointClamp), uv, _LoogaControlTexelSize.zw, mip,
+            _LoogaControlPacked.x > 1.5);
         // 8 texel loads.
         sampleCount += 8;
         SelectLoogaPackedLayers(footprint, selection.indices, selection.weights);
@@ -646,21 +653,24 @@ half LoogaDetailLuminance(LoogaLayerSetup setup, LoogaProjection projection, flo
 half LoogaResampleDetail(LoogaLayerSetup setup, LoogaProjection projection, inout uint sampleCount)
 {
     half fade = LoogaDetailFade(projection, 1.0);
+    half detail = 1.0h;
     UNITY_BRANCH
-    if (fade <= 0.0h) return 1.0h;
-    // The smallest mip holds the mean colour of the layer.
-    half4 smallest = SAMPLE_TEXTURE2D_ARRAY_LOD(_LoogaAlbedoArray, sampler_LoogaAlbedoArray, float2(0.5, 0.5), setup.layer,
-        16.0);
-    half mean = max(dot(smallest.rgb, half3(0.2126h, 0.7152h, 0.0722h)), 0.004h);
-    sampleCount++;
-    half blend = setup.resampleAlbedoBlend * fade;
-    half detail = lerp(1.0h, LoogaDetailLuminance(setup, projection, setup.resampleScale, mean, sampleCount), blend);
-    half secondFade = LoogaResampleOctaves() > 1 ? LoogaDetailFade(projection, setup.resampleScale) : 0.0h;
-    UNITY_BRANCH
-    if (secondFade > 0.0h)
+    if (fade > 0.0h)
     {
-        half second = LoogaDetailLuminance(setup, projection, setup.resampleScale * setup.resampleScale, mean, sampleCount);
-        detail *= lerp(1.0h, second, setup.resampleAlbedoBlend * secondFade);
+        // The smallest mip holds the mean colour of the layer.
+        half4 smallest = SAMPLE_TEXTURE2D_ARRAY_LOD(_LoogaAlbedoArray, sampler_LoogaAlbedoArray, float2(0.5, 0.5), setup.layer,
+            16.0);
+        half mean = max(dot(smallest.rgb, half3(0.2126h, 0.7152h, 0.0722h)), 0.004h);
+        sampleCount++;
+        half blend = setup.resampleAlbedoBlend * fade;
+        detail = lerp(1.0h, LoogaDetailLuminance(setup, projection, setup.resampleScale, mean, sampleCount), blend);
+        half secondFade = LoogaResampleOctaves() > 1 ? LoogaDetailFade(projection, setup.resampleScale) : 0.0h;
+        UNITY_BRANCH
+        if (secondFade > 0.0h)
+        {
+            half second = LoogaDetailLuminance(setup, projection, setup.resampleScale * setup.resampleScale, mean, sampleCount);
+            detail *= lerp(1.0h, second, setup.resampleAlbedoBlend * secondFade);
+        }
     }
     return detail;
 }
@@ -1020,7 +1030,8 @@ float LoogaControlPairDifference(int layerA, int layerB, float2 controlUV, float
         int mip = GetLoogaPackedMip(dx, dy, _LoogaControlTexelSize.zw, _LoogaControlPacked.y);
         LoogaPackedFootprint footprint = LoadLoogaPackedFootprint(
             TEXTURE2D_ARGS(_LoogaControlIndex, sampler_PointClamp),
-            TEXTURE2D_ARGS(_LoogaControlWeight, sampler_PointClamp), uv, _LoogaControlTexelSize.zw, mip);
+            TEXTURE2D_ARGS(_LoogaControlWeight, sampler_PointClamp), uv, _LoogaControlTexelSize.zw, mip,
+            _LoogaControlPacked.x > 1.5);
         weightA = GetLoogaPackedLayerWeight(footprint, layerA);
         weightB = GetLoogaPackedLayerWeight(footprint, layerB);
     }

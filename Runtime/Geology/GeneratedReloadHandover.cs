@@ -426,10 +426,10 @@ namespace LoogaSoft.Terrain.Geology
             }
         }
 
-        /// <summary>The object of an instance ID, or null.</summary>
-        public static T Find<T>(int instanceId) where T : UnityEngine.Object
+        /// <summary>The object of an entity ID value (see <see cref="Id"/>), or null.</summary>
+        public static T Find<T>(ulong id) where T : UnityEngine.Object
         {
-            return instanceId == 0 ? null : UnityEditor.EditorUtility.EntityIdToObject(instanceId) as T;
+            return id == 0 ? null : UnityEditor.EditorUtility.EntityIdToObject(LoogaSoft.Instancing.EntityIdValues.FromValue(id)) as T;
         }
 #else
         // A player has no script reload, so there is nothing to hand over. These keep the callers the same in the
@@ -444,10 +444,19 @@ namespace LoogaSoft.Terrain.Geology
             return false;
         }
 
-        public static T Find<T>(int instanceId) where T : UnityEngine.Object
+        public static T Find<T>(ulong id) where T : UnityEngine.Object
         {
             return null;
         }
 #endif
+
+        /// <summary>
+        /// The entity ID value of an object that a reload state keeps, or 0 for no object. <see cref="Find{T}"/> gives
+        /// the object back in the next domain.
+        /// </summary>
+        public static ulong Id(UnityEngine.Object target)
+        {
+            return LoogaSoft.Instancing.EntityIdValues.ToValue(target);
+        }
     }
 }

@@ -98,10 +98,10 @@ namespace LoogaSoft.Terrain.Surface
                 LoogaPackedControls packed = binding.PackedControls;
                 if (packed != null)
                 {
-                    block.SetVector(GroundControlPackedId, new Vector4(1f, packed.MipCount, packed.Index.width,
+                    block.SetVector(GroundControlPackedId, new Vector4(packed.ShaderMode, packed.MipCount, packed.Index.width,
                         packed.Index.height));
                     block.SetTexture(GroundControlIndexId, packed.Index);
-                    block.SetTexture(GroundControlWeightId, packed.Weight);
+                    block.SetTexture(GroundControlWeightId, packed.Weight ? packed.Weight : Texture2D.blackTexture);
                 }
             }
         }

@@ -30,7 +30,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
         /// <summary>The road network whose pad root holds the pad, or null.</summary>
         public static LoogaRoadNetwork FindNetwork(Transform pad)
         {
-            foreach (LoogaRoadNetwork network in Object.FindObjectsByType<LoogaRoadNetwork>(FindObjectsSortMode.None))
+            foreach (LoogaRoadNetwork network in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaRoadNetwork>())
             {
                 if (network.PadRoot && pad.IsChildOf(network.PadRoot)) return network;
             }

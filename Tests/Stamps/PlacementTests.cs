@@ -108,6 +108,23 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             }
         }
 
+        // 83.37 m is between two half float steps of the 200 m terrain height (6 cm there).
+        [Test]
+        public void HeightsAreFinerThanHalfPrecision()
+        {
+            float[,] heights = new float[33, 33];
+            for (int i = 0; i < heights.Length; i++)
+            {
+                heights[i / 33, i % 33] = 83.37f / 200f;
+            }
+            _data.SetHeights(0, 0, heights);
+            LoogaObjectStamp stamp = AddObjectStamp(1f, false);
+            foreach (StampPlacements.Placement placement in _world.EvaluatePlacements().Get(stamp, 0))
+            {
+                Assert.That(placement.Position.y, Is.EqualTo(83.37f).Within(0.005f));
+            }
+        }
+
         // The clear sum applies only when the last covering clear comes after the object stamp, and it removes a
         // candidate only when it reaches 1. The clear map stores the sum in 8 bits, so 0.5 is a rounding tie and the
         // cases avoid it.
@@ -176,8 +193,8 @@ namespace LoogaSoft.Terrain.Stamps.Tests
 
         // A ramp that rises 100 m over the 1000 m tile in x: a slope of 0.1. A cube scaled by 20 has a base radius of
         // 0.5 x sqrt(2) x 20 = 14.1 m (its lowest vertices are its bottom corners), so a full ground fit sinks it by about
-        // 1.41 m: the drop to the lowest ring sample on the downhill side. The heights pass through half floats, so the
-        // check allows 0.25 m.
+        // 1.41 m: the drop to the lowest ring sample on the downhill side. The ring
+        // samples do not hit the exact direction, so the check allows 0.25 m.
         [Test]
         public void GroundFitSinksWideBasesToTheLowestGround()
         {

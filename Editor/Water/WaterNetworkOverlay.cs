@@ -104,7 +104,7 @@ namespace LoogaSoft.Terrain.Editor
             Vector3 eye = sceneView.camera.transform.position;
             if (AlwaysShow)
             {
-                _allNetworks ??= Object.FindObjectsByType<LoogaWaterNetwork>(FindObjectsSortMode.None);
+                _allNetworks ??= LoogaSoft.Instancing.UnityObjects.FindAll<LoogaWaterNetwork>();
                 foreach (LoogaWaterNetwork network in _allNetworks)
                 {
                     if (network && network.isActiveAndEnabled) DrawNetwork(network, eye);

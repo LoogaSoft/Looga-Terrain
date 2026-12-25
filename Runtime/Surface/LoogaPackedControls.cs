@@ -12,12 +12,17 @@ namespace LoogaSoft.Terrain.Surface
     /// </summary>
     /// <remarks>
     /// In the editor the maps are render textures that the GPU packs from the control maps of the terrain data. A
-    /// player build ships packed textures and terrain data with small control maps (LoogaPackedControlsPlayerBuild).
+    /// player build ships one compact map (<see cref="EncodeCompact"/>) and terrain data with small control maps
+    /// (LoogaPackedControlsPlayerBuild).
     /// </remarks>
     public sealed class LoogaPackedControls
     {
         /// <summary>The largest number of control maps that the pack shader reads (32 layers).</summary>
         public const int MaxControls = 8;
+        // The largest possible weights of the second, third and fourth layer, of 255: a sorted slot cannot have more.
+        private const int CompactSecondMaximum = 127;
+        private const int CompactThirdMaximum = 85;
+        private const int CompactFourthMaximum = 63;
 
         private const string ComputeName = "LoogaControlPack";
         private static readonly int[] ControlIds = CreateControlIds();
@@ -35,14 +40,23 @@ namespace LoogaSoft.Terrain.Surface
         private Texture2D _shippedIndex;
         private Texture2D _shippedWeight;
 
-        /// <summary>Gets the index map: the layer indices / 255 of the 4 strongest layers, sorted by weight.</summary>
+        /// <summary>
+        /// Gets the index map: the layer indices / 255 of the 4 strongest layers, sorted by weight. When
+        /// <see cref="IsCompact"/> is true, it is the compact map, which holds the weights too.
+        /// </summary>
         public Texture Index => _shippedIndex ? _shippedIndex : _liveIndex;
-        /// <summary>Gets the weight map: the weights of the layers in the index map, with a sum of 1.</summary>
+        /// <summary>
+        /// Gets the weight map: the weights of the layers in the index map, with a sum of 1. Null for a compact map.
+        /// </summary>
         public Texture Weight => _shippedWeight ? _shippedWeight : _liveWeight;
-        /// <summary>True when both maps exist.</summary>
-        public bool IsValid => Index && Weight;
-        /// <summary>True when the maps come from a player build and not from the GPU.</summary>
-        public bool IsShipped => _shippedIndex && _shippedWeight;
+        /// <summary>True when one compact map holds the layers and their weights (player builds).</summary>
+        public bool IsCompact { get; private set; }
+        /// <summary>The value that tells the shaders how to read the maps: 1 for two maps, 2 for one compact map.</summary>
+        internal float ShaderMode => IsCompact ? 2f : 1f;
+        /// <summary>True when the maps exist.</summary>
+        public bool IsValid => Index && (IsCompact || Weight);
+        /// <summary>True when the maps are stored textures and not from the GPU.</summary>
+        public bool IsShipped => _shippedIndex && (IsCompact || _shippedWeight);
         public int MipCount => IsValid ? Index.mipmapCount : 0;
 
         /// <summary>
@@ -123,7 +137,7 @@ namespace LoogaSoft.Terrain.Surface
         }
 
         /// <summary>
-        /// Uses packed textures of a player build. Returns true when the map objects changed.
+        /// Uses stored packed textures. Returns true when the map objects changed.
         /// </summary>
         public bool UseShipped(Texture2D index, Texture2D weight)
         {
@@ -135,6 +149,17 @@ namespace LoogaSoft.Terrain.Surface
             return true;
         }
 
+        /// <summary>Uses the compact map of a player build. Returns true when the map object changed.</summary>
+        public bool UseCompact(Texture2D map)
+        {
+            if (_shippedIndex == map && IsCompact && !_liveIndex) return false;
+
+            Release();
+            _shippedIndex = map;
+            IsCompact = map;
+            return true;
+        }
+
         /// <summary>Releases the render textures. Shipped textures belong to the scene, so they stay.</summary>
         public void Release()
         {
@@ -142,6 +167,82 @@ namespace LoogaSoft.Terrain.Surface
             DestroyTarget(ref _liveWeight);
             _shippedIndex = null;
             _shippedWeight = null;
+            IsCompact = false;
+        }
+
+        /// <summary>
+        /// Packs one texel of the index map and the weight map into 32 bits. The strongest weight is not stored: it is the
+        /// rest of the sum. Up to 3 layers keep their exact weights. 4 layers have smaller steps, so a weight can be
+        /// wrong by 2 %. A 4th layer that is weaker than that error gives its weight to the others.
+        /// LoogaTerrainControlPacked.hlsl reads the same layout.
+        /// </summary>
+        internal static Color32 EncodeCompact(Color32 indices, Color32 weights)
+        {
+            Sort(ref indices, ref weights);
+            int sum = weights.r + weights.g + weights.b + weights.a;
+            if (sum == 0) return new Color32((byte)(indices.r << 1 & 0xff), (byte)(indices.r >> 7), 0, 0);
+
+            int threeSum = sum - weights.a;
+            int second = Mathf.Min(Mathf.RoundToInt(weights.g * 255f / threeSum), CompactSecondMaximum);
+            int third = Mathf.Min(Mathf.RoundToInt(weights.b * 255f / threeSum), CompactThirdMaximum);
+            uint bits = (uint)(indices.r << 1 | indices.g << 6 | indices.b << 11 | second << 16 | third << 23);
+            Color32 three = ToColor(bits);
+            if (weights.a == 0) return three;
+
+            second = Mathf.RoundToInt(weights.g * 255f / sum * 15f / CompactSecondMaximum);
+            third = Mathf.RoundToInt(weights.b * 255f / sum * 15f / CompactThirdMaximum);
+            int fourth = Mathf.RoundToInt(weights.a * 255f / sum * 7f / CompactFourthMaximum);
+            Color32 four = ToColor(1u | (uint)(indices.r << 1 | indices.g << 6 | indices.b << 11 | indices.a << 16)
+                | (uint)Mathf.Min(second, 15) << 21 | (uint)Mathf.Min(third, 15) << 25 | (uint)Mathf.Min(fourth, 7) << 29);
+            return CompactError(four, weights) < CompactError(three, weights) ? four : three;
+        }
+
+        /// <summary>Reads one texel of a compact map: the layer indices and their weights (0 to 1, with a sum of 1).</summary>
+        internal static void DecodeCompact(Color32 texel, out Color32 indices, out Vector4 weights)
+        {
+            uint bits = texel.r | (uint)texel.g << 8 | (uint)texel.b << 16 | (uint)texel.a << 24;
+            indices = new Color32((byte)(bits >> 1 & 31), (byte)(bits >> 6 & 31), (byte)(bits >> 11 & 31), 0);
+            if ((bits & 1) == 0)
+            {
+                weights = new Vector4(0f, bits >> 16 & 127, bits >> 23 & 127, 0f);
+            }
+            else
+            {
+                indices.a = (byte)(bits >> 16 & 31);
+                weights = new Vector4(0f, (bits >> 21 & 15) * (CompactSecondMaximum / 15f),
+                    (bits >> 25 & 15) * (CompactThirdMaximum / 15f), (bits >> 29) * (CompactFourthMaximum / 7f));
+            }
+            weights.x = 255f - weights.y - weights.z - weights.w;
+            weights /= 255f;
+        }
+
+        /// <summary>The largest weight difference (0 to 1) between a compact texel and the sorted source weights.</summary>
+        internal static float CompactError(Color32 texel, Color32 weights)
+        {
+            DecodeCompact(texel, out _, out Vector4 decoded);
+            float scale = 1f / Mathf.Max(weights.r + weights.g + weights.b + weights.a, 1);
+            return Mathf.Max(Mathf.Max(Mathf.Abs(decoded.x - weights.r * scale), Mathf.Abs(decoded.y - weights.g * scale)),
+                Mathf.Max(Mathf.Abs(decoded.z - weights.b * scale), Mathf.Abs(decoded.w - weights.a * scale)));
+        }
+
+        // Sorts the slots by weight. The pack shader already does it, so this changes almost no texel.
+        internal static void Sort(ref Color32 indices, ref Color32 weights)
+        {
+            for (int end = 3; end > 0; end--)
+            {
+                for (int slot = 0; slot < end; slot++)
+                {
+                    if (weights[slot] >= weights[slot + 1]) continue;
+
+                    (weights[slot], weights[slot + 1]) = (weights[slot + 1], weights[slot]);
+                    (indices[slot], indices[slot + 1]) = (indices[slot + 1], indices[slot]);
+                }
+            }
+        }
+
+        private static Color32 ToColor(uint bits)
+        {
+            return new Color32((byte)bits, (byte)(bits >> 8), (byte)(bits >> 16), (byte)(bits >> 24));
         }
 
         private static RenderTexture CreateTarget(string name, int width, int height, int mips)

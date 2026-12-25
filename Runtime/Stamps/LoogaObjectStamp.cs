@@ -206,6 +206,19 @@ namespace LoogaSoft.Terrain.Stamps
         Undergrowth
     }
 
+    /// <summary>What the placements of an object stamp stand on (<see cref="LoogaObjectStamp.Surface"/>).</summary>
+    public enum PlacementSurface
+    {
+        /// <summary>The terrain.</summary>
+        Ground,
+
+        /// <summary>
+        /// The water of the water filter area, for example for water lilies. Only candidates inside the water edge with
+        /// ground below the water stay. They stay upright, without slope alignment and ground fit.
+        /// </summary>
+        Water
+    }
+
     /// <summary>How an object stamp makes its candidates (<see cref="LoogaObjectStamp.Layout"/>).</summary>
     public enum CandidateLayout
     {
@@ -295,6 +308,9 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private StampRangeFilter _heightFilter = new StampRangeFilter();
         [Tooltip("Weight from the distance to the water edge and the height above the water of a water area.")]
         [SerializeField] private StampWaterFilter _waterFilter = new StampWaterFilter();
+        [Tooltip("Ground: the placements stand on the terrain. Water: they float on the water of the water filter area, " +
+                 "for example water lilies. Water needs an enabled water filter.")]
+        [SerializeField] private PlacementSurface _surface;
 
         [Header("Terrain Field Filters")]
         [Tooltip("Weight from a shape value of the ground, for example the distance below a cliff face.")]
@@ -372,6 +388,7 @@ namespace LoogaSoft.Terrain.Stamps
         public float SlopeReach => _slopeReach;
         public StampRangeFilter HeightFilter => _heightFilter;
         public StampWaterFilter WaterFilter => _waterFilter;
+        public PlacementSurface Surface => _surface;
         public TerrainFieldFilter FieldFilter => _fieldFilter;
         public TerrainFieldFilter FieldFilter2 => _fieldFilter2;
         /// <summary>True when the stamp's own texture filter is on, or its biome has a ground filter.</summary>
@@ -431,6 +448,16 @@ namespace LoogaSoft.Terrain.Stamps
             _textureFilters = new List<TextureFilterLayer>(layers);
             MarkChanged();
         }
+
+        /// <summary>Sets what the placements stand on. Water needs an enabled <see cref="WaterFilter"/>.</summary>
+        public void SetSurface(PlacementSurface surface)
+        {
+            _surface = surface;
+            MarkChanged();
+        }
+
+        /// <summary>True when the placements float on the water of the water filter.</summary>
+        internal bool FloatsOnWater => _surface == PlacementSurface.Water && _waterFilter.Enabled;
 
         public void SetOccludedByPaths(bool occluded)
         {

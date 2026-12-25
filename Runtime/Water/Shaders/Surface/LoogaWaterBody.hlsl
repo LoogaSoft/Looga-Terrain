@@ -405,6 +405,23 @@ struct BodyDepth
     bool cut;
 };
 
+// Change of the water thickness from one pixel to the next along one screen axis, in meters. surfaceStep is the change of
+// the surface eye depth along this axis. Uses the side with the smaller change, so the outline of an object in the water
+// does not count. A side with an object in front of the water does not count either.
+float ThicknessAxisStep(int2 pixel, int2 axis, float surfaceEye, float surfaceStep, float thickness)
+{
+    float2 side = float2(
+        LinearEyeDepth(WaterLoadSceneDepth(pixel - axis), _ZBufferParams) - (surfaceEye - surfaceStep),
+        LinearEyeDepth(WaterLoadSceneDepth(pixel + axis), _ZBufferParams) - (surfaceEye + surfaceStep));
+    // At a real shore the ground comes out of the water by about one surface step.
+    bool2 inFront = side < -2 * abs(surfaceStep) - 0.01;
+    float2 change = abs(side - thickness);
+    if (all(inFront)) return 0;
+    if (inFront.x) return change.y;
+    if (inFront.y) return change.x;
+    return min(change.x, change.y);
+}
+
 // Step 3: depth behind the surface and refraction.
 BodyDepth GetBodyDepth(BodyInput input, BodyContext c, BodyWaves w)
 {
@@ -443,9 +460,9 @@ BodyDepth GetBodyDepth(BodyInput input, BodyContext c, BodyWaves w)
     float2 screenUV = GetNormalizedScreenSpaceUV(input.positionCS);
     float surfaceEye = LinearEyeDepth(positionWS, GetWorldToViewMatrix());
     float rawDepth = WaterSceneDepth(screenUV);
-    float thickness = LinearEyeDepth(rawDepth, _ZBufferParams) - surfaceEye;
     // The pixel water height moves the surface along the view ray, which changes the eye depth too.
-    thickness += edgeHeight / max(view.y, 0.05) * surfaceEye / max(distance, 1e-3);
+    float edgeEye = surfaceEye - edgeHeight / max(view.y, 0.05) * surfaceEye / max(distance, 1e-3);
+    float thickness = LinearEyeDepth(rawDepth, _ZBufferParams) - edgeEye;
     float2 refraction = (normal.xz - waveNormal.xz) * _RefractionStrength / max(surfaceEye, 0.5);
     refraction *= float2(UNITY_MATRIX_P._m00, UNITY_MATRIX_P._m11) * saturate(thickness);
     float2 refractedUV = screenUV + refraction;
@@ -474,6 +491,15 @@ BodyDepth GetBodyDepth(BodyInput input, BodyContext c, BodyWaves w)
     d.waterDepth = waterDepth;
     d.contactDepth = contactDepth;
     d.thicknessStep = max(abs(ddx(thickness)), abs(ddy(thickness)));
+    float2 edgeEyeStep = float2(ddx(edgeEye), ddy(edgeEye));
+    // The pixel derivatives also see leaves and other objects in front of the water, which would fade the water around
+    // them. Only pixels that the step can fade need the exact value.
+    [branch] if (thickness < EdgeFilterPixels * d.thicknessStep)
+    {
+        int2 pixel = int2(input.positionCS.xy);
+        d.thicknessStep = max(ThicknessAxisStep(pixel, int2(1, 0), edgeEye, edgeEyeStep.x, thickness),
+            ThicknessAxisStep(pixel, int2(0, 1), edgeEye, edgeEyeStep.y, thickness));
+    }
     d.contactStep = max(abs(ddx(contactDepth)), abs(ddy(contactDepth)));
     d.cut = cut;
     return d;

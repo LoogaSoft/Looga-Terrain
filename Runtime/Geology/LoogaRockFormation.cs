@@ -634,7 +634,7 @@ namespace LoogaSoft.Terrain.Geology
             return hash == 0 ? 1 : hash;
         }
 
-        private string ReloadKey => "LoogaSoft.Terrain.RockFormation." + GetInstanceID();
+        private string ReloadKey => "LoogaSoft.Terrain.RockFormation." + GetEntityId();
 
         // Stores the output for the next domain. Returns false when the rock must build after the reload.
         private bool StoreForReload()

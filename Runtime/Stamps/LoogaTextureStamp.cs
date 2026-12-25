@@ -24,6 +24,9 @@ namespace LoogaSoft.Terrain.Stamps
         [Tooltip("Texture falloff only. On: sample the falloff texture with clamped UV and ignore its rotation, " +
                  "scale and offset. Off: repeat the texture and use them.")]
         [SerializeField] private bool _clampFalloffTexture;
+        [Tooltip("Texture falloff only, without the clamp. Mixes shifted copies of the falloff texture, so its pattern " +
+                 "does not repeat.")]
+        [SerializeField] private bool _breakTextureRepeat;
 
         [Header("Filters")]
         [Tooltip("Multiplies the weight by 1 + noise.")]
@@ -45,6 +48,7 @@ namespace LoogaSoft.Terrain.Stamps
         public float Weight => _weight;
         public StampFalloff Falloff => _falloff;
         public bool ClampFalloffTexture => _clampFalloffTexture;
+        public bool BreakTextureRepeat => _breakTextureRepeat;
         public StampNoiseSettings WeightNoise => _weightNoise;
         public StampRangeFilter SlopeFilter => _slopeFilter;
         public StampRangeFilter HeightFilter => _heightFilter;

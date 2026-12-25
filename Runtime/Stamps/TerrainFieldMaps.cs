@@ -70,6 +70,7 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int FieldShapeId = Shader.PropertyToID("_TerrainFieldShape");
         private static readonly int FieldFacesId = Shader.PropertyToID("_TerrainFieldFaces");
         private static readonly int FieldWaterId = Shader.PropertyToID("_TerrainFieldWater");
+        private static readonly int FieldWaterSmoothId = Shader.PropertyToID("_TerrainFieldWaterSmooth");
         private static readonly int FieldPlacementsId = Shader.PropertyToID("_TerrainFieldPlacements");
         private static readonly int FieldFilterSettingsId = Shader.PropertyToID("_FieldFilterSettings");
         private static readonly int FieldFilterRangesId = Shader.PropertyToID("_FieldFilterRanges");
@@ -85,6 +86,8 @@ namespace LoogaSoft.Terrain.Stamps
             internal RenderTexture Faces;
             /// <summary>R log10 upstream area, G wetness index. Null until a flow field is used.</summary>
             internal Texture2D Water;
+            /// <summary>R smooth log10 upstream area. It exists together with Water.</summary>
+            internal Texture2D WaterSmooth;
 
             internal void Release()
             {
@@ -93,12 +96,14 @@ namespace LoogaSoft.Terrain.Stamps
                 Shape = null;
                 Faces = null;
                 Water = null;
+                WaterSmooth = null;
             }
         }
 
         private sealed class WaterEntry
         {
             internal Texture2D Texture;
+            internal Texture2D Smooth;
             // World XZ area whose heights the flow read.
             internal Rect Window;
         }
@@ -116,6 +121,8 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly Vector4[] FilterNoise = new Vector4[2];
         private TileFields _current;
         private readonly Dictionary<UnityEngine.Terrain, WaterEntry> _water = new();
+        // Standing water ends the flow. A change of a water surface measures all flow maps again.
+        private readonly FlowWaterLevels _waterLevels = new();
         private readonly List<UnityEngine.Terrain> _stale = new();
 
         internal TerrainFieldMaps()
@@ -156,7 +163,9 @@ namespace LoogaSoft.Terrain.Stamps
             }
             if (flow && _current != null && !_current.Water)
             {
-                _current.Water = GetFlow(tile, heights);
+                WaterEntry entry = GetFlow(tile, heights);
+                _current.Water = entry?.Texture;
+                _current.WaterSmooth = entry?.Smooth;
             }
             return _current;
         }
@@ -174,12 +183,14 @@ namespace LoogaSoft.Terrain.Stamps
             }
             foreach (UnityEngine.Terrain terrain in _stale)
             {
-                Texture2D texture = _water[terrain].Texture;
-                if (_current != null && _current.Water == texture)
+                WaterEntry entry = _water[terrain];
+                if (_current != null && _current.Water == entry.Texture)
                 {
                     _current.Water = null;
+                    _current.WaterSmooth = null;
                 }
-                DestroyTexture(texture);
+                DestroyTexture(entry.Texture);
+                DestroyTexture(entry.Smooth);
                 _water.Remove(terrain);
             }
         }
@@ -190,11 +201,13 @@ namespace LoogaSoft.Terrain.Stamps
             foreach (WaterEntry entry in _water.Values)
             {
                 DestroyTexture(entry.Texture);
+                DestroyTexture(entry.Smooth);
             }
             _water.Clear();
             if (_current != null)
             {
                 _current.Water = null;
+                _current.WaterSmooth = null;
             }
         }
 
@@ -278,7 +291,7 @@ namespace LoogaSoft.Terrain.Stamps
             RenderTexture target, RectInt texels)
         {
             RenderTexture own = heights(tile.Terrain);
-            Texture2D water = GetFlow(tile, heights);
+            Texture2D water = GetFlow(tile, heights)?.Texture;
             if (!own || !water) return false;
             int step = Mathf.Max(1, Mathf.RoundToInt(TargetCell * (tile.Resolution - 1) / tile.Size.x));
             int fieldSize = (tile.Resolution - 1) / step + 1;
@@ -323,11 +336,12 @@ namespace LoogaSoft.Terrain.Stamps
             return true;
         }
 
-        // The flow map of a tile from the cache, or a new one: the heights of the tile and the flow reach around it go
+        // The flow maps of a tile from the cache, or new ones: the heights of the tile and the flow reach around it go
         // to the CPU on a coarser grid, and TerrainFlow routes the water.
-        private Texture2D GetFlow(in StampTile tile, Func<UnityEngine.Terrain, RenderTexture> heights)
+        private WaterEntry GetFlow(in StampTile tile, Func<UnityEngine.Terrain, RenderTexture> heights)
         {
-            if (_water.TryGetValue(tile.Terrain, out WaterEntry entry) && entry.Texture) return entry.Texture;
+            if (_waterLevels.Refresh()) ClearFlow();
+            if (_water.TryGetValue(tile.Terrain, out WaterEntry entry) && entry.Texture && entry.Smooth) return entry;
             RenderTexture own = heights(tile.Terrain);
             if (!own) return null;
             var timer = System.Diagnostics.Stopwatch.StartNew();
@@ -346,6 +360,10 @@ namespace LoogaSoft.Terrain.Stamps
                 NativeArrayOptions.UninitializedMemory);
             var output = new NativeArray<ushort>(flowSize * flowSize * 2, Allocator.Persistent,
                 NativeArrayOptions.UninitializedMemory);
+            var smooth = new NativeArray<ushort>(flowSize * flowSize, Allocator.Persistent,
+                NativeArrayOptions.UninitializedMemory);
+            var levels = new NativeArray<float>(groundSize * groundSize, Allocator.Persistent,
+                NativeArrayOptions.UninitializedMemory);
             try
             {
                 int groups = Mathf.CeilToInt(groundSize / 8f);
@@ -358,32 +376,46 @@ namespace LoogaSoft.Terrain.Stamps
                     throw new InvalidOperationException("GPU readback of the flow heights failed for " +
                         tile.Terrain.name + ".");
                 }
-                TerrainFlow.Run(groundHeights, groundSize, apron, cell, output);
-                var texture = new Texture2D(flowSize, flowSize, TextureFormat.RGHalf, false, true)
-                {
-                    name = "Looga Fields Flow " + tile.Terrain.name,
-                    hideFlags = HideFlags.HideAndDontSave,
-                    filterMode = FilterMode.Bilinear,
-                    wrapMode = TextureWrapMode.Clamp
-                };
-                texture.SetPixelData(output, 0);
-                texture.Apply(false, true);
                 Rect tileRect = tile.WorldRect;
-                _water[tile.Terrain] = new WaterEntry
+                // Ground cell g lies at tile UV (g - apron + 0.5) / flow size, as in the Gather kernel.
+                Vector2 origin = tileRect.min + Vector2.one * ((0.5f - apron) * cell);
+                bool water = _waterLevels.Fill(levels, groundSize, origin, cell);
+                TerrainFlow.Run(groundHeights, groundSize, apron, cell, output, smooth, water ? levels : default);
+                entry = new WaterEntry
                 {
-                    Texture = texture,
+                    Texture = CreateFlowTexture(flowSize, TextureFormat.RGHalf, "Looga Fields Flow " + tile.Terrain.name,
+                        output),
+                    Smooth = CreateFlowTexture(flowSize, TextureFormat.RHalf,
+                        "Looga Fields Smooth Flow " + tile.Terrain.name, smooth),
                     Window = Rect.MinMaxRect(tileRect.xMin - FlowReach, tileRect.yMin - FlowReach,
                         tileRect.xMax + FlowReach, tileRect.yMax + FlowReach)
                 };
+                _water[tile.Terrain] = entry;
                 LastFlowMilliseconds = timer.Elapsed.TotalMilliseconds;
-                return texture;
+                return entry;
             }
             finally
             {
                 RenderTexture.ReleaseTemporary(ground);
                 groundHeights.Dispose();
                 output.Dispose();
+                smooth.Dispose();
+                levels.Dispose();
             }
+        }
+
+        private static Texture2D CreateFlowTexture(int size, TextureFormat format, string name, NativeArray<ushort> data)
+        {
+            var texture = new Texture2D(size, size, format, false, true)
+            {
+                name = name,
+                hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+            texture.SetPixelData(data, 0);
+            texture.Apply(false, true);
+            return texture;
         }
 
         private static void DestroyTexture(Texture2D texture)
@@ -415,6 +447,8 @@ namespace LoogaSoft.Terrain.Stamps
             material.SetTexture(FieldShapeId, fields != null && fields.Shape ? fields.Shape : Texture2D.blackTexture);
             material.SetTexture(FieldFacesId, fields != null && fields.Faces ? fields.Faces : Texture2D.blackTexture);
             material.SetTexture(FieldWaterId, fields != null && fields.Water ? fields.Water : Texture2D.blackTexture);
+            material.SetTexture(FieldWaterSmoothId,
+                fields != null && fields.WaterSmooth ? fields.WaterSmooth : Texture2D.blackTexture);
             material.SetTexture(FieldPlacementsId, placements ? placements : Texture2D.blackTexture);
         }
 
@@ -427,7 +461,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>True for the fields that come from placements, not from the heights.</summary>
         internal static bool IsPlacementField(TerrainField field)
         {
-            return field >= TerrainField.Canopy;
+            return field is TerrainField.Canopy or TerrainField.ObjectFootDistance or TerrainField.Undergrowth;
         }
 
         /// <summary>True when one of the filters reads a field that the heights give.</summary>
@@ -467,7 +501,8 @@ namespace LoogaSoft.Terrain.Stamps
 
         private static bool IsFlow(TerrainFieldFilter filter)
         {
-            return filter is { Enabled: true } && filter.Field is TerrainField.FlowArea or TerrainField.Wetness;
+            return filter is { Enabled: true } && filter.Field is TerrainField.FlowArea or TerrainField.Wetness or
+                TerrainField.FlowAreaSmooth;
         }
 
         // Settings: x = 1 if enabled, y = field index, z = weight, w = noise type. Ranges: xy range, zw smoothness.

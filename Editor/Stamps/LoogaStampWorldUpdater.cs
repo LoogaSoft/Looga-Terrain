@@ -117,7 +117,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         {
             internal bool Active;
             internal int Revision;
-            internal int Mesh;
+            internal EntityId Mesh;
             internal int VertexCount;
             internal Matrix4x4 Transform;
             internal Vector2 HeightRange;
@@ -278,7 +278,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         // Terrain data saves with the scene, so the CPU copies must be current.
         private static void OnSceneSaving(Scene scene, string path)
         {
-            foreach (LoogaStampWorld world in Object.FindObjectsByType<LoogaStampWorld>(FindObjectsSortMode.None))
+            foreach (LoogaStampWorld world in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaStampWorld>())
             {
                 if (world.gameObject.scene != scene) continue;
                 world.SynchronizeHeights();
@@ -430,6 +430,11 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     continue;
                 }
                 TakeLoadUpdates(world, state, now, ref textures, _placementChange);
+                if (world.TakeMissedSources(out Rect missed))
+                {
+                    NoteChange(world, "the last write lacked stamps without source textures " + missed);
+                    textures = Union(textures, missed);
+                }
                 // Copies the samples that GPU checks of earlier height writes found. It does not wait.
                 _step = "complete pending heights";
                 world.CompletePendingHeights();
@@ -696,15 +701,15 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
         /// <summary>
         /// True when the world has applied every change that the updater knows: no update, placement, requested update,
-        /// load update or height synchronization waits, and the last capture saw the current stamp revisions. The
-        /// terrains then hold the result of the stamps.
+        /// load update or height synchronization waits, no area lacks a stamp whose texture source had no texture, and the
+        /// last capture saw the current stamp revisions. The terrains then hold the result of the stamps.
         /// </summary>
         internal static bool IsSettled(LoogaStampWorld world)
         {
             if (!_worlds.TryGetValue(world, out WorldState state) || !state.Captured) return false;
 
             return !world.IsUpdating && !world.PlacementsPending && !world.HasRequestedUpdate &&
-                world.HeightsSynchronized && !state.SyncPending && !state.Placements.Region.HasValue &&
+                !world.HasMissedSources && world.HeightsSynchronized && !state.SyncPending && !state.Placements.Region.HasValue &&
                 !state.Started.Region.HasValue && state.SourceWaitsAtLoad.Count == 0 &&
                 !state.LoadTextures.HasValue && !state.LoadPlacements.Region.HasValue && !state.CheckActive &&
                 state.CapturedRevisions == LoogaStampWorld.RevisionChanges;
@@ -1358,7 +1363,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             Mesh mesh = null;
             Matrix4x4 matrix = Matrix4x4.identity;
             bool active = source.isActiveAndEnabled && source.TryGetSurface(out mesh, out matrix);
-            int meshId = active ? mesh.GetInstanceID() : 0;
+            EntityId meshId = active ? mesh.GetEntityId() : EntityId.None;
             int vertexCount = active ? mesh.vertexCount : 0;
             if (known && state.Active == active && state.Revision == source.Revision && state.Mesh == meshId &&
                 state.VertexCount == vertexCount && state.Transform == matrix) return null;

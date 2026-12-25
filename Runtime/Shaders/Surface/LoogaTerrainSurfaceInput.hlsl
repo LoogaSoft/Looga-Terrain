@@ -120,7 +120,7 @@ TEXTURE2D(_Control6);
 TEXTURE2D(_Control7);
 // The control maps use sampler_LinearClamp from the core global samplers.
 // Packed control maps (LoogaPackedControls): the 4 strongest layers of each texel. The shader loads them and filters
-// itself. When _LoogaControlPacked.x is 1 they replace the control maps.
+// itself. When _LoogaControlPacked.x is 1 they replace the control maps. When it is 2 the index map is a compact map.
 TEXTURE2D(_LoogaControlIndex);
 TEXTURE2D(_LoogaControlWeight);
 

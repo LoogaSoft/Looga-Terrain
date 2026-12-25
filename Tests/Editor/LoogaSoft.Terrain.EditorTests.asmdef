@@ -4,6 +4,8 @@
   "references": [
     "LoogaSoft.Terrain.Runtime",
     "LoogaSoft.Terrain.Editor",
+    "LoogaSoft.Terrain.Water",
+    "LoogaSoft.Terrain.Stamps",
     "Unity.RenderPipelines.Universal.Runtime",
     "Unity.Collections",
     "LoogaSoft.Terrain.Instances",

@@ -154,7 +154,7 @@ namespace LoogaSoft.Terrain.Geology
                 }
 
                 _renderer = new InstanceRenderer(layer: gameObject.layer,
-                    worldSourceId: "basalt-columns:" + GetInstanceID());
+                    worldSourceId: "basalt-columns:" + GetEntityId());
                 _renderer.MaxDistance = _maximumDistance;
                 Color instanceTint = material.HasProperty("_BaseColor")
                     ? material.GetColor("_BaseColor")

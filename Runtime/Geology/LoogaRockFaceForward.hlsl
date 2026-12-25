@@ -51,7 +51,11 @@ static RockDerivatives RockVgDerivatives;
 // the array reads the mip of the mesh path (with TAA half a mip finer).
 #define ROCK_SAMPLE_TEXTURE2D_ARRAY(map, mapSampler, uv, index, uvDx, uvDy) \
     SAMPLE_TEXTURE2D_ARRAY_GRAD(map, mapSampler, uv, index, (uvDx) * _GlobalMipBias.y, (uvDy) * _GlobalMipBias.y)
+// A block of texture reads that runs only where the condition is true. Reads with explicit gradients can skip pixels. The
+// implicit gradients of the mesh path need all pixels of a 2 x 2 quad, so the block always runs there.
+#define ROCK_READ_IF(condition) [branch] if (condition)
 #else
+#define ROCK_READ_IF(condition)
 #define ROCK_SAMPLE_TEXTURE2D(map, mapSampler, uv, uvDx, uvDy) SAMPLE_TEXTURE2D(map, mapSampler, uv)
 #define ROCK_SAMPLE_TEXTURE2D_ARRAY(map, mapSampler, uv, index, uvDx, uvDy) \
     SAMPLE_TEXTURE2D_ARRAY(map, mapSampler, uv, index)
@@ -115,15 +119,31 @@ float RockHash31(float3 p)
 // Slope of the crack walls in the crack line shading, in meters of depth for each meter across.
 static const float CrackWallSlope = 1.5;
 
+// RockHash31 of the eight corners of a noise cell, with the shared terms calculated once. low: the corners (0,0,0), (1,0,0),
+// (0,1,0), (1,1,0). high: the same corners at z + 1.
+void RockCornerHashes(float3 cell, out float4 low, out float4 high)
+{
+    float3 p = frac(cell * 0.1031);
+    float3 next = frac((cell + 1.0) * 0.1031);
+    float4 x = float4(p.x, next.x, p.x, next.x);
+    float4 y = float4(p.yy, next.yy);
+    float4 sharedDot = x * (y + 33.33);
+    float4 lowDot = sharedDot + y * (p.z + 33.33) + p.z * (x + 33.33);
+    float4 highDot = sharedDot + y * (next.z + 33.33) + next.z * (x + 33.33);
+    low = frac((x + y + 2.0 * lowDot) * (p.z + lowDot));
+    high = frac((x + y + 2.0 * highDot) * (next.z + highDot));
+}
+
 float RockValueNoise(float3 p)
 {
-    float3 i = floor(p);
     float3 f = frac(p);
     f = f * f * (3.0 - 2.0 * f);
-    return lerp(lerp(lerp(RockHash31(i), RockHash31(i + float3(1, 0, 0)), f.x),
-                     lerp(RockHash31(i + float3(0, 1, 0)), RockHash31(i + float3(1, 1, 0)), f.x), f.y),
-                lerp(lerp(RockHash31(i + float3(0, 0, 1)), RockHash31(i + float3(1, 0, 1)), f.x),
-                     lerp(RockHash31(i + float3(0, 1, 1)), RockHash31(i + 1.0), f.x), f.y), f.z);
+    float4 low;
+    float4 high;
+    RockCornerHashes(floor(p), low, high);
+    low = lerp(low, high, f.z);
+    low.xy = lerp(low.xz, low.yw, f.x);
+    return lerp(low.x, low.y, f.y);
 }
 
 // Ridged multifractal of 3D value noise, 0 to 1 (Musgrave): folded octaves give sharp creases, and the finer octaves
@@ -178,14 +198,17 @@ float RockValueNoiseGradient(float3 p, out float3 gradient)
     float3 f = frac(p);
     float3 u = f * f * (3.0 - 2.0 * f);
     float3 du = 6.0 * f * (1.0 - f);
-    float a = RockHash31(i);
-    float b = RockHash31(i + float3(1, 0, 0));
-    float c = RockHash31(i + float3(0, 1, 0));
-    float d = RockHash31(i + float3(1, 1, 0));
-    float e = RockHash31(i + float3(0, 0, 1));
-    float g = RockHash31(i + float3(1, 0, 1));
-    float h = RockHash31(i + float3(0, 1, 1));
-    float k = RockHash31(i + 1.0);
+    float4 lowCorners;
+    float4 highCorners;
+    RockCornerHashes(i, lowCorners, highCorners);
+    float a = lowCorners.x;
+    float b = lowCorners.y;
+    float c = lowCorners.z;
+    float d = lowCorners.w;
+    float e = highCorners.x;
+    float g = highCorners.y;
+    float h = highCorners.z;
+    float k = highCorners.w;
     float low = lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
     float high = lerp(lerp(e, g, u.x), lerp(h, k, u.x), u.y);
     float x0 = lerp(b - a, d - c, u.y);
@@ -264,34 +287,91 @@ half3 RockUnpackRotated(float2 uv, float2 uvDx, float2 uvDy, float2 rotation, ha
     return normal;
 }
 
-void RockSampleTriplanar(float3 position, float3 positionDx, float3 positionDy, half3 normal, float scale,
-    float2 rotation, float2 offset, out half3 albedo, out half3 normalWS, out half4 mask)
+// Projections with less weight than this have no visible part. Without them most pixels read one projection of three.
+static const half RockMinimumWeight = 0.02h;
+
+// Weights of the three projections. A small weight becomes 0, without a step.
+half3 RockTriplanarWeights(half3 normal, half sharpness)
 {
-    half3 weights = pow(abs(normal), _TriplanarSharpness);
+    half3 weights = pow(abs(normal), sharpness);
     weights /= max(weights.x + weights.y + weights.z, 1e-4);
-    half3 axisSign = normal < 0 ? -1 : 1;
+    weights = max(weights - RockMinimumWeight, 0.0h);
+    return weights / (weights.x + weights.y + weights.z);
+}
 
-    float2 uvX = RockRotate(float2(position.z * axisSign.x, position.y) * scale, rotation) + offset;
-    float2 uvY = RockRotate(float2(position.x * axisSign.y, position.z) * scale, rotation) + offset * 1.37;
-    float2 uvZ = RockRotate(float2(-position.x * axisSign.z, position.y) * scale, rotation) - offset;
+// The texture coordinates of one scale of the rock texture, with their pixel steps.
+struct RockProjections
+{
+    float2 uvX;
+    float2 uvY;
+    float2 uvZ;
+    float2 uvXDx;
+    float2 uvXDy;
+    float2 uvYDx;
+    float2 uvYDy;
+    float2 uvZDx;
+    float2 uvZDy;
+    float2 rotation;
+};
+
+RockProjections RockProject(float3 position, float3 positionDx, float3 positionDy, half3 axisSign, float scale,
+    float2 rotation, float2 offset)
+{
+    RockProjections p;
+    p.uvX = RockRotate(float2(position.z * axisSign.x, position.y) * scale, rotation) + offset;
+    p.uvY = RockRotate(float2(position.x * axisSign.y, position.z) * scale, rotation) + offset * 1.37;
+    p.uvZ = RockRotate(float2(-position.x * axisSign.z, position.y) * scale, rotation) - offset;
     // The projections are linear in the position, so their steps are the same maps of the position steps.
-    float2 uvXDx = RockRotate(float2(positionDx.z * axisSign.x, positionDx.y) * scale, rotation);
-    float2 uvXDy = RockRotate(float2(positionDy.z * axisSign.x, positionDy.y) * scale, rotation);
-    float2 uvYDx = RockRotate(float2(positionDx.x * axisSign.y, positionDx.z) * scale, rotation);
-    float2 uvYDy = RockRotate(float2(positionDy.x * axisSign.y, positionDy.z) * scale, rotation);
-    float2 uvZDx = RockRotate(float2(-positionDx.x * axisSign.z, positionDx.y) * scale, rotation);
-    float2 uvZDy = RockRotate(float2(-positionDy.x * axisSign.z, positionDy.y) * scale, rotation);
+    p.uvXDx = RockRotate(float2(positionDx.z * axisSign.x, positionDx.y) * scale, rotation);
+    p.uvXDy = RockRotate(float2(positionDy.z * axisSign.x, positionDy.y) * scale, rotation);
+    p.uvYDx = RockRotate(float2(positionDx.x * axisSign.y, positionDx.z) * scale, rotation);
+    p.uvYDy = RockRotate(float2(positionDy.x * axisSign.y, positionDy.z) * scale, rotation);
+    p.uvZDx = RockRotate(float2(-positionDx.x * axisSign.z, positionDx.y) * scale, rotation);
+    p.uvZDy = RockRotate(float2(-positionDy.x * axisSign.z, positionDy.y) * scale, rotation);
+    p.rotation = rotation;
+    return p;
+}
 
-    albedo = ROCK_SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uvX, uvXDx, uvXDy).rgb * weights.x +
-             ROCK_SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uvY, uvYDx, uvYDy).rgb * weights.y +
-             ROCK_SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uvZ, uvZDx, uvZDy).rgb * weights.z;
-    mask = ROCK_SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, uvX, uvXDx, uvXDy) * weights.x +
-           ROCK_SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, uvY, uvYDx, uvYDy) * weights.y +
-           ROCK_SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, uvZ, uvZDx, uvZDy) * weights.z;
+half4 RockSampleMask(RockProjections p, half3 weights)
+{
+    half4 mask = 0.0h;
+    ROCK_READ_IF(weights.x > 0.0h)
+    {
+        mask += ROCK_SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, p.uvX, p.uvXDx, p.uvXDy) * weights.x;
+    }
+    ROCK_READ_IF(weights.y > 0.0h)
+    {
+        mask += ROCK_SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, p.uvY, p.uvYDx, p.uvYDy) * weights.y;
+    }
+    ROCK_READ_IF(weights.z > 0.0h)
+    {
+        mask += ROCK_SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, p.uvZ, p.uvZDx, p.uvZDy) * weights.z;
+    }
+    return mask;
+}
 
-    half3 normalX = RockUnpackRotated(uvX, uvXDx, uvXDy, rotation, _NormalStrength);
-    half3 normalY = RockUnpackRotated(uvY, uvYDx, uvYDy, rotation, _NormalStrength * _TopNormalStrength);
-    half3 normalZ = RockUnpackRotated(uvZ, uvZDx, uvZDy, rotation, _NormalStrength);
+void RockSampleTriplanar(RockProjections p, half3 weights, half3 axisSign, half3 normal, out half3 albedo,
+    out half3 normalWS)
+{
+    albedo = 0.0h;
+    half3 normalX = half3(0.0h, 0.0h, 1.0h);
+    half3 normalY = normalX;
+    half3 normalZ = normalX;
+    ROCK_READ_IF(weights.x > 0.0h)
+    {
+        albedo += ROCK_SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, p.uvX, p.uvXDx, p.uvXDy).rgb * weights.x;
+        normalX = RockUnpackRotated(p.uvX, p.uvXDx, p.uvXDy, p.rotation, _NormalStrength);
+    }
+    ROCK_READ_IF(weights.y > 0.0h)
+    {
+        albedo += ROCK_SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, p.uvY, p.uvYDx, p.uvYDy).rgb * weights.y;
+        normalY = RockUnpackRotated(p.uvY, p.uvYDx, p.uvYDy, p.rotation, _NormalStrength * _TopNormalStrength);
+    }
+    ROCK_READ_IF(weights.z > 0.0h)
+    {
+        albedo += ROCK_SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, p.uvZ, p.uvZDx, p.uvZDy).rgb * weights.z;
+        normalZ = RockUnpackRotated(p.uvZ, p.uvZDx, p.uvZDy, p.rotation, _NormalStrength);
+    }
     normalWS = LoogaBlendTriplanarNormals(normal, weights, axisSign, normalX, normalY, normalZ);
 }
 
@@ -511,8 +591,7 @@ void RockMineralStains(float3 positionWS, half3 geometryNormal, inout half3 albe
 void RockSampleMoss(float3 position, float3 positionDx, float3 positionDy, half3 normal, out half4 albedo,
     out half3 normalWS, out half4 mask)
 {
-    half3 weights = pow(abs(normal), 4.0);
-    weights /= max(weights.x + weights.y + weights.z, 1e-4);
+    half3 weights = RockTriplanarWeights(normal, 4.0h);
     half3 axisSign = normal < 0 ? -1 : 1;
     float scale = 1.0 / max(_MossTiling, 0.05);
     float2 uvX = float2(position.z * axisSign.x, position.y) * scale + 0.31;
@@ -524,18 +603,32 @@ void RockSampleMoss(float3 position, float3 positionDx, float3 positionDy, half3
     float2 uvYDy = float2(positionDy.x * axisSign.y, positionDy.z) * scale;
     float2 uvZDx = float2(-positionDx.x * axisSign.z, positionDx.y) * scale;
     float2 uvZDy = float2(-positionDy.x * axisSign.z, positionDy.y) * scale;
-    albedo = ROCK_SAMPLE_TEXTURE2D(_MossMap, sampler_MossMap, uvX, uvXDx, uvXDy) * weights.x +
-             ROCK_SAMPLE_TEXTURE2D(_MossMap, sampler_MossMap, uvY, uvYDx, uvYDy) * weights.y +
-             ROCK_SAMPLE_TEXTURE2D(_MossMap, sampler_MossMap, uvZ, uvZDx, uvZDy) * weights.z;
-    mask = ROCK_SAMPLE_TEXTURE2D(_MossMaskMap, sampler_MossMap, uvX, uvXDx, uvXDy) * weights.x +
-           ROCK_SAMPLE_TEXTURE2D(_MossMaskMap, sampler_MossMap, uvY, uvYDx, uvYDy) * weights.y +
-           ROCK_SAMPLE_TEXTURE2D(_MossMaskMap, sampler_MossMap, uvZ, uvZDx, uvZDy) * weights.z;
-    half3 normalX = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_MossNormalMap, sampler_MossMap, uvX, uvXDx, uvXDy),
-        _MossNormalStrength);
-    half3 normalY = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_MossNormalMap, sampler_MossMap, uvY, uvYDx, uvYDy),
-        _MossNormalStrength);
-    half3 normalZ = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_MossNormalMap, sampler_MossMap, uvZ, uvZDx, uvZDy),
-        _MossNormalStrength);
+    albedo = 0.0h;
+    mask = 0.0h;
+    half3 normalX = half3(0.0h, 0.0h, 1.0h);
+    half3 normalY = normalX;
+    half3 normalZ = normalX;
+    ROCK_READ_IF(weights.x > 0.0h)
+    {
+        albedo += ROCK_SAMPLE_TEXTURE2D(_MossMap, sampler_MossMap, uvX, uvXDx, uvXDy) * weights.x;
+        mask += ROCK_SAMPLE_TEXTURE2D(_MossMaskMap, sampler_MossMap, uvX, uvXDx, uvXDy) * weights.x;
+        normalX = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_MossNormalMap, sampler_MossMap, uvX, uvXDx, uvXDy),
+            _MossNormalStrength);
+    }
+    ROCK_READ_IF(weights.y > 0.0h)
+    {
+        albedo += ROCK_SAMPLE_TEXTURE2D(_MossMap, sampler_MossMap, uvY, uvYDx, uvYDy) * weights.y;
+        mask += ROCK_SAMPLE_TEXTURE2D(_MossMaskMap, sampler_MossMap, uvY, uvYDx, uvYDy) * weights.y;
+        normalY = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_MossNormalMap, sampler_MossMap, uvY, uvYDx, uvYDy),
+            _MossNormalStrength);
+    }
+    ROCK_READ_IF(weights.z > 0.0h)
+    {
+        albedo += ROCK_SAMPLE_TEXTURE2D(_MossMap, sampler_MossMap, uvZ, uvZDx, uvZDy) * weights.z;
+        mask += ROCK_SAMPLE_TEXTURE2D(_MossMaskMap, sampler_MossMap, uvZ, uvZDx, uvZDy) * weights.z;
+        normalZ = UnpackNormalScale(ROCK_SAMPLE_TEXTURE2D(_MossNormalMap, sampler_MossMap, uvZ, uvZDx, uvZDy),
+            _MossNormalStrength);
+    }
     normalWS = LoogaBlendTriplanarNormals(normal, weights, axisSign, normalX, normalY, normalZ);
 }
 
@@ -1026,10 +1119,10 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
 
     // Two scales of the same texture. A height-aware noise blend hides the repeat of each scale.
     float baseScale = 1.0 / max(_Tiling, 0.01);
+#if defined(_ROCK_UV)
     half3 albedoNear;
     half3 normalNear;
     half4 maskNear;
-#if defined(_ROCK_UV)
     // Red of the asset mask marks the ground. The blue channel holds the texture height as in the rock mask.
     RockSampleAsset(input.uv, positionWS, geometryNormal, positionDx, positionDy, albedoNear, normalNear, maskNear);
     groundWeight = maskNear.r;
@@ -1038,24 +1131,39 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     {
         groundWeight = max(groundWeight, saturate((geometryNormal.y - (_GroundUpStart - 0.15h)) / 0.15h));
     }
-    half3 albedoFar = albedoNear;
-    half3 normalFar = normalNear;
-    half4 maskFar = maskNear;
-    half farWeight = 0.0h;
+    albedo = albedoNear;
+    normalWS = normalNear;
+    half4 mask = maskNear;
 #else
-    RockSampleTriplanar(positionWS, positionDx, positionDy, geometryNormal, baseScale, float2(1, 0), float2(0, 0),
-        albedoNear, normalNear, maskNear);
-    half3 albedoFar;
-    half3 normalFar;
-    half4 maskFar;
-    RockSampleTriplanar(positionWS, positionDx, positionDy, geometryNormal, baseScale / _MacroScale,
-        float2(0.799, 0.602), float2(0.37, 0.71), albedoFar, normalFar, maskFar);
+    half3 weights = RockTriplanarWeights(geometryNormal, _TriplanarSharpness);
+    half3 axisSign = geometryNormal < 0 ? -1 : 1;
+    RockProjections nearScale = RockProject(positionWS, positionDx, positionDy, axisSign, baseScale, float2(1, 0),
+        float2(0, 0));
+    RockProjections farScale = RockProject(positionWS, positionDx, positionDy, axisSign, baseScale / _MacroScale,
+        float2(0.799, 0.602), float2(0.37, 0.71));
+    half4 maskNear = RockSampleMask(nearScale, weights);
+    half4 maskFar = RockSampleMask(farScale, weights);
     float blendNoise = RockValueNoise(positionWS / max(_MacroBlendScale, 0.1)) * 0.65 +
                        RockValueNoise(positionWS / max(_MacroBlendScale * 0.37, 0.1) + 17.3) * 0.35;
     half farWeight = saturate((blendNoise - 0.5 + (maskFar.b - maskNear.b) * _HeightBlend) * 3.0 + 0.5) * _MacroAmount;
-#endif
+    half3 albedoNear = 0.0h;
+    half3 normalNear = geometryNormal;
+    half3 albedoFar = 0.0h;
+    half3 normalFar = geometryNormal;
+    // Large areas show only one of the scales.
+    ROCK_READ_IF(farWeight < 1.0h)
+    {
+        RockSampleTriplanar(nearScale, weights, axisSign, geometryNormal, albedoNear, normalNear);
+    }
+    ROCK_READ_IF(farWeight > 0.0h)
+    {
+        RockSampleTriplanar(farScale, weights, axisSign, geometryNormal, albedoFar, normalFar);
+    }
     albedo = lerp(albedoNear, albedoFar, farWeight);
     normalWS = normalize(lerp(normalNear, normalFar, farWeight));
+    half4 mask = lerp(maskNear, maskFar, farWeight);
+#endif
+    half textureBrightness = dot(albedo, half3(0.333h, 0.333h, 0.333h));
     // Fractal detail below the mesh grid: the ridged fractal is a height on the surface. Its slope comes from two more
     // samples a short world distance along the surface, so it is smooth per pixel. A slope from screen derivatives
     // changed only per 2 x 2 pixel block and looked blocky. The valleys darken. It fades out with distance.
@@ -1091,8 +1199,6 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
             fractalCavity = (half)((1.0 - h0) * fade * 0.5);
         }
     }
-    half4 mask = lerp(maskNear, maskFar, farWeight);
-
     // Variation from the generated geometry: layer color, hard layers, large patches and cavities.
     half3 layerColor = lerp(_BandColorA.rgb, _BandColorB.rgb, layerValue);
     albedo *= lerp(1.0, layerColor, _BandStrength);
@@ -1187,8 +1293,10 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     // Dust from the terrain ground at the base. Only layers with Object Dust, such as sand and dry dirt, leave dust.
     // Grass and rock ground leave none. The dust is a thin film: it takes the ground colour, settles in the low parts
     // of the rock, and keeps the rock normal. A renderer without terrain control maps has no layers and keeps the rock.
+    // Dust Reach keeps the upper part of the blend height clean. 0.5 = the lower half of the blend height.
+    half reach = saturate(1.0h - (1.0h - groundWeight) / max(_GroundDustReach, 0.05h));
     [branch]
-    if (groundWeight > 0.001 && _GroundLayerCount > 0.5 && _GroundDustAmount > 0.001h)
+    if (reach > 0.001h && _GroundLayerCount > 0.5 && _GroundDustAmount > 0.001h)
     {
         half3 groundAlbedo;
         half3 groundNormal;
@@ -1200,8 +1308,6 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
         half objectDust;
         LoogaSampleTerrainGround(positionWS, positionWS.xz + input.groundOffset, positionDx, positionDy,
             geometryNormal, groundAlbedo, groundNormal, groundSmoothness, coverStrength, groundOcclusion, objectDust);
-        // Dust Reach keeps the upper part of the blend height clean. 0.5 = the lower half of the blend height.
-        half reach = saturate(1.0h - (1.0h - groundWeight) / max(_GroundDustReach, 0.05h));
         half dustWeight = reach * objectDust;
         [branch]
         if (dustWeight > 0.001h)
@@ -1220,8 +1326,7 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
             // texture first (mask blue), and bright raised grains stay clean longest.
             half grains = (half)(RockValueNoise(positionWS * 1.7 + 23.1) * 0.6 +
                                  RockValueNoise(positionWS * 6.3 + 5.7) * 0.4) - 0.5h;
-            half rockBrightness = dot(albedoNear, half3(0.333h, 0.333h, 0.333h));
-            half dust = saturate((dustWeight - 0.5h + grains * 0.6h - (rockBrightness - 0.4h) * 0.3h -
+            half dust = saturate((dustWeight - 0.5h + grains * 0.6h - (textureBrightness - 0.4h) * 0.3h -
                                   ((half)mask.b - 0.5h) * _GroundHeightBlend) / _GroundContrast + 0.5h);
             dust *= _GroundDustAmount;
             albedo = lerp(albedo, groundAlbedo * _GroundColor.rgb, dust);
@@ -1231,8 +1336,10 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
         }
     }
 #endif
-    // In a cave the rock above blocks the sky and bounce light. Occlusion scales both.
-    occlusion *= 1.0h - input.caveShade.x;
+    // In a cave the rock above blocks the sky and bounce light. Occlusion scales both. The realtime global illumination
+    // knows the real light in the cave, so the shade is only for the part without it.
+    if (input.caveShade.x > 0.0h)
+        occlusion *= 1.0h - input.caveShade.x * (1.0h - GetLoogaGiCoverage(positionWS));
     // Crack lines. The distance comes from the vertices, so the crack stays sharp on any mesh. A crack is a narrow groove: its
     // opening changes along it, its rims are rough at the scale of the grains, its walls turn the normal so they take the
     // light as real walls do, its core is dark, and its worn lips are a little pale. The pixel coverage sets the strength, so a

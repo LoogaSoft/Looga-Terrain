@@ -332,6 +332,9 @@ float4 _LoogaWaterSsrParams;
 float4 _LoogaWaterReflectionColorParams;
 // 1 while LoogaWaterReflectionFeature draws the water depth for the reflection trace.
 float _LoogaWaterReflectionDepthPass;
+// 1 while LoogaWaterReflectionFeature draws one water depth for both: the surface depth into the depth target and the
+// calm depth of the reflection trace into the color target (red).
+float _LoogaWaterMergedDepthPass;
 
 // Set by LoogaPlanarReflection for the current camera. x: plane height in meters. y: weight, 0 = off.
 // z: mip count. w: distortion by the surface normals, as a share of the screen.

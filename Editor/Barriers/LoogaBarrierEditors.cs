@@ -118,7 +118,7 @@ namespace LoogaSoft.Terrain.Barriers.Editor
                 return;
 
             // Every run that uses this set builds again with the new settings.
-            foreach (LoogaBarrierRun run in Object.FindObjectsByType<LoogaBarrierRun>(FindObjectsSortMode.None))
+            foreach (LoogaBarrierRun run in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaBarrierRun>())
             {
                 if (run.Set == target)
                 {

@@ -144,7 +144,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
                     return;
                 }
                 stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var change);
-                Object changed = EditorUtility.EntityIdToObject(change.instanceId);
+                Object changed = LoogaSoft.Instancing.EntityIdValues.ChangedObject(change);
                 GameObject owner = changed is Component component ? component.gameObject : changed as GameObject;
                 if (owner && IsInput(owner.transform))
                 {
@@ -179,7 +179,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
             {
                 _findNetwork = false;
                 _searchedWorlds = worlds;
-                _network = Object.FindFirstObjectByType<LoogaRoadNetwork>();
+                _network = Object.FindAnyObjectByType<LoogaRoadNetwork>();
             }
             LoogaStampWorld world = _network ? _network.World : null;
             if (ReferenceEquals(world, _world)) return;
@@ -226,7 +226,9 @@ namespace LoogaSoft.Terrain.Roads.Editor
         private static void OnBeforeCapture()
         {
             _tick++;
-            if (Suspended || !LoogaRoadSlabs.IsLive(_network)) return;
+            if (!LoogaRoadSlabs.IsLive(_network)) return;
+            KeepMasks();
+            if (Suspended) return;
             // The first update keeps the saved meshes and only sets the masks, so it runs at once.
             bool first = _state.Slabs == null && !_rebuildAll;
             if (!first)
@@ -239,6 +241,17 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 }
             }
             Run();
+        }
+
+        // A scene load without sceneOpened replaces the stamps, and the new texture sources have no masks. The restore after
+        // a player build that takes the scene from the build cache is such a load. Without this, the next texture update
+        // painted the roads from the old mask files (Kubera World 2026-12-24). The masks go back before the first capture
+        // of the new world, so they start no terrain update. The roads of the new scene are then compared with the state.
+        private static void KeepMasks()
+        {
+            if (!LoogaRoadSlabs.AttachMasks(_network, _state)) return;
+            LoogaRoadSlabs.Trace("live: masks set again");
+            MarkChanged("new mask stamps");
         }
 
         // The piers stand on the CPU heights. During a load the rock and the ground rise change the heights for some
@@ -332,8 +345,12 @@ namespace LoogaSoft.Terrain.Roads.Editor
             public float GridCell;
             public int GridWidth;
             public int GridDepth;
-            public int Shoulder;
-            public int Clear;
+            public ulong Shoulder;
+            public ulong Clear;
+            // Work that waited at the reload. An area without width = none.
+            public bool Changed;
+            public bool BridgesWait;
+            public Rect Heights;
         }
 
         // The road code of this domain. A change of the editor or runtime road assemblies builds the state again.
@@ -341,21 +358,24 @@ namespace LoogaSoft.Terrain.Roads.Editor
             typeof(LoogaRoadSlabs).Assembly.ManifestModule.ModuleVersionId + "|" +
             typeof(LoogaRoadNetwork).Assembly.ManifestModule.ModuleVersionId;
 
-        // Keeps the state of a complete update over a script reload. The scene does not change in a reload, so the next
-        // domain needs no first update. Returns false when the state must be released.
+        // Keeps the state over a script reload, with the work that waits. The scene does not change in a reload, so the
+        // next domain needs no first update. The masks must stay: the stamp world finishes its open updates in the
+        // reload, and without the masks it paints the roads from the old mask files. Returns false when the state must be
+        // released.
         private static bool StoreForReload()
         {
             LoogaRoadSlabs.LiveState state = _state;
             if (state.Slabs == null || state.MaskParts == null || state.Grid == null || !state.ShoulderTexture ||
-                !state.ClearTexture || _changed || _rebuildAll || _heights.HasValue || _bridgesWait) return false;
+                !state.ClearTexture || _rebuildAll) return false;
             var kept = new ReloadState
             {
                 Code = CodeVersion, SlabNames = new string[state.Slabs.Count],
                 SlabSignatures = new ulong[state.Slabs.Count], PartNames = new string[state.MaskParts.Count],
                 PartShapes = new ulong[state.MaskParts.Count], PartAreas = new Rect[state.MaskParts.Count],
                 GridBox = state.Grid.Box, GridCell = state.Grid.Cell, GridWidth = state.Grid.Width,
-                GridDepth = state.Grid.Depth, Shoulder = state.ShoulderTexture.GetInstanceID(),
-                Clear = state.ClearTexture.GetInstanceID()
+                GridDepth = state.Grid.Depth, Shoulder = LoogaSoft.Instancing.EntityIdValues.ToValue(state.ShoulderTexture),
+                Clear = LoogaSoft.Instancing.EntityIdValues.ToValue(state.ClearTexture), Changed = _changed,
+                BridgesWait = _bridgesWait, Heights = _heights ?? default
             };
             int index = 0;
             foreach (KeyValuePair<string, ulong> slab in state.Slabs)
@@ -383,8 +403,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
             SessionState.EraseString(ReloadKey);
             if (json.Length == 0) return;
             var kept = JsonUtility.FromJson<ReloadState>(json);
-            var shoulder = EditorUtility.InstanceIDToObject(kept.Shoulder) as Texture2D;
-            var clear = EditorUtility.InstanceIDToObject(kept.Clear) as Texture2D;
+            var shoulder = LoogaSoft.Instancing.EntityIdValues.ToObject(kept.Shoulder) as Texture2D;
+            var clear = LoogaSoft.Instancing.EntityIdValues.ToObject(kept.Clear) as Texture2D;
             int size = kept.GridWidth * kept.GridDepth;
             bool valid = kept.Code == CodeVersion && shoulder && clear && size > 0 &&
                 shoulder.width == kept.GridWidth && shoulder.height == kept.GridDepth &&
@@ -416,6 +436,14 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 state.MaskParts[kept.PartNames[index]] = (kept.PartShapes[index], kept.PartAreas[index]);
             }
             _state = state;
+            _bridgesWait = kept.BridgesWait;
+            if (kept.Changed) MarkChanged("script reload");
+            if (kept.Heights.width > 0f)
+            {
+                // The stamp world completes its height work before the reload.
+                _heights = kept.Heights;
+                _settled = true;
+            }
         }
         #endregion
     }

@@ -209,6 +209,8 @@ namespace LoogaSoft.Terrain.Water
         private double _clock;
         // Seconds since the last wave update.
         private double _sinceUpdate;
+        // True while no camera sees the ocean and the waves stand still.
+        private bool _paused;
         // Cascades of the last update that wait for a frame, highest index first, with the time and step of the update.
         private int _pendingCascades;
         private float _pendingTime;
@@ -223,6 +225,19 @@ namespace LoogaSoft.Terrain.Water
         // Water body of the surface. It raises CameraPrepared after it set the foam, shore and near shore data of the
         // frame on the surface, and the grid copies that data then.
         private LoogaWaterBody _surfaceBody;
+
+        // Metres over the surface level that the waves can reach.
+        private const float WaveMargin = 4f;
+
+        /// <summary>
+        /// The wave simulation stops while no camera sees the ocean (<see cref="OceanVisibility"/>). The wave time goes on,
+        /// so the shore waves and the wet sand do not stop, and the waves are at the correct time when they come back. The
+        /// foam goes on from its last state.
+        /// </summary>
+        public static bool PauseWhenHidden { get; set; } = true;
+
+        /// <summary>True while no camera sees the ocean and its simulation is stopped.</summary>
+        public bool IsPaused => _paused;
 
         public RenderTexture Displacement => _displacement;
         public RenderTexture Foam => _foam;
@@ -245,6 +260,8 @@ namespace LoogaSoft.Terrain.Water
             SetSurfaceBody(null);
             Shader.SetGlobalVector(GlobalParamsId, Vector4.zero);
             Shader.SetGlobalVector(GlobalGridId, Vector4.zero);
+            OceanVisibility.Level = float.NaN;
+            _paused = false;
             Release();
             _commands?.Release();
             _commands = null;
@@ -283,7 +300,22 @@ namespace LoogaSoft.Terrain.Water
             double step = System.Math.Clamp(elapsed, 0.0, Time.maximumDeltaTime);
             _lastStep = now;
             _clock = (_clock + step) % WaveTimePeriod;
+            if (CanPause(unfrozen) && !OceanVisibility.IsNeeded(cameras))
+            {
+                _paused = true;
+                Shader.SetGlobalFloat(GlobalTimeId, (float)_clock);
+                return;
+            }
             Simulate((float)_clock, step, unfrozen);
+            _paused = false;
+        }
+
+        // Only an ocean with a surface has a level to test, and only complete waves can stand still.
+        private bool CanPause(bool restart)
+        {
+            OceanVisibility.Level = _surface ? _surface.bounds.center.y + WaveMargin : float.NaN;
+            return PauseWhenHidden && _surface && !restart && _displacement && !_spectrumDirty && _textureSize == Size &&
+                   _textureCascades == CascadeCount && _textureHalf == _halfPrecisionFFT;
         }
 
         // A surface with a water body draws the grid when the body has prepared the camera. Before, the grid copied the
@@ -532,11 +564,12 @@ namespace LoogaSoft.Terrain.Water
 
         // Runs the wave updates of this frame and returns true when a cascade changed. As in GodotOceanWaves, an update
         // comes every 1 / updates per second. It first finishes the cascades of the previous update, then queues all
-        // cascades. Each frame runs one queued cascade. A restart or a frozen ocean runs all cascades at once.
+        // cascades. Each frame runs one queued cascade. A restart, a frozen ocean and the end of a pause run all cascades
+        // at once.
         private bool UpdateCascades(float time, double step, bool restart)
         {
             float frameStep = Mathf.Clamp((float)step, 0f, WarmUpStep);
-            if (restart || _updatesPerSecond <= 0f || _freeze)
+            if (restart || _paused || _updatesPerSecond <= 0f || _freeze)
             {
                 _pendingCascades = 0;
                 _sinceUpdate = 0;

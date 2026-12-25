@@ -2340,6 +2340,25 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 clear.TryGetComponent(out LoogaStampTextureSource _);
         }
 
+        /// <summary>
+        /// Gives the live masks to the shoulder and clear stamps when their sources do not have them. Returns true when a
+        /// source did not have its mask. A state without masks changes nothing.
+        /// </summary>
+        internal static bool AttachMasks(LoogaRoadNetwork roadNetwork, LiveState state)
+        {
+            if (!state.ShoulderTexture || !state.ClearTexture) return false;
+            bool shoulder = AttachMask(roadNetwork.ShoulderStamp, state.ShoulderTexture);
+            bool clear = AttachMask(roadNetwork.ClearStamp, state.ClearTexture);
+            return shoulder || clear;
+        }
+
+        private static bool AttachMask(Component stamp, Texture2D mask)
+        {
+            if (!stamp.TryGetComponent(out LoogaStampTextureSource source) || source.FalloffTexture == mask) return false;
+            source.SetFalloffTexture(mask);
+            return true;
+        }
+
         /// <summary>Adds a texture source to the shoulder stamp and the clear stamp (undo records).</summary>
         internal static void MakeLive(LoogaRoadNetwork roadNetwork)
         {

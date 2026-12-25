@@ -10,13 +10,10 @@ namespace LoogaSoft.Terrain.Geology
     // The virtual geometry of the rock chunks of one generator output (LoogaGeneratedVirtualGeometry). The owner adds
     // its chunks (a chunk object with a LOD group of three level renderers) and calls Apply after the build or the load.
     // A chunk on virtual geometry is one instance with its finest rock mesh. It keeps its collider (a position-only copy
-    // of level 1) and, when its cover draws, renderers for the terrain cover only. A chunk with noise cut-aways or near
-    // a cave entrance stays on the mesh path, because the virtual geometry raster has no clip.
+    // of level 1) and, when its cover draws, renderers for the terrain cover only. A chunk with noise cut-aways or in the
+    // area of a cave entrance draws with a masked material copy, which clips the same pixels as the mesh passes.
     internal sealed class RockFaceVirtualChunks
     {
-        // The margin around a cave entrance where the chunks stay on the mesh path (the entrance clip), in meters.
-        private const float EntranceMargin = 4f;
-
         private readonly List<Chunk> _chunks = new();
         // Renderers that draw only the terrain cover of a virtual geometry chunk.
         private readonly HashSet<MeshRenderer> _coverRenderers = new();
@@ -42,7 +39,7 @@ namespace LoogaSoft.Terrain.Geology
             public int Instance = -1;
             public Material InstanceMaterial;
             public bool MeshPath;
-            // True when the chunk has noise cut-aways: its virtual geometry material is masked.
+            // True when the chunk has noise cut-aways or a cave entrance: its virtual geometry material is masked.
             public bool Masked;
             // The vertex count, bounds and LOD transition of each level, kept after the move.
             public (int VertexCount, Bounds Bounds)[] Shapes;
@@ -128,20 +125,19 @@ namespace LoogaSoft.Terrain.Geology
             for (int index = 0; index < entries.Length; index++)
             {
                 Chunk chunk = _chunks[index];
-                Bounds near = chunk.Bounds;
-                near.Expand(2f * EntranceMargin);
-                // Chunks near a cave entrance stay meshes: the cave tools read their finest level. Chunks with cut-aways
-                // stay meshes when the shader has no masked passes.
-                bool cutAway = entries[index].CutAway;
-                if (Intersects(near, entrances) || cutAway && !masks)
+                // Chunks with noise cut-aways or in a cave entrance area clip pixels (RockClipShow): they need the masked
+                // passes of the shader. The cave tools read the finest level near an entrance (ReadToolMeshes), so
+                // without a cache file such a chunk stays a mesh.
+                bool nearEntrance = RockFaceChunks.InAreas(chunk.Bounds, entrances);
+                bool clips = entries[index].CutAway || nearEntrance;
+                if (clips && !masks || nearEntrance && cachePath == null)
                 {
                     FreeCpuCopies(chunk, entrances);
                     chunk.MeshPath = true;
                     LoogaGeneratedVirtualGeometry.MeshPathChunkCount++;
                     continue;
                 }
-                // Chunks with noise cut-aways draw with a masked material copy (the clip of RockClipShow).
-                chunk.Masked = cutAway;
+                chunk.Masked = clips;
                 Move(chunk, entries[index].Data, alongLight, coverDraws, meshes, removed);
             }
             meshes.RemoveAll(removed.Contains);
@@ -349,17 +345,15 @@ namespace LoogaSoft.Terrain.Geology
         }
 
         /// <summary>
-        /// True when a chunk near the cave entrance areas is not as an entrance needs it: it draws as virtual geometry
-        /// (the raster has no entrance clip), or its finest level has no CPU copy (the cave tools read it). This happens
-        /// when the owner loaded before the entrance enabled. The owner then loads again.
+        /// True when a chunk in the cave entrance areas is not as an entrance needs it: it draws as opaque virtual
+        /// geometry (without the entrance clip), or it is a mesh whose finest level has no CPU copy (the cave tools read
+        /// it). This happens when the owner loaded before the entrance enabled. The owner then loads again.
         /// </summary>
         public bool MissesEntrances(IReadOnlyList<Bounds> areas)
         {
             foreach (Chunk chunk in _chunks)
             {
-                Bounds near = chunk.Bounds;
-                near.Expand(2f * EntranceMargin);
-                if (chunk.Instance >= 0 && Intersects(near, areas)) return true;
+                if (chunk.Instance >= 0 && !chunk.Masked && RockFaceChunks.InAreas(chunk.Bounds, areas)) return true;
                 if (chunk.Levels != null && chunk.Levels[0] && !chunk.Levels[0].isReadable &&
                     RockFaceChunks.InAreas(chunk.Levels[0].bounds, areas))
                 {
@@ -378,15 +372,6 @@ namespace LoogaSoft.Terrain.Geology
             {
                 RockFaceChunks.FreeCpuCopy(chunk.Levels[level], chunk.Collider && level == 1, level == 0 ? entrances : null);
             }
-        }
-
-        private static bool Intersects(Bounds bounds, IReadOnlyList<Bounds> areas)
-        {
-            foreach (Bounds area in areas)
-            {
-                if (area.Intersects(bounds)) return true;
-            }
-            return false;
         }
 
         private static void Destroy(UnityEngine.Object target)

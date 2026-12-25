@@ -242,7 +242,7 @@ namespace LoogaSoft.Terrain.Instances.Tests
             }
             finally
             {
-                foreach (var terrain in Object.FindObjectsByType<UnityEngine.Terrain>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                foreach (var terrain in LoogaSoft.Instancing.UnityObjects.FindAll<UnityEngine.Terrain>(FindObjectsInactive.Include))
                 {
                     if (terrain.terrainData == first || terrain.terrainData == second)
                     {

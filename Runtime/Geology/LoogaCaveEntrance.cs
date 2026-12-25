@@ -265,15 +265,15 @@ namespace LoogaSoft.Terrain.Geology
             UploadBoxes();
         }
 
-        private string ReloadKey => "LoogaSoft.Terrain.CaveEntrance." + GetInstanceID();
+        private string ReloadKey => "LoogaSoft.Terrain.CaveEntrance." + GetEntityId();
 
         // The output as the next domain reads it after a script reload. Root 0 is an entrance without a mesh.
         [System.Serializable]
         private sealed class ReloadState
         {
-            public int Root;
-            public int Mesh;
-            public int Terrain;
+            public ulong Root;
+            public ulong Mesh;
+            public ulong Terrain;
             public int Triangles;
             public Matrix4x4 Frame;
             public Vector3 BoxMin;
@@ -286,9 +286,9 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
             GeneratedReloadHandover.Store(ReloadKey, new ReloadState
             {
-                Root = _root ? _root.GetInstanceID() : 0,
-                Mesh = _mesh ? _mesh.GetInstanceID() : 0,
-                Terrain = _groundTerrain ? _groundTerrain.GetInstanceID() : 0,
+                Root = GeneratedReloadHandover.Id(_root),
+                Mesh = GeneratedReloadHandover.Id(_mesh),
+                Terrain = GeneratedReloadHandover.Id(_groundTerrain),
                 Triangles = TriangleCount,
                 Frame = _frame,
                 BoxMin = _boxMin,
@@ -442,7 +442,7 @@ namespace LoogaSoft.Terrain.Geology
         internal static List<Bounds> DetailAreas()
         {
             var areas = new List<Bounds>();
-            foreach (LoogaCaveEntrance entrance in FindObjectsByType<LoogaCaveEntrance>(FindObjectsSortMode.None))
+            foreach (LoogaCaveEntrance entrance in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaCaveEntrance>())
             {
                 if (!entrance.isActiveAndEnabled) continue;
                 float half = 0.5f * entrance._width;
@@ -610,14 +610,14 @@ namespace LoogaSoft.Terrain.Geology
         private static List<MeshRenderer> WallRenderers(Bounds area)
         {
             var renderers = new List<MeshRenderer>();
-            foreach (LoogaCliffWall wall in FindObjectsByType<LoogaCliffWall>(FindObjectsSortMode.None))
+            foreach (LoogaCliffWall wall in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaCliffWall>())
             {
                 if (wall.isActiveAndEnabled && wall.GeneratedBounds.Intersects(area))
                 {
                     wall.GetGeneratedRenderers(0, renderers);
                 }
             }
-            foreach (LoogaRockFace face in FindObjectsByType<LoogaRockFace>(FindObjectsSortMode.None))
+            foreach (LoogaRockFace face in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaRockFace>())
             {
                 if (face.isActiveAndEnabled && face.GeneratedBounds.Intersects(area))
                 {
@@ -1042,24 +1042,43 @@ namespace LoogaSoft.Terrain.Geology
         {
             if (!_root || _groundBlock == null || !_groundTerrain) return;
 
-            RefreshDestroyedCoverMaterial();
+            RefreshMissingCoverMaterial();
             if (LoogaTerrainGroundBlock.HasControlMaps(_groundBlock)) return;
+            CreateGroundBlock();
+        }
+
+        /// <summary>
+        /// The terrain applied its surface or replaced its splat maps. The entrance can be built before that, for example
+        /// on scene load, and then it has no cover material and no ground layers. Main thread.
+        /// </summary>
+        internal void RefreshGround(UnityEngine.Terrain terrain)
+        {
+            if (!_root || _groundBlock == null || !_groundTerrain || _groundTerrain != terrain) return;
+
+            RefreshMissingCoverMaterial();
+            CreateGroundBlock();
+        }
+
+        private void CreateGroundBlock()
+        {
             _groundBlock = LoogaTerrainGroundBlock.Create(_groundTerrain);
             _groundBlock.SetFloat(CaveShadeId, 1f);
             _root.GetComponent<MeshRenderer>().SetPropertyBlock(_groundBlock);
         }
 
         // A script reload destroys the surface mesh material of the cover submesh, and the generated root keeps the
-        // destroyed reference (AdoptAfterReload). The empty slot drew magenta. This takes the current material again.
-        private void RefreshDestroyedCoverMaterial()
+        // destroyed reference (AdoptAfterReload). The empty slot drew magenta. This takes the current material again. An
+        // entrance that was built before the terrain surface applied has no slot for the cover yet.
+        private void RefreshMissingCoverMaterial()
         {
             var meshRenderer = _root.GetComponent<MeshRenderer>();
             meshRenderer.GetSharedMaterials(MaterialBuffer);
-            if (MaterialBuffer.Count < 2 || MaterialBuffer[1]) return;
+            if (MaterialBuffer.Count == 0 || MaterialBuffer.Count > 1 && MaterialBuffer[1]) return;
 
             Material cover = LoogaTerrainGroundBlock.SurfaceMeshMaterial(_groundTerrain);
             if (!cover) return;
-            MaterialBuffer[1] = cover;
+            if (MaterialBuffer.Count == 1) MaterialBuffer.Add(cover);
+            else MaterialBuffer[1] = cover;
             meshRenderer.SetSharedMaterials(MaterialBuffer);
             GeneratedShadowCasters.Publish(meshRenderer.bounds);
         }

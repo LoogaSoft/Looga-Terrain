@@ -30,6 +30,11 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 EditorGUILayout.HelpBox("This stamp is a placement field source, so its Canopy, Object Foot Distance " +
                     "and Undergrowth filters have no effect.", MessageType.Warning);
             }
+            if (stamp && stamp.Surface == PlacementSurface.Water && !stamp.WaterFilter.Enabled)
+            {
+                EditorGUILayout.HelpBox("The Water surface needs a Water Filter with an area and an enabled range. Without " +
+                    "it the placements stand on the ground.", MessageType.Warning);
+            }
             ObjectStampOpenings.FindExposedPrefabs(stamp, _exposed);
             if (_exposed.Count == 0) return;
             EditorGUILayout.HelpBox("The rotation of these prefabs can show the inside of an open mesh: " +

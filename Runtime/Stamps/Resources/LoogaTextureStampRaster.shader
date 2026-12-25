@@ -35,6 +35,7 @@ Shader "Hidden/Looga/TextureStampRaster"
             float _Layer;
             float _Weight;
             int _ClampFalloffTexture;
+            int _BreakTextureRepeat;
             SamplerState looga_linear_repeat_sampler;
 
             // Weight noise: weight times 1 + noise.
@@ -98,6 +99,21 @@ Shader "Hidden/Looga/TextureStampRaster"
                 return _PaintedArea.Sample(looga_linear_clamp_sampler, float2(local.x + 0.5, local.z + 0.5));
             }
 
+            // Two copies of the falloff texture with different shifts, mixed by a slow noise that also selects the shifts.
+            // The first copy of one step is the second copy of the step before it, so the mix has no edges. The shifts
+            // jump where a copy has no weight, so the gradients come from the UV without them.
+            float4 SampleFalloffWithoutRepeat(float2 uv)
+            {
+                float position = FractalNoise(uv * 0.5, true) * 8;
+                float index = floor(position);
+                float2 dx = ddx(uv);
+                float2 dy = ddy(uv);
+                float4 first = _FalloffTexture.SampleGrad(looga_linear_repeat_sampler, uv + sin(float2(3, 7) * index), dx, dy);
+                float4 second = _FalloffTexture.SampleGrad(looga_linear_repeat_sampler, uv + sin(float2(3, 7) * (index + 1)),
+                    dx, dy);
+                return lerp(first, second, smoothstep(0.3, 0.7, position - index));
+            }
+
             float SplatShapeFalloff(float2 tileUv, float2 stampUv, float2 noiseUv, float noise)
             {
                 float falloff = 1;
@@ -115,6 +131,10 @@ Shader "Hidden/Looga/TextureStampRaster"
                     if (_ClampFalloffTexture)
                     {
                         value = _FalloffTexture.Sample(looga_linear_clamp_sampler, stampUv);
+                    }
+                    else if (_BreakTextureRepeat)
+                    {
+                        value = SampleFalloffWithoutRepeat(FalloffTextureUv(stampUv));
                     }
                     else
                     {

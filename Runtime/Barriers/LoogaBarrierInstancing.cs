@@ -92,7 +92,7 @@ namespace LoogaSoft.Terrain.Barriers
         private void CollectSources()
         {
             _sources.Clear();
-            foreach (LoogaBarrierRun run in FindObjectsByType<LoogaBarrierRun>(FindObjectsSortMode.None))
+            foreach (LoogaBarrierRun run in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaBarrierRun>())
             {
                 Transform generated = run.Generated;
                 if (!generated)

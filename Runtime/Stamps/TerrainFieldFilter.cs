@@ -92,7 +92,15 @@ namespace LoogaSoft.Terrain.Stamps
         /// placement fields.
         /// </summary>
         [InspectorName("Placements: Undergrowth (0 to 1)")]
-        Undergrowth
+        Undergrowth,
+
+        /// <summary>
+        /// <see cref="FlowArea"/> averaged over about 12 m. The edge of a filled pit or a flat becomes a slope, so the
+        /// noise of the filter can move the edge. <see cref="FlowArea"/> jumps there in steps of 2 m cells. Water lines
+        /// that are only some metres wide get lower values.
+        /// </summary>
+        [InspectorName("Flow: Upstream Area, Smooth (log10 m2)")]
+        FlowAreaSmooth
     }
 
     /// <summary>
@@ -104,12 +112,14 @@ namespace LoogaSoft.Terrain.Stamps
     {
         [SerializeField] private bool _enabled;
         [SerializeField] private TerrainField _field;
-        [Tooltip("Lower and upper limit of the full weight, in the unit of the field.")]
+        [Tooltip("Lower and upper limit of the full weight, in the unit of the field. The noise can move a value below " +
+                 "the smallest value of the field. For a filter with only an upper limit, set the lower limit far below it.")]
         [SerializeField] private Vector2 _range;
         [Tooltip("Width of the smooth edge below and above the range, in the unit of the field.")]
         [SerializeField] private Vector2 _smoothness;
         [SerializeField, Range(0f, 1f)] private float _weight = 1f;
-        [Tooltip("Noise added to the field value, in the unit of the field. It breaks up the edge of the range.")]
+        [Tooltip("Noise added to the field value, in the unit of the field. It breaks up the edge of the range. Fbm and " +
+                 "Precise Fbm work here. Use Precise Fbm above about 10 cycles for each 1000 m.")]
         [SerializeField] private StampNoiseSettings _noise = new StampNoiseSettings();
 
         public bool Enabled => _enabled;

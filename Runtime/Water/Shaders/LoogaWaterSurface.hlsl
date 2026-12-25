@@ -34,7 +34,9 @@
 // For the screen-space reflection trace (_LoogaWaterReflectionDepthPass) a body writes the depth of its calm surface
 // (the height before the waves) along the view ray, so the mirror plane of the trace does not move with the waves.
 // The ripples move the reflection lookup in the water shader instead.
-half4 WaterDepthFragment(Varyings input, out float depth : SV_Depth) : SV_Target
+// In the merged draw (_LoogaWaterMergedDepthPass) the depth target gets the surface depth and the color target (red,
+// alpha blend) gets the calm depth of the bodies. A fall sheet writes alpha 0, so it keeps the calm depth behind it.
+float4 WaterDepthFragment(Varyings input, out float depth : SV_Depth) : SV_Target
 {
     depth = input.positionCS.z;
     UNITY_SETUP_INSTANCE_ID(input);
@@ -56,7 +58,9 @@ half4 WaterDepthFragment(Varyings input, out float depth : SV_Depth) : SV_Target
     float thickness = LinearEyeDepth(WaterSceneDepth(screenUV), _ZBufferParams) -
         LinearEyeDepth(input.positionWS, GetWorldToViewMatrix());
     clip(saturate(thickness / max(_EdgeFade, 1e-3)) * saturate(input.flow.z) - 0.5);
-    [branch] if (_LoogaWaterReflectionDepthPass > 0.5)
+    bool merged = _LoogaWaterMergedDepthPass > 0.5;
+    float calmDepth = depth;
+    [branch] if (merged || _LoogaWaterReflectionDepthPass > 0.5)
     {
         float3 ray = input.positionWS - _WorldSpaceCameraPos.xyz;
         float calmT = (input.flow.w - _WorldSpaceCameraPos.y) / (abs(ray.y) > 1e-4 ? ray.y : -1e-4);
@@ -64,9 +68,11 @@ half4 WaterDepthFragment(Varyings input, out float depth : SV_Depth) : SV_Target
         {
             float3 calmWS = _WorldSpaceCameraPos.xyz + ray * calmT;
             float4 calmCS = TransformWorldToHClip(calmWS);
-            depth = calmCS.z / calmCS.w;
+            calmDepth = calmCS.z / calmCS.w;
         }
     }
+    depth = _LoogaWaterReflectionDepthPass > 0.5 ? calmDepth : depth;
+    return float4(calmDepth, 0, 0, merged ? 1 : 0);
     #endif
     return 0;
 }

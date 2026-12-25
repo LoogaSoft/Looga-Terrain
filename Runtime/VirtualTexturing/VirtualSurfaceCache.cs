@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using LoogaSoft.Instancing;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
@@ -18,6 +19,8 @@ namespace LoogaSoft.Terrain
             public uint[] Entries;
             public int SourceVersion = -1;
             public int TableRevision;
+            // The place of the tile in the grid of the close pages (CloseGroundPages.TileOrigin).
+            public Vector2Int CloseOrigin;
 
             public void Dispose()
             {
@@ -53,6 +56,8 @@ namespace LoogaSoft.Terrain
             public int SettleRounds;
             // Round of the last residency bias change. Older rounds requested their pages at the old bias.
             public int BiasRound;
+            // The page under the camera when the feedback was drawn: the close page requests are relative to it.
+            public Vector2Int ClosePage;
 
             public bool HasLeaves
             {
@@ -97,9 +102,14 @@ namespace LoogaSoft.Terrain
             public bool Primary = true;
             public void Dispose()
             {
-                // The readback callback owns these textures until the GPU request completes.
+                // The readback callback owns these textures until the GPU request completes. A disposed compaction starts
+                // no second readback, so the callback of the current request is the last one.
                 Analysis.Dispose();
-                if (Pending) return;
+                if (Pending)
+                {
+                    Compaction?.Dispose();
+                    return;
+                }
                 Compaction?.Dispose();
                 Compaction = null;
                 Color.Release();
@@ -135,7 +145,9 @@ namespace LoogaSoft.Terrain
         // x maximum anisotropy, y cosine of the cached slope limit, z square of the footprint ratio limit, w most fallback
         // mips (_LoogaVTSampling).
         private readonly Vector4 _sampling;
-        private uint _nextTile = 1;
+        // Finer pages for the ground near the camera, or null.
+        private readonly CloseGroundPages _close;
+        private uint _nextTile = CloseGroundPages.FeedbackTile + 1;
         private int _editorTick;
         private int _frame;
         private int _lastUpdate = -1;
@@ -148,6 +160,8 @@ namespace LoogaSoft.Terrain
         internal int TileCount => _tiles.Count;
         /// <summary>Gets the physical page capacity of this cache.</summary>
         internal int Capacity { get; }
+        /// <summary>The page capacity for the close ground that the cache was made for (CloseGroundPages).</summary>
+        internal int CloseCapacity { get; }
         /// <summary>Mip bias of all cache reads and requests while the pool is oversubscribed.</summary>
         internal float ResidencyBias { get; private set; }
         // Bias limits and steps. The demand falls to about 1 / 4 per level, so the lower threshold stays below the
@@ -166,13 +180,22 @@ namespace LoogaSoft.Terrain
                 _statistics.ResidentPages = _pool.Count;
                 _statistics.PendingPages = _pending.Count;
                 _statistics.ResidencyMipBias = ResidencyBias;
+                if (_close != null)
+                {
+                    _statistics.ClosePages = _close.Count;
+                    _statistics.CloseCapacity = _close.Capacity;
+                    _statistics.CloseWaiting = _close.Waiting;
+                    _statistics.CloseFills = _close.Fills;
+                    _statistics.CloseBytes = _close.Bytes;
+                }
                 return _statistics;
             }
         }
 
-        internal VirtualSurfaceCache(VirtualTextureSettings settings, int capacity)
+        internal VirtualSurfaceCache(VirtualTextureSettings settings, int capacity, int closeCapacity)
         {
             Settings = settings;
+            CloseCapacity = closeCapacity;
             Capacity = Mathf.Clamp(capacity, 16, VirtualTextureSettings.MaxResidentPages);
             SettingsRevision = settings.Revision;
             if (!SystemInfo.supportsAsyncGPUReadback || SystemInfo.supportedRenderTargetCount < 3 || !settings.FeedbackShader)
@@ -217,6 +240,11 @@ namespace LoogaSoft.Terrain
                     _physical[2] = CreatePhysical(materialFormat, "Looga VT emission and metallic");
                 }
                 _feedbackMaterial = new Material(settings.FeedbackShader) { hideFlags = HideFlags.HideAndDontSave };
+                if (_compression != null && _compression.CompressesMaterial && settings.PreserveCloseDetail &&
+                    _layout.EntryCount >= CloseGroundPages.FeedbackValues && closeCapacity > 0)
+                {
+                    _close = new CloseGroundPages(settings.CompressionShader, _layout.PagesPerAxis, closeCapacity);
+                }
                 _statistics.Capacity = Capacity;
                 int materialBytes = settings.HighDynamicRangeMaterialCache ? 8 : 4;
                 _statistics.CacheBytes = _compression != null
@@ -261,6 +289,7 @@ namespace LoogaSoft.Terrain
                 throw new InvalidOperationException("Virtual texture tile identifiers are exhausted. Recreate the cache.");
             }
             var tile = new Tile { Id = _nextTile++, Renderer = renderer };
+            if (_close != null) tile.CloseOrigin = _close.TileOrigin(renderer);
             try
             {
                 tile.Producer = new Material(producer) { hideFlags = HideFlags.HideAndDontSave };
@@ -282,6 +311,7 @@ namespace LoogaSoft.Terrain
         {
             if (tile == null) return;
             _pool.RemoveTile(tile.Id);
+            _close?.Invalidate(tile);
             _tiles.Remove(tile.Id);
             _feedbackRevision++;
             _pending.RemoveAll(key => (uint)(key >> 32) == tile.Id);
@@ -291,6 +321,7 @@ namespace LoogaSoft.Terrain
         internal void Invalidate(Tile tile)
         {
             _pool.RemoveTile(tile.Id);
+            _close?.Invalidate(tile);
             tile.TableRevision++;
             // Only resident pages have entries, so the cache clears these and does not send the whole table. All tables
             // in one frame (a change of all terrains) overflowed the graphics upload ring buffer.
@@ -307,6 +338,7 @@ namespace LoogaSoft.Terrain
 
         internal void Invalidate(Tile tile, Rect region)
         {
+            _close?.Invalidate(tile, region);
             int invalidated = 0;
             for (int mip = _layout.LastMip; mip >= 0; mip--)
             {
@@ -392,6 +424,14 @@ namespace LoogaSoft.Terrain
             properties.SetTexture("_LoogaVTEmission", MaterialTexture);
             properties.SetVector("_LoogaVTInfo", _info);
             properties.SetVector("_LoogaVTSampling", _sampling);
+            if (_close != null)
+            {
+                _close.Bind(tile, properties);
+            }
+            else
+            {
+                CloseGroundPages.BindFallback(properties, tile.Table, MaterialTexture);
+            }
         }
         internal Vector4 BindGroundTextures()
         {
@@ -441,8 +481,10 @@ namespace LoogaSoft.Terrain
                 if (!feedback.Analysis.Pending || !feedback.Analysis.IsCompleted) continue;
                 var leaves = feedback.Analysis.Complete();
                 Dictionary<ulong, int> round = feedback.NextLeaves();
+                BeginCloseRequests(feedback);
                 foreach (var leaf in leaves)
                 {
+                    if (AddCloseRequest(feedback, (uint)(leaf.Key >> 32), (int)(uint)leaf.Key, leaf.Count)) continue;
                     if (_tiles.ContainsKey((uint)(leaf.Key >> 32)))
                     {
                         round[leaf.Key] = leaf.Count;
@@ -451,6 +493,31 @@ namespace LoogaSoft.Terrain
                 ApplyRequests();
             }
             FillPages();
+            _close?.Fill();
+        }
+
+        // The requests of the close pages of one readback (CloseGroundPages).
+        private void BeginCloseRequests(Feedback feedback)
+        {
+            if (_close == null) return;
+
+            bool secondary = false;
+            if (!feedback.Primary)
+            {
+                foreach (Feedback other in _feedback.Values)
+                {
+                    secondary |= other.Primary && other.HasLeaves && IsActive(other);
+                }
+            }
+            _close.BeginReadback(feedback.SettleRounds >= FeedbackRounds, secondary);
+        }
+
+        private bool AddCloseRequest(Feedback feedback, uint tile, int value, int pixels)
+        {
+            if (tile != CloseGroundPages.FeedbackTile) return false;
+
+            _close?.AddRequest(value, pixels, feedback.ClosePage, _tiles);
+            return true;
         }
 
         internal void EndCamera(Camera camera, List<TerrainRenderer> renderers)
@@ -519,6 +586,9 @@ namespace LoogaSoft.Terrain
                     Mathf.Min(size.x, size.z) / Mathf.Max(1, _layout.PagesPerAxis));
             }
             pageWorldSize = float.IsFinite(pageWorldSize) ? Mathf.Max(0.01f, pageWorldSize) : 1f;
+            bool close = _close != null;
+            // A page of the finest level that is common near the camera.
+            if (close) pageWorldSize /= 1 << (CloseGroundPages.Levels - 1);
             Vector3 position = camera.transform.position;
             var pageCell = new Vector3Int(Mathf.FloorToInt(position.x / pageWorldSize),
                 Mathf.FloorToInt(position.y / pageWorldSize), Mathf.FloorToInt(position.z / pageWorldSize));
@@ -553,12 +623,19 @@ namespace LoogaSoft.Terrain
             float pixelSize = camera.orthographic ? 0f
                 : 2f * Mathf.Tan(0.5f * camera.fieldOfView * Mathf.Deg2Rad) / Mathf.Max(1, camera.pixelHeight);
             Vector3 cameraPosition = view.position;
+            bool closePageSet = false;
             _commands.SetGlobalVector("_LoogaVTCameraPosition",
                 new Vector4(cameraPosition.x, cameraPosition.y, cameraPosition.z, pixelSize));
             _commands.SetGlobalVector("_LoogaVTCameraRight", view.right);
             _commands.SetGlobalVector("_LoogaVTCameraUp", view.up);
             _commands.SetGlobalVector("_LoogaVTCameraForward", view.forward);
             _commands.SetGlobalFloat("_LoogaVTDirectPageTexel", Settings.DirectShadingPageTexel);
+            // The depth of this view: ground behind plants and rocks needs no close pages.
+            bool hidden = InstanceOcclusion.TryGetNewest(camera, out InstanceOcclusion.Snapshot depth);
+            _commands.SetGlobalTexture("_LoogaVTViewDepth", hidden ? depth.Texture : Texture2D.blackTexture);
+            _commands.SetGlobalMatrix("_LoogaVTViewDepthProjection", hidden ? depth.ViewProjection : Matrix4x4.identity);
+            _commands.SetGlobalVector("_LoogaVTViewDepthSize",
+                new Vector4(hidden ? depth.Width : 0f, hidden ? depth.Height : 0f, 0f, 0f));
             Matrix4x4 offset = Matrix4x4.Translate(new Vector3(2f * jitter.x / width, 2f * jitter.y / height, 0f));
             _commands.SetGlobalMatrix("_LoogaVTViewProjection",
                 offset * GL.GetGPUProjectionMatrix(camera.projectionMatrix, false) * camera.worldToCameraMatrix);
@@ -569,8 +646,15 @@ namespace LoogaSoft.Terrain
                 {
                     continue;
                 }
+                if (close && !closePageSet)
+                {
+                    feedback.ClosePage = _close.CameraPage(cameraPosition, renderer);
+                    closePageSet = true;
+                }
+                Vector2Int closeOffset = tile.CloseOrigin - feedback.ClosePage;
                 renderer.DrawVirtualTextureFeedback(camera, _commands, _feedbackMaterial, tile.Id, _info, _sampling,
-                    (float)height / Mathf.Max(1, camera.pixelHeight));
+                    (float)height / Mathf.Max(1, camera.pixelHeight),
+                    new Vector4(closeOffset.x, closeOffset.y, feedback.Round & 1, close ? 1f : 0f));
             }
             bool compact = feedback.Compaction != null && (ulong)_nextTile * (uint)_layout.EntryCount < uint.MaxValue;
             if (compact)
@@ -599,10 +683,12 @@ namespace LoogaSoft.Terrain
                     _statistics.FeedbackReadbacks++;
                     _statistics.FeedbackBytes += 8 + data.Length * sizeof(uint);
                     Dictionary<ulong, int> round = feedback.NextLeaves();
+                    BeginCloseRequests(feedback);
                     for (int index = 0; index < data.Length; index += 2)
                     {
                         uint key = data[index] - 1;
                         uint id = key / (uint)_layout.EntryCount + 1;
+                        if (AddCloseRequest(feedback, id, (int)(key % (uint)_layout.EntryCount), (int)data[index + 1])) continue;
                         if (!_tiles.ContainsKey(id)) continue;
                         round[VirtualPagePool.Key(id, (int)(key % (uint)_layout.EntryCount))] = (int)data[index + 1];
                     }
@@ -643,11 +729,13 @@ namespace LoogaSoft.Terrain
         private void CollectRequests(Feedback feedback, AsyncGPUReadbackRequest request)
         {
             Dictionary<ulong, int> round = feedback.NextLeaves();
+            BeginCloseRequests(feedback);
             var pixels = request.GetData<float>();
             for (int index = 0; index < pixels.Length; index += 2)
             {
                 uint page = (uint)pixels[index];
                 uint id = (uint)pixels[index + 1];
+                if (page != 0 && AddCloseRequest(feedback, id, (int)page - 1, 1)) continue;
                 if (page == 0 || page > _layout.EntryCount || !_tiles.ContainsKey(id))
                 {
                     continue;
@@ -950,9 +1038,17 @@ namespace LoogaSoft.Terrain
         public void Dispose()
         {
             _disposed = true;
+            bool pending = false;
             foreach (Feedback feedback in _feedback.Values)
             {
                 feedback.Dispose();
+                pending |= feedback.Pending;
+            }
+            // The readback callbacks release pending feedback. A domain reload removes the callbacks, which leaked the
+            // compaction buffers and the feedback textures. The wait runs the callbacks now, and they see _disposed.
+            if (pending)
+            {
+                AsyncGPUReadback.WaitAllRequests();
             }
             _feedback.Clear();
             foreach (Tile tile in _tiles.Values)
@@ -974,6 +1070,7 @@ namespace LoogaSoft.Terrain
                 ReleaseObject(_feedbackMaterial);
             }
             _compression?.Dispose();
+            _close?.Dispose();
             _commands.Dispose();
         }
     }

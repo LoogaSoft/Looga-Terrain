@@ -395,7 +395,7 @@ namespace LoogaSoft.Terrain.Surface
         {
             UnityEngine.Terrain[] terrains = _terrainRoot
                 ? _terrainRoot.GetComponentsInChildren<UnityEngine.Terrain>()
-                : FindObjectsByType<UnityEngine.Terrain>(FindObjectsSortMode.None);
+                : LoogaSoft.Instancing.UnityObjects.FindAll<UnityEngine.Terrain>();
             // Terrains without detail prototypes, such as a backdrop, give no ground cover and do not widen the maps.
             return Array.FindAll(terrains, terrain => terrain.isActiveAndEnabled && terrain.terrainData &&
                 terrain.terrainData.detailPrototypes.Length > 0);

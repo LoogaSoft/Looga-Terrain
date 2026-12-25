@@ -1113,11 +1113,15 @@ namespace LoogaSoft.Terrain.Surface
         [SerializeField] private Shader _nativeShader;
         [Tooltip("Shader of the Looga TerrainRenderer target. Bound terrains with a TerrainRenderer draw with it.")]
         [SerializeField] private Shader _patchesShader;
+        // A player build has only the shaders that an asset refers to, so the name of the shader is not sufficient.
+        [Tooltip("Shader of the mesh target. Rock faces, caves and mesh ground covers show the terrain ground with it.")]
+        [SerializeField] private Shader _meshShader;
         // Saved materials with the keywords of the surface. A player build keeps only the shader feature variants that
         // saved materials use, and the surface creates its materials at runtime. Without them the terrain rendered
         // black in players. The editor writes them before each player build (LoogaTerrainSurfaceBuildVariants).
         [SerializeField, HideInInspector] private Material _nativeVariants;
         [SerializeField, HideInInspector] private Material _patchesVariants;
+        [SerializeField, HideInInspector] private Material _meshVariants;
 
         private Material _nativeMaterial;
         private Material _patchesMaterial;
@@ -1249,9 +1253,11 @@ namespace LoogaSoft.Terrain.Surface
             get
             {
                 if (_meshMaterial) return _meshMaterial;
-                Shader shader = Shader.Find(MeshShaderName);
-                if (!shader || !shader.isSupported) return null;
-                _meshMaterial = new Material(shader)
+#if UNITY_EDITOR
+                FindMeshShader();
+#endif
+                if (!_meshShader || !_meshShader.isSupported) return null;
+                _meshMaterial = new Material(_meshShader)
                 {
                     name = name + " (Mesh)",
                     hideFlags = HideFlags.HideAndDontSave
@@ -1266,6 +1272,7 @@ namespace LoogaSoft.Terrain.Surface
         {
             _nativeShader = Shader.Find(NativeShaderName);
             _patchesShader = Shader.Find(PatchesShaderName);
+            _meshShader = Shader.Find(MeshShaderName);
         }
 
         private void OnEnable()
@@ -1346,6 +1353,20 @@ namespace LoogaSoft.Terrain.Surface
             _normalArray = normalArray;
             _maskArray = maskArray;
             NotifyChanged();
+        }
+
+        /// <summary>
+        /// Gets the mean linear albedo of one layer with its colour adjustments. False without a measured mean.
+        /// </summary>
+        public bool TryGetMeanColor(int layer, out Color color)
+        {
+            color = Color.clear;
+            if (layer < 0 || layer >= _layers.Count || _albedoMeans == null || layer >= _albedoMeans.Length) return false;
+            if (_albedoMeans[layer].a <= 0f) return false;
+
+            Vector3 mean = AdjustedMean(_layers[layer], _albedoMeans[layer], _saturationLuminance);
+            color = new Color(mean.x, mean.y, mean.z, 1f);
+            return true;
         }
 
         /// <summary>Sets the mean linear albedo of each albedo array slice, as the editor array builder measures it.
@@ -1592,10 +1613,20 @@ namespace LoogaSoft.Terrain.Surface
         /// </summary>
         public bool UpdateBuildVariants()
         {
+            FindMeshShader();
             bool changed = UpdateBuildVariant(ref _nativeVariants, _nativeShader, " (Native Variants)");
             changed |= UpdateBuildVariant(ref _patchesVariants, _patchesShader, " (Patches Variants)");
+            changed |= UpdateBuildVariant(ref _meshVariants, _meshShader, " (Mesh Variants)");
             if (changed) UnityEditor.EditorUtility.SetDirty(this);
             return changed;
+        }
+
+        // Surfaces made before this reference have no mesh shader yet.
+        private void FindMeshShader()
+        {
+            if (_meshShader) return;
+            _meshShader = Shader.Find(MeshShaderName);
+            if (_meshShader) UnityEditor.EditorUtility.SetDirty(this);
         }
 
         private bool UpdateBuildVariant(ref Material variants, Shader shader, string suffix)

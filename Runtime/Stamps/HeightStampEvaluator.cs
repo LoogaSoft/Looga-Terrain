@@ -43,6 +43,8 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int UsePowerTiltId = Shader.PropertyToID("_UsePowerTilt");
         private static readonly int PowerId = Shader.PropertyToID("_Power");
         private static readonly int TiltId = Shader.PropertyToID("_Tilt");
+        private static readonly int FalloffApplyId = Shader.PropertyToID("_FalloffApply");
+        private static readonly int SinkId = Shader.PropertyToID("_Sink");
         private static readonly int HeightRangeId = Shader.PropertyToID("_HeightRange");
         private static readonly int FalloffShapeId = Shader.PropertyToID("_FalloffShape");
         private static readonly int FalloffRangeId = Shader.PropertyToID("_FalloffRange");
@@ -1017,6 +1019,11 @@ namespace LoogaSoft.Terrain.Stamps
             target.SetVector(TiltId, stamp.Tilt);
             target.SetVector(HeightRangeId, new Vector2(bottom, top) / tile.RealHeight);
             target.SetInt(CombineModeId, (int)stamp.Mode);
+            // Sink edge noise is in metres. The shader divides it by the stamp size for the stamp-space shapes.
+            Vector3 scale = transform.lossyScale;
+            float size = Mathf.Max(0.001f, 0.5f * (Mathf.Abs(scale.x) + Mathf.Abs(scale.z)));
+            target.SetInt(FalloffApplyId, stamp.Sinks ? (int)FalloffApply.Sink : (int)FalloffApply.Weight);
+            target.SetVector(SinkId, new Vector2(stamp.SinkDepth, 1f / size));
             SetFalloff(target, tile, stamp.Falloff, _distanceField, _waterFields, stamp.EvaluatedFalloffTexture);
         }
 

@@ -395,36 +395,36 @@ namespace LoogaSoft.Terrain.Geology
 
         #region Shape
         // Collects the passage segments, and tells the walls along the rock when the shape changed.
-        private string ReloadKey => "LoogaSoft.Terrain.CaveSystem." + GetInstanceID();
+        private string ReloadKey => "LoogaSoft.Terrain.CaveSystem." + GetEntityId();
 
         // Stores the output for the next domain. Returns false when the cave must build after the reload.
         private bool StoreForReload()
         {
 #if UNITY_EDITOR
             if (_buildQueued || !_root) return false;
-            var meshes = new int[_meshes.Count];
+            var meshes = new ulong[_meshes.Count];
             for (int index = 0; index < meshes.Length; index++)
             {
-                meshes[index] = _meshes[index] ? _meshes[index].GetInstanceID() : 0;
+                meshes[index] = GeneratedReloadHandover.Id(_meshes[index]);
             }
-            var renderers = new int[_groundRenderers.Count];
-            var terrains = new int[_groundRenderers.Count];
+            var renderers = new ulong[_groundRenderers.Count];
+            var terrains = new ulong[_groundRenderers.Count];
             for (int index = 0; index < renderers.Length; index++)
             {
                 (UnityEngine.Terrain terrain, MeshRenderer renderer) = _groundRenderers[index];
-                renderers[index] = renderer ? renderer.GetInstanceID() : 0;
-                terrains[index] = terrain ? terrain.GetInstanceID() : 0;
+                renderers[index] = GeneratedReloadHandover.Id(renderer);
+                terrains[index] = GeneratedReloadHandover.Id(terrain);
             }
             GeneratedReloadHandover.Store(ReloadKey, new ReloadState
             {
-                Root = _root.GetInstanceID(),
+                Root = GeneratedReloadHandover.Id(_root),
                 Meshes = meshes,
                 Renderers = renderers,
                 Terrains = terrains,
                 RockSignature = _rockSignature,
                 TransformHash = _transformHash,
                 ShapeHash = unchecked((long)_shapeHash),
-                SkyVisibility = _skyVisibility ? _skyVisibility.GetInstanceID() : 0,
+                SkyVisibility = GeneratedReloadHandover.Id(_skyVisibility),
                 SkyVisibilityOrigin = _skyVisibilityOrigin,
                 SkyVisibilityCell = _skyVisibilityCell
             });
@@ -444,7 +444,7 @@ namespace LoogaSoft.Terrain.Geology
                 state.Terrains == null)
             {
                 if (root) DestroyGenerated(root);
-                foreach (int id in state.Meshes ?? Array.Empty<int>())
+                foreach (ulong id in state.Meshes ?? Array.Empty<ulong>())
                 {
                     var mesh = GeneratedReloadHandover.Find<Mesh>(id);
                     if (mesh) DestroyGenerated(mesh);
@@ -454,7 +454,7 @@ namespace LoogaSoft.Terrain.Geology
 
             _root = root;
             _meshes.Clear();
-            foreach (int id in state.Meshes)
+            foreach (ulong id in state.Meshes)
             {
                 var mesh = GeneratedReloadHandover.Find<Mesh>(id);
                 if (mesh) _meshes.Add(mesh);
@@ -1521,6 +1521,10 @@ namespace LoogaSoft.Terrain.Geology
             {
                 if (chunkTerrain == terrain && renderer) BindGround(terrain, renderer);
             }
+            foreach (LoogaCaveEntrance entrance in _entrances)
+            {
+                if (entrance) entrance.RefreshGround(terrain);
+            }
         }
 
         #region Rock cover
@@ -1724,21 +1728,21 @@ namespace LoogaSoft.Terrain.Geology
         private void GatherRockRenderers(Bounds area)
         {
             _rockRenderers.Clear();
-            foreach (LoogaCliffWall wall in FindObjectsByType<LoogaCliffWall>(FindObjectsSortMode.None))
+            foreach (LoogaCliffWall wall in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaCliffWall>())
             {
                 if (wall.isActiveAndEnabled && wall.GeneratedBounds.Intersects(area))
                 {
                     wall.GetGeneratedRenderers(0, _rockRenderers);
                 }
             }
-            foreach (LoogaRockFace face in FindObjectsByType<LoogaRockFace>(FindObjectsSortMode.None))
+            foreach (LoogaRockFace face in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaRockFace>())
             {
                 if (face.isActiveAndEnabled && face.GeneratedBounds.Intersects(area))
                 {
                     face.GetGeneratedRenderers(0, _rockRenderers);
                 }
             }
-            foreach (LoogaRockFormation formation in FindObjectsByType<LoogaRockFormation>(FindObjectsSortMode.None))
+            foreach (LoogaRockFormation formation in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaRockFormation>())
             {
                 if (formation.isActiveAndEnabled && formation.GeneratedBounds.Intersects(area))
                 {
@@ -1765,21 +1769,21 @@ namespace LoogaSoft.Terrain.Geology
             Bounds area = _segmentBounds;
             area.Expand(4f * RockCellSize);
             _rockShapes.Clear();
-            foreach (LoogaCliffWall wall in FindObjectsByType<LoogaCliffWall>(FindObjectsSortMode.None))
+            foreach (LoogaCliffWall wall in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaCliffWall>())
             {
                 if (wall.isActiveAndEnabled && wall.GeneratedBounds.Intersects(area))
                 {
                     wall.GetGeneratedMeshShapes(0, _rockShapes);
                 }
             }
-            foreach (LoogaRockFace face in FindObjectsByType<LoogaRockFace>(FindObjectsSortMode.None))
+            foreach (LoogaRockFace face in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaRockFace>())
             {
                 if (face.isActiveAndEnabled && face.GeneratedBounds.Intersects(area))
                 {
                     face.GetGeneratedMeshShapes(0, _rockShapes);
                 }
             }
-            foreach (LoogaRockFormation formation in FindObjectsByType<LoogaRockFormation>(FindObjectsSortMode.None))
+            foreach (LoogaRockFormation formation in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaRockFormation>())
             {
                 if (formation.isActiveAndEnabled && formation.GeneratedBounds.Intersects(area))
                 {
@@ -2051,14 +2055,14 @@ namespace LoogaSoft.Terrain.Geology
         [Serializable]
         private sealed class ReloadState
         {
-            public int Root;
-            public int[] Meshes;
-            public int[] Renderers;
-            public int[] Terrains;
+            public ulong Root;
+            public ulong[] Meshes;
+            public ulong[] Renderers;
+            public ulong[] Terrains;
             public int RockSignature;
             public int TransformHash;
             public long ShapeHash;
-            public int SkyVisibility;
+            public ulong SkyVisibility;
             public Vector3 SkyVisibilityOrigin;
             public float SkyVisibilityCell;
         }

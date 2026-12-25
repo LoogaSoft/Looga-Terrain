@@ -22,7 +22,8 @@ namespace LoogaSoft.Terrain.Geology
     /// walls and rock formations gets temporary colliders, so the vines touch the rock that shows. Each leaf has its own
     /// wind phase in the vertex alpha and its flutter weight in the vertex blue, from 0 at the stem to 1 at the tip,
     /// for a material with vertex wind masks (Looga Foliage). The stems have no wind. Build the vines again after the
-    /// wall changes.
+    /// wall changes. Vines whose material moves in the wind draw through Looga Instancing: their shadows follow the wind
+    /// only near the camera and are stored farther away. Unity draws the shadow of such a mesh renderer again in each frame.
     /// </remarks>
     [ExecuteAlways]
     [DisallowMultipleComponent]
@@ -35,6 +36,8 @@ namespace LoogaSoft.Terrain.Geology
         private const float SideProbe = 4f;
         // Time without input changes before the editor grows the vines again, in seconds.
         private const double RebuildDelay = 1.0;
+        // Draw distance of the vines that Looga Instancing draws, in meters: past the far plane of usual cameras.
+        private const float DrawDistance = 10000f;
         // Directions in which a vine node searches for the nearest surface.
         private static readonly Vector3[] SearchDirections =
         {
@@ -113,7 +116,9 @@ namespace LoogaSoft.Terrain.Geology
         [NonSerialized] private readonly List<Mesh> _meshes = new();
         private GameObject _root;
         // Not kept over a script reload, so a build queued before the reload does not block new builds.
+#pragma warning disable 0414 // Only the editor reads it.
         [NonSerialized] private bool _buildQueued;
+#pragma warning restore 0414
         [NonSerialized] private double _queuedTime;
 
         public SplineContainer Spline => _spline;
@@ -430,6 +435,7 @@ namespace LoogaSoft.Terrain.Geology
             if (!HasMeshes()) return;
             _root = new GameObject("Vines " + name) { hideFlags = HideFlags.HideAndDontSave, layer = gameObject.layer };
             Material[] materials = _stemMaterial ? new[] { _leafMaterial, _stemMaterial } : new[] { _leafMaterial };
+            var moving = new List<GameObject>();
             foreach (Mesh mesh in _meshes)
             {
                 var chunk = new GameObject(mesh.name)
@@ -443,7 +449,16 @@ namespace LoogaSoft.Terrain.Geology
                 meshRenderer.shadowCastingMode = _shadowCasting;
                 // Static shadow caster unless a material moves vertices (the leaves of a wind material do).
                 if (GeneratedShadowCasters.Mark(meshRenderer)) GeneratedShadowCasters.Publish(meshRenderer.bounds);
+                else if (_shadowCasting != ShadowCastingMode.Off) moving.Add(chunk);
             }
+            if (moving.Count == 0) return;
+
+            // This component makes the objects again after each change, so the provider does not check them.
+            var provider = _root.AddComponent<SceneInstanceProvider>();
+            provider.TrackSourceChanges = false;
+            // A chunk holds the vines of tens of meters of wall. As one canopy it would darken the wall and the ground too.
+            provider.OccludesSky = false;
+            provider.Configure(moving.ToArray(), null, DrawDistance);
         }
 
         // The editor saves the growth in "<scene folder>/<scene name>/LoogaVines <object name>.bytes" (a binary text
@@ -746,15 +761,15 @@ namespace LoogaSoft.Terrain.Geology
         {
             var colliders = new List<MeshCollider>();
             var renderers = new List<MeshRenderer>();
-            foreach (LoogaCliffWall wall in FindObjectsByType<LoogaCliffWall>(FindObjectsSortMode.None))
+            foreach (LoogaCliffWall wall in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaCliffWall>())
             {
                 wall.GetGeneratedRenderers(0, renderers);
             }
-            foreach (LoogaRockFace face in FindObjectsByType<LoogaRockFace>(FindObjectsSortMode.None))
+            foreach (LoogaRockFace face in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaRockFace>())
             {
                 face.GetGeneratedRenderers(0, renderers);
             }
-            foreach (LoogaRockFormation formation in FindObjectsByType<LoogaRockFormation>(FindObjectsSortMode.None))
+            foreach (LoogaRockFormation formation in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaRockFormation>())
             {
                 formation.GetGeneratedRenderers(0, renderers);
             }
@@ -831,6 +846,8 @@ namespace LoogaSoft.Terrain.Geology
         private void Release()
         {
             GeneratedShadowCasters.PublishRenderers(_root);
+            // The instances stop now: a player destroys the root and the meshes only at the end of the frame.
+            if (_root) _root.SetActive(false);
             DestroyOwned(_root);
             _root = null;
         }

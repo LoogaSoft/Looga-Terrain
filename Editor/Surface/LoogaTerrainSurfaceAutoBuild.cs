@@ -306,7 +306,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
             {
                 return false;
             }
-            foreach (LoogaStampWorld world in Object.FindObjectsByType<LoogaStampWorld>(FindObjectsSortMode.None))
+            foreach (LoogaStampWorld world in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaStampWorld>())
             {
                 if (world.IsUpdating || world.HasRequestedUpdate) return false;
             }

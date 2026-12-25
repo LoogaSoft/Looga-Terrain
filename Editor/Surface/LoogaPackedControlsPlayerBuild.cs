@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading.Tasks;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -14,24 +15,27 @@ using Object = UnityEngine.Object;
 namespace LoogaSoft.Terrain.Surface.Editor
 {
     /// <summary>
-    /// Ships packed control maps instead of the splat control maps in player builds. For each terrain whose Looga
-    /// terrain surface binding packs its control maps (<see cref="LoogaTerrainSurfaceBinding.PackControls"/>), the build
-    /// packs them into two RGBA8 textures (<see cref="LoogaPackedControls"/>) and gives the terrain a copy of its terrain
-    /// data with 16 x 16 control maps. The terrain asset does not change.
+    /// Ships one compact control map for each terrain in player builds (<see cref="LoogaPackedControls.EncodeCompact"/>).
+    /// A terrain with packed storage (<see cref="LoogaTerrainSurfaceBinding.ControlMaps"/>) ships it instead of its two
+    /// stored maps. For a terrain whose binding packs its control maps
+    /// (<see cref="LoogaTerrainSurfaceBinding.PackControls"/>), the build also gives the terrain a copy of its terrain data
+    /// with 16 x 16 control maps. The assets do not change.
     /// </summary>
     /// <remarks>
     /// A player does not update the stamp world, and the surface and the terrain ground read only the packed maps.
     /// Unity always loads the control maps of a terrain data, readable and with mips: 45 MB for each 1 km tile with 30
-    /// layers at 1024 x 1024, and 2.45 GB of GPU memory in Kubera World. The packed maps use a quarter of that and only
+    /// layers at 1024 x 1024, and 2.45 GB of GPU memory in Kubera World. The compact map uses an eighth of that and only
     /// GPU memory. Components that reference the terrain data, such as the terrain collider, get the copy. The result
     /// depends on the scene and its terrain data assets, so an incremental build processes the scene again when the
     /// control maps change. Increase the callback version when the step changes.
     /// </remarks>
-    [BuildCallbackVersion(1)]
+    [BuildCallbackVersion(2)]
     internal sealed class LoogaPackedControlsPlayerBuild : IProcessSceneWithReport
     {
         // The smallest control map size of a terrain data.
         private const int ShippedControlResolution = 16;
+        // Texels in one block of the parallel encoding.
+        private const int EncodeBlock = 65536;
         // Types that can hold a terrain data reference, by type. Filled on first use.
         private static readonly Dictionary<Type, bool> ReferencesTerrainData = new();
 
@@ -46,23 +50,34 @@ namespace LoogaSoft.Terrain.Surface.Editor
             var copies = new Dictionary<TerrainData, TerrainData>();
             long before = 0;
             long after = 0;
+            int stored = 0;
+            var error = new CompactResult();
             foreach (GameObject root in scene.GetRootGameObjects())
             {
                 foreach (LoogaTerrainSurfaceBinding binding in root.GetComponentsInChildren<LoogaTerrainSurfaceBinding>(true))
                 {
                     if (!binding.enabled || !binding.gameObject.activeInHierarchy || !binding.Surface) continue;
+                    if (binding.StoresPackedControls)
+                    {
+                        // Its terrain data already has small alphamaps.
+                        LoogaControlMaps maps = binding.ControlMaps;
+                        if (!maps.IsValid) continue;
+
+                        before += TextureBytes(maps.Index) + TextureBytes(maps.Weight);
+                        Texture2D compact = Compact(maps.Index, maps.Weight, maps.name + " Compact", ref error);
+                        after += TextureBytes(compact);
+                        Ship(binding, compact);
+                        stored++;
+                        continue;
+                    }
                     if (!binding.PackControls) continue;
-                    // Packed storage ships its stored maps, and its terrain data already has small alphamaps.
-                    if (binding.StoresPackedControls) continue;
                     if (!binding.TryGetComponent(out UnityEngine.Terrain terrain)) continue;
 
                     TerrainData data = terrain.terrainData;
                     if (!data || copies.ContainsKey(data)) continue;
                     if (data.alphamapTextureCount == 0 || data.alphamapTextureCount > LoogaPackedControls.MaxControls) continue;
 
-                    Texture2D index;
-                    Texture2D weight;
-                    if (!TryPack(data, out index, out weight))
+                    if (!TryPack(data, ref error, out Texture2D controls))
                     {
                         throw new BuildFailedException("[Looga Terrain] The control maps of " + data.name +
                             " could not be packed. The GPU needs compute shader support.");
@@ -71,36 +86,40 @@ namespace LoogaSoft.Terrain.Surface.Editor
                     {
                         before += UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(control);
                     }
-                    after += TextureBytes(index) + TextureBytes(weight);
-
-                    var serialized = new SerializedObject(binding);
-                    serialized.FindProperty("_shippedIndex").objectReferenceValue = index;
-                    serialized.FindProperty("_shippedWeight").objectReferenceValue = weight;
-                    serialized.ApplyModifiedPropertiesWithoutUndo();
+                    after += TextureBytes(controls);
+                    Ship(binding, controls);
                     copies.Add(data, CreateShippedData(data));
                 }
             }
-            if (copies.Count == 0) return;
+            if (copies.Count == 0 && stored == 0) return;
 
-            int references = ReplaceReferences(scene, copies);
-            Debug.Log("[Looga Terrain] Control maps of scene " + scene.name + ": " + copies.Count + " terrains ship " +
-                "packed control maps (" + (after >> 20) + " MB) instead of their control maps (" + (before >> 20) +
-                " MB). " + references + " terrain data references now use the copies with small control maps.");
+            int references = copies.Count > 0 ? ReplaceReferences(scene, copies) : 0;
+            Debug.Log("[Looga Terrain] Control maps of scene " + scene.name + ": " + (copies.Count + stored) +
+                " terrains ship compact control maps (" + (after >> 20) + " MB) instead of their control maps (" +
+                (before >> 20) + " MB). " + references + " terrain data references now use the copies with small control " +
+                "maps. " + error);
         }
 
-        // Packs the control maps on the GPU and reads the result into textures that the scene can store.
-        private static bool TryPack(TerrainData data, out Texture2D index, out Texture2D weight)
+        // The compact map replaces the packed storage asset, so the build does not ship its maps.
+        private static void Ship(LoogaTerrainSurfaceBinding binding, Texture2D controls)
         {
-            index = null;
-            weight = null;
+            var serialized = new SerializedObject(binding);
+            serialized.FindProperty("_shippedControls").objectReferenceValue = controls;
+            serialized.FindProperty("_controlMaps").objectReferenceValue = null;
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        // Packs the control maps on the GPU and makes the compact map from the result.
+        private static bool TryPack(TerrainData data, ref CompactResult error, out Texture2D controls)
+        {
+            controls = null;
             var packed = new LoogaPackedControls();
             try
             {
                 packed.Pack(data.alphamapTextures);
                 if (!packed.IsValid) return false;
 
-                index = ReadBack(packed.Index, data.name + " Packed Control Index");
-                weight = ReadBack(packed.Weight, data.name + " Packed Control Weight");
+                controls = Compact(packed.Index, packed.Weight, data.name + " Compact Controls", ref error);
                 return true;
             }
             finally
@@ -109,10 +128,27 @@ namespace LoogaSoft.Terrain.Surface.Editor
             }
         }
 
-        private static Texture2D ReadBack(Texture source, string name)
+        // The weight differences of the compact maps in mip 0.
+        private struct CompactResult
         {
-            int mips = source.mipmapCount;
-            var texture = new Texture2D(source.width, source.height, GraphicsFormat.R8G8B8A8_UNorm, mips,
+            public long Texels;
+            public long Changed;
+            public double Sum;
+            public float Largest;
+
+            public override string ToString()
+            {
+                return string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "Weights that changed by more than 0.4 %: {0:F2} % of the texels, largest {1:F1} %, mean {2:F3} %.",
+                    Changed * 100.0 / Math.Max(Texels, 1), Largest * 100f, Sum * 100.0 / Math.Max(Texels, 1));
+            }
+        }
+
+        // The compact map of an index map and a weight map, as a texture that the scene can store.
+        private static Texture2D Compact(Texture index, Texture weight, string name, ref CompactResult result)
+        {
+            int mips = index.mipmapCount;
+            var texture = new Texture2D(index.width, index.height, GraphicsFormat.R8G8B8A8_UNorm, mips,
                 mips > 1 ? TextureCreationFlags.MipChain : TextureCreationFlags.None)
             {
                 name = name,
@@ -122,14 +158,33 @@ namespace LoogaSoft.Terrain.Surface.Editor
             };
             for (int mip = 0; mip < mips; mip++)
             {
-                AsyncGPUReadbackRequest request = AsyncGPUReadback.Request(source, mip, TextureFormat.RGBA32);
-                request.WaitForCompletion();
-                if (request.hasError)
+                Color32[] indices = Read(index, mip, name);
+                Color32[] weights = Read(weight, mip, name);
+                var errors = new float[indices.Length];
+                int blocks = (indices.Length + EncodeBlock - 1) / EncodeBlock;
+                Parallel.For(0, blocks, block =>
                 {
-                    Object.DestroyImmediate(texture);
-                    throw new BuildFailedException("[Looga Terrain] The GPU readback of " + name + " failed.");
+                    int end = Math.Min((block + 1) * EncodeBlock, indices.Length);
+                    for (int texel = block * EncodeBlock; texel < end; texel++)
+                    {
+                        Color32 layers = indices[texel];
+                        Color32 layerWeights = weights[texel];
+                        LoogaPackedControls.Sort(ref layers, ref layerWeights);
+                        indices[texel] = LoogaPackedControls.EncodeCompact(layers, layerWeights);
+                        errors[texel] = LoogaPackedControls.CompactError(indices[texel], layerWeights);
+                    }
+                });
+                if (mip == 0)
+                {
+                    foreach (float error in errors)
+                    {
+                        result.Texels++;
+                        if (error > 0.004f) result.Changed++;
+                        result.Sum += error;
+                        result.Largest = Mathf.Max(result.Largest, error);
+                    }
                 }
-                texture.SetPixelData(request.GetData<byte>(), mip);
+                texture.SetPixelData(indices, mip);
             }
             texture.Apply(false, false);
             // The player uploads the texture and then frees the CPU copy. The editor keeps the data for the build.
@@ -137,6 +192,17 @@ namespace LoogaSoft.Terrain.Surface.Editor
             serialized.FindProperty("m_IsReadable").boolValue = false;
             serialized.ApplyModifiedPropertiesWithoutUndo();
             return texture;
+        }
+
+        private static Color32[] Read(Texture source, int mip, string name)
+        {
+            AsyncGPUReadbackRequest request = AsyncGPUReadback.Request(source, mip, TextureFormat.RGBA32);
+            request.WaitForCompletion();
+            if (request.hasError)
+            {
+                throw new BuildFailedException("[Looga Terrain] The GPU readback for " + name + " failed.");
+            }
+            return request.GetData<Color32>().ToArray();
         }
 
         private static long TextureBytes(Texture2D texture)

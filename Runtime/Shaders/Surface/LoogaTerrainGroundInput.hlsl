@@ -30,6 +30,7 @@ TEXTURE2D(_GroundControl5);
 TEXTURE2D(_GroundControl6);
 TEXTURE2D(_GroundControl7);
 // Packed control maps of the tile (LoogaPackedControls). When _GroundControlPacked.x is 1 they replace the control maps.
+// When it is 2 the index map is a compact map.
 // y is their mip count, zw their size in texels.
 TEXTURE2D(_GroundControlIndex);
 TEXTURE2D(_GroundControlWeight);

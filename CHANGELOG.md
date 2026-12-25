@@ -2,6 +2,152 @@
 
 ## Unreleased
 
+- Rock faces near a cave entrance draw through virtual geometry, with the entrance cut out in the masked passes. Before, each chunk
+  within 4 m of an entrance stayed an ordinary mesh. In the editor this also fixes sun light that leaked through the rock beside an
+  entrance. Kubera World at 4K in the built game (RTX 5080), with the next change: 0.3 and 0.4 ms less per frame in two quarry views.
+- Rock face shading reads less: a triplanar projection with less than 2 % weight and a texture scale that the blend hides are not read,
+  and the noise shares its hash terms. Kubera World at 4K in the editor (RTX 5080), two quarry views: 0.2 and 0.7 ms or more less for
+  the virtual geometry shading, the same look.
+- Fixed: player builds and saved control maps with road shoulders from the old mask files, so parts of a dirt road were grass. A build that
+  takes the scene from the build cache restores the open scene without `sceneOpened`. The new shoulder and clear stamps then had no live
+  masks, and the next texture update painted all roads without them. `LoogaRoadLive` now gives the masks back before the first change
+  capture. The stamp world also counts a stamp that uses its saved texture because its `LoogaStampTextureSource` supplied none yet. While
+  an area has such ground, a player build stops and names the stamp, and the terrain data and control maps of the world are not saved.
+- Rock with the terrain ground option on a mesh without a terrain (for example loose blocks) shades in compute, as the other rocks.
+- `LoogaVines` with leaves that move in the wind draw through Looga Instancing. Before, Unity drew their sun shadows again in each frame, and
+  the near shadow levels went through a full shadow target. Kubera World at 4K in the editor (RTX 5080), three places near a quarry: the
+  frame is 0.8 to 1.1 ms faster with the same picture.
+- Fixed: player builds had no terrain ground on rock faces, cave entrances and mesh ground covers. The shader "Looga/Terrain/Surface (Mesh)"
+  was found by its name only, so a build left it out. `LoogaTerrainSurface` now refers to it and keeps its variants. The renderers without
+  the ground material also cast their shadows through Unity in each frame, which cost about 1 ms at 4K near a cave.
+- The build variant update of the terrain surfaces saves only the changed surfaces, not all changed assets of the project.
+- Fixed: the rock deep in a cave got no light from the realtime global illumination of Looga Graphics Pro. The cave shade of the rock face
+  shaders blocks the sky light, and it also took this light away. It now applies only where the global illumination is off or out of reach.
+- The near ground of the terrain tiles can shade at the same time on the GPU (`LoogaGpuOverlap` of Looga Graphics Pro, graphics option
+  "Overlapping GPU Jobs", on by default). Kubera World: 0.04 to 0.10 ms less at 4K, the same pixels.
+- `LoogaGroundColors` reads the control maps from the GPU without a wait and blends the colors in a Burst job. Before, the main thread
+  waited up to 30 ms for each terrain, and up to 167 ms in one case.
+- Player builds store the control maps of the terrain surface in half the memory (`LoogaPackedControls`): the index and the weight of the
+  four layers of a texel are in one texture with 8 bits for each layer. The assets do not change. Kubera World: 692 -> 324 MB, largest
+  weight difference 4.3 %, mean 0.015 %.
+- Player builds leave out content that only the editor uses: the plant prefabs of the stamps, and the prototype overrides of a
+  `VegetationSettings` for prefabs that the scene does not use (`VegetationSettingsPlayerBuild`). The build log lists the overrides.
+- Fixed: the editor hung for good when a script reload started while a placement update waited for its first GPU readbacks
+  (`LoogaStampWorld.WaitForPendingPlacements`).
+- Fixed: narrow road shoulders with grass on them in the saved terrain and in player builds. A script reload while the road bridges waited for
+  their update released the live road masks before the stamp world finished its open updates, so the stamps used their old mask files. The live
+  roads now keep their masks and their waiting work over each reload. The stamp world also notes each area that it writes while a
+  `LoogaStampTextureSource` has lost its texture or does not have it yet, writes the area again when the texture is there, and stops a player
+  build until then.
+- The rock face shaders have the tag "LoogaForwardPass" = "TransparentOnly", so deferred builds leave their forward passes out. The G-buffer
+  and resolve passes of the rock faces, roads and terrain surfaces no longer have the main light shadow keywords, which did not change
+  their code.
+- The water depth targets have no stencil, which no water pass uses: 127 -> 63 MB at 4K for the surface depth and the soft depth.
+- `LoogaTerrainSurface.TryGetMeanColor`: the mean color of a layer with its adjustments. `LoogaGroundColors` gives the ground colors of the
+  packed control maps to the global illumination of Looga Graphics Pro.
+- Fixed: water reflections had the exposure two times. They read the temporal history of URP, which holds the picture after the
+  exposure and the bloom. They now read the history of the Looga temporal antialiasing (`LoogaPreviousPicture`), which is before the
+  exposure. Reflections are a little darker where the exposure is over 1.
+- Graphics option "Water Reflections" (`LoogaWaterReflectionFeature.ScreenSpaceReflectionsOverride`) in the quality group Reflections (Low,
+  High): Low shows only the sky in the water. Kubera World 2026-12-22, 4K, camera GPU time forest / main view: Low 16.9 / 20.1, High
+  17.2 / 20.5 ms.
+- The graphics option "Grass And Small Plants" is part of the quality group Foliage of Looga Graphics Pro. Settings that are only for
+  tuning are marked for its settings check. Kubera World 2026-12-22, 4K, camera GPU time forest / main view, with the wind distance
+  of the group: Low 15.0 / 18.0, Medium 15.8 / 18.6, High 16.2 / 19.3, Ultra 16.6 / 19.9 ms.
+- `VegetationSettings.ViewDistanceScale` (developer graphics option "Small Object Distance"): scales the view distance, the fade and
+  the density falloff of grass, small plants and small objects. 40 % saves no GPU time in Kubera World, so it is not a player setting.
+- Shared ground shading (`TerrainGroundShading`, developer graphics option "Shared Ground Shading", default Shared): the ground
+  near the camera shades in compute after the G-buffer draw. The draw only marks its pixels, so there are no helper pixels.
+  "Each Pixel" gives the same picture as the draw. "Shared" uses the contrast rule of the virtual geometry plants: pixels of a
+  2 x 2 block that look alike take one shading. Parallax stays. It needs packed control maps and the writable G-buffer of
+  Looga Graphics Pro; without them, and past 128 m, the draw shades as before. Kubera World 2026-12-22, 4K, camera GPU time
+  forest / main view: Off 18.19 / 20.45, Each Pixel 17.27 / 20.37, Shared 16.80 / 20.06 ms. Shared is softer on the ground
+  (fine contrast -19 % in the very dark forest view, -4 % in the main view).
+- Stored close ground (`TerrainVirtualTexture.CloseDetail`, developer graphics option "Stored Close Ground", default Off):
+  five page levels finer than the virtual resolution of the tiles (Kubera World: 15 mm to 1 mm) for the ground near the
+  camera, as the adaptive virtual textures of Unreal and Far Cry 4 (`CloseGroundPages`). One table of 128 x 128 entries
+  for each level serves all tiles; each entry has a tag of its exact page. A missing page, and a full store, shade
+  directly as before: the store never lowers the sharpness. The pages with the most pixels fill first; the feedback skips
+  ground that the previous depth of the view hides (Looga Graphics Pro `InstanceOcclusion.TryGetNewest`). Close reads
+  allow an anisotropy of 8. Kubera World 2026-12-21, 4K, ground pass north2 / main: 1.93 -> 1.07 / 1.73 -> 1.17 ms, 1,920
+  pages = 107 MB. Not the default: the pages have no parallax (parallax alone costs 0.46 / 0.17 ms), and the nearest ground
+  is about 5 % softer (two filter steps). `LoogaSoft.Terrain.GraphicsOptions` references `LoogaSoft.Terrain.Runtime`.
+- Fixed: object stamps placed too low. The placement pass wrote the height as a half float, which has steps of up to
+  1 / 2048 of the terrain height and rounds down. Kubera World (2 km terrain height, ground at about 350 m): steps of
+  24 cm, so placements were 12 cm too low on average and small plants and trunks sank into the ground. The weight channel
+  now holds the rest of the height, which gives steps of 2 mm.
+- Object stamps can place on water: `LoogaObjectStamp.Surface` = Ground (as before) or Water. Water placements float on
+  the water level of the water filter area, for example water lilies: upright, inside the water edge, and only where the
+  ground lies below the water. The low ground height range of the water filter
+  sets the depth, for example -1.5 to -0.2 m.
+- Rock face virtual geometry compute shading with the terrain ground: the `_GROUND_TERRAIN` materials of `Looga/Rock
+  Face` and Kubera/Rock Face shade in compute too. `RockFaceVirtualGeometry` gives the ground block of each rock
+  material copy to `VgMaterialValues` (Looga Graphics Pro), and the shader tags list the ground values outside the
+  shader properties (packed control maps, tile area, layer count, stochastic values). `LoogaTerrainGround.hlsl` has
+  `LOOGA_GROUND_PACKED_ONLY` (reads only the packed control maps), which the rock compute form defines: without it the
+  ground variant bound 68 resources, above the 64 that a Unity D3D12 compute kernel can bind (it crashed the editor). A
+  copy on a terrain without packed maps, and a copy with `_ROCK_UV` (67 resources), gets no values and keeps the
+  VgResolve pass. The ground cover and world colour globals are optional textures of the compute form. Measurements:
+  Looga Graphics Pro CHANGELOG.
+- Virtual texture feedback leak: `VirtualSurfaceCache.Dispose` waits for pending feedback readbacks
+  (`AsyncGPUReadback.WaitAllRequests`, only while a readback is pending), so their callbacks release the compaction
+  buffers and the feedback textures. Before, a pending readback left the release to its callback, and a domain reload
+  removed the callback: Kubera World 2026-12-20 logged three leaked `VirtualTextureGpuFeedback` graphics buffers after a
+  script reload. A disposed compaction now starts no second readback.
+- Rock face virtual geometry compute shading: `Looga/Rock Face` has a compute form
+  (`Runtime/Geology/Resources/LoogaRockFaceVgShade.compute`, Looga Graphics Pro `VgComputeShading`) and a `VgShadeCopy`
+  pass, in the "Solid" group (graphics option "Solid Compute Shading"). `LoogaRockFaceVgResolve.hlsl` has one material
+  function (`RockVgShade`, channels: `RockVgSelectChannels`) for the pixel pass and the compute form. The terrain ground:
+  see the entry above. Measurements: Looga Graphics Pro CHANGELOG.
+- TerrainRenderer node metadata: `BuildMetadata` binds the node buffer to its kernels for each build and leaves the
+  metadata dirty while the kernels cannot run. Before, the buffer was bound only when the renderer allocated, and the
+  metadata was marked clean also when the dispatches failed. Kubera World 2026-12-20: after a script reload during a long
+  shader import, all 50 renderers logged "TerrainSelection(Clone): Property (_NodeData) ... is not set" once and kept
+  empty node data, so the patch selection covered roads and rivers and left parts of the ground out until the renderers
+  were enabled again.
+- Height stamps: Sink falloff (`LoogaHeightStamp` Falloff Apply = Sink, Sink Depth 1.2). Weight mode mixes the stamp into
+  the ground by the falloff weight, so a cliff or a ridge becomes a soft ramp in the band. Sink lowers the stamp surface
+  by depth x (1 - weight) x stamp height and then combines at full weight. The contour of the stamp against the ground
+  is the visible outline. A Min stamp rises. An Add stamp sinks by its top height, so it adds 0 at weight 0 also with a
+  raised bottom. Override stamps keep Weight. Sink edge noise is in metres and moves the edge in both directions, once
+  (Weight mode keeps the MicroVerse noise). Sink supports the FBM and the precise FBM. Same formula as the Kubera island
+  generator stamps. `SetFalloffApply` for scripts. Tests: `HeightStampEvaluatorTests.SinkFalloffKeepsTheGroundOutsideTheContour`,
+  `SinkFalloffAddsNothingAtTheStampCorners`.
+- Terrain flow fields: standing water below the rim of its basin ends the flow, like the grid edge. `TerrainFlow` fills
+  pits to their spill height. A lake whose basin spills higher than its surface made all dry ground between the water
+  line and the rim one filled flat with the upstream area of the outlet, so flow rules (for example swamp ground on
+  `FlowAreaSmooth`) covered the whole basin. Now `FlowWaterLevels` puts the surface meshes of the active
+  `LoogaWaterSource` components on the flow grid of each tile. Water that the fill raises more than 5 cm over its
+  surface becomes a drain and the fill runs again, so the shore drains down its slopes into the water. Drains write the
+  area of one cell, so the water they collect does not show as a wet band along the shore. Water that reaches its rim
+  (rivers, overflowing lakes) keeps the flow as before. A change of a water surface measures all flow maps again.
+  Tests: `TerrainFlowTests.WaterBelowTheRimEndsTheFlow`, `WaterAtTheRimKeepsTheFlow`.
+
+- Water depth drawn once (`LoogaWaterReflectionFeature.MergeDepthDraws`, default on): the reflection trace and Surface Depth drew
+  the water surfaces twice. Now the trace draws them once into two targets: the surface depth (depth target, as Surface Depth) and
+  the calm depth of the trace (R32 color target, alpha blend, so a fall sheet keeps the calm depth behind it). Surface Depth then only
+  sets the global textures. Needs R32_SFloat blending and the same size as the camera depth, else the two draws stay. Kubera World
+  4K: water passes 0.49 -> 0.36 ms (river view), 0.45 -> 0.33 (north2); pictures the same.
+- River shapes (`LoogaRiverShape`, Add Component > Looga > Water > River Shape): a drawn centre line becomes a river
+  with level pools and drops (riffles, steps, cascades and falls) in place of one even slope. `RiverProfile` sets the
+  channel type from the local slope (pool-riffle, step-pool, cascade), shares the drop by the valley width (narrow
+  reaches fall more), puts a share of the drop into a few knickpoints (falls and rapids) at the narrowest valley
+  reaches and gives each station a water level, width, depth and bank height. The component writes the
+  river spline of a `LoogaWaterBody` and the splines of a floor `LoogaSplinePath` (Max, banks) and a bed
+  `LoogaSplinePath` (Min, channel). Linear knots every 2 m keep the steps sharp. Tests: `RiverProfileTests`.
+- Terrain shadow selection: the page masks take their layout from LoogaShadowPageRects.hlsl of Looga Graphics Pro (64 x 64 pages).
+- Terrain field filters: Precise Fbm noise (without grid patterns far from the origin) and the field
+  `TerrainField.FlowAreaSmooth`, the upstream area averaged over about 12 m. The edge of a filled flat becomes a slope,
+  so the filter noise can move it; `FlowArea` jumps there in 2 m steps. The field has its own map next to the flow map.
+- Texture stamps: `Break Texture Repeat` mixes shifted copies of a texture falloff, so a small mask does not show its
+  repeat. Off by default. Existing filters and stamps give the same result as before.
+- Faster scene saves with packed control maps (`LoogaControlMaps`). A store of the live packed maps compares a hash of
+  the map data with the hash in the asset (new field `_contentHash`), so unchanged maps do not change the asset, and the
+  save does not write and import it again. A store removes all old textures of the asset: earlier stores left the
+  replaced maps in the file (Kubera World: 32 to 44 textures in each asset in place of 2, 23 GB in all). The asset is
+  binary in all serialization modes (`PreferBinarySerialization`). The stamp world saves its terrain files after a
+  scene save, at a quit and for a player build in one import refresh (`StartAssetEditing`). Before, each file started its
+  own refresh. Existing control map assets get the new layout at their next store.
 - Vegetation streams no longer turn their instance renderers off at the start of each update.
   `InstanceRenderer.RenderingEnabled` now changes only when the stream's rendering state changes. Each change moves the
   renderer's instances and ranges out of or into the virtual geometry sink, so the old off/on in every update re-added
@@ -2681,6 +2827,8 @@
 - `LoogaStampWorld` releases the four spline distance build textures when an update settles (256 MB of GPU memory
   at a 2048 field). The cached fields stay. The next field build creates and clears the textures again, so the
   results do not change.
+- Fixed: two shader warnings about uninitialized values in the ground shading, and compiler warnings in a player build for fields that
+  only the editor reads. The result is the same.
 
 ## 0.1.0-preview.26 - 2026-10-14
 

@@ -16,6 +16,8 @@ namespace LoogaSoft.Terrain.Geology
         private const int FileVersion = 3;
 
         private static readonly int RockMasksId = Shader.PropertyToID("_RockMasks");
+        private static readonly int GroundControlPackedId = Shader.PropertyToID("_GroundControlPacked");
+        private const string RockUvKeyword = "_ROCK_UV";
 
         // One copy of a rock material for each terrain. A virtual geometry instance has no property block, so its
         // material holds the ground values of the terrain below it. The outputs share the copies: the virtual geometry
@@ -26,7 +28,8 @@ namespace LoogaSoft.Terrain.Geology
             public UnityEngine.Terrain Terrain;
             public bool Masked;
             public Material Material;
-            // The ground values as a block too, so a check can find control maps that the terrain destroyed.
+            // The ground values as a block too, so a check can find control maps that the terrain destroyed, and so the
+            // compute shading of virtual geometry can bind them (VgMaterialValues): the material does not give them back.
             public MaterialPropertyBlock Ground;
             public int References;
             public int SourceCrc;
@@ -72,7 +75,7 @@ namespace LoogaSoft.Terrain.Geology
         /// <summary>True when the material has the resolve pass of virtual geometry.</summary>
         public static bool CanDraw(Material material)
         {
-            return material && material.shader && material.FindPass(VgScene.ResolvePassName) >= 0;
+            return material && material.shader && VgMaterials.HasResolve(material);
         }
 
         /// <summary>True when the shadow bias of the material goes along the light only (rock with surface masks).</summary>
@@ -238,6 +241,7 @@ namespace LoogaSoft.Terrain.Geology
 
             Variants.Remove((variant.Source, variant.Terrain, variant.Masked));
             VariantsByMaterial.Remove(material);
+            VgMaterialValues.Remove(material);
             if (Application.isPlaying) UnityEngine.Object.Destroy(material);
             else UnityEngine.Object.DestroyImmediate(material);
             if (Variants.Count > 0) return;
@@ -256,6 +260,18 @@ namespace LoogaSoft.Terrain.Geology
 
             LoogaTerrainGroundBlock.Apply(variant.Material, variant.Terrain);
             variant.Ground = LoogaTerrainGroundBlock.Create(variant.Terrain);
+            // The compute form reads only packed control maps, and the ground with asset UVs binds more than the 64
+            // resources of a compute shader (LoogaRockFaceVgShade.compute). Such a copy draws its pixel pass.
+            if (variant.Ground.GetVector(GroundControlPackedId).x > 0f && !variant.Material.IsKeywordEnabled(RockUvKeyword))
+            {
+                VgMaterialValues.Set(variant.Material, variant.Ground);
+            }
+            else
+            {
+                VgMaterialValues.RequirePixelPass(variant.Material, variant.Material.IsKeywordEnabled(RockUvKeyword)
+                    ? $"the terrain ground and {RockUvKeyword} together bind too many textures for a compute shader"
+                    : $"the control maps of the terrain '{variant.Terrain.name}' are not packed");
+            }
         }
 
         private static void OnSurfaceChanged(UnityEngine.Terrain terrain)

@@ -1,0 +1,12 @@
+{
+  "name": "LoogaSoft.Terrain.GraphicsOptions",
+  "rootNamespace": "LoogaSoft.Terrain",
+  "references": [
+    "LoogaSoft.GraphicsOptions.Runtime",
+    "LoogaSoft.Terrain.Runtime",
+    "LoogaSoft.Terrain.Instances",
+    "LoogaSoft.Terrain.Water",
+    "LoogaSoft.Instancing.Runtime"
+  ],
+  "autoReferenced": true
+}

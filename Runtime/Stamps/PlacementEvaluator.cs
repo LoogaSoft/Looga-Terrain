@@ -29,6 +29,8 @@ namespace LoogaSoft.Terrain.Stamps
         private const int MergePass = 4;
         private const int DisplacePass = 5;
         private const int CandidateWidth = 512;
+        // Agrees with LOOGA_HEIGHT_STEPS in LoogaPlacementRaster.shader.
+        private const float HeightSteps = 1024f;
         private const int TextureFilterLayers = 32;
         private const int DensityByWeightFlag = 1;
         private const int DisabledFlag = 2;
@@ -51,6 +53,7 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int WeightId = Shader.PropertyToID("_Weight");
         private static readonly int ClampFalloffTextureId = Shader.PropertyToID("_ClampFalloffTexture");
         private static readonly int RealHeightId = Shader.PropertyToID("_RealHeight");
+        private static readonly int FloatsOnWaterId = Shader.PropertyToID("_FloatsOnWater");
         private static readonly int HeightmapId = Shader.PropertyToID("_Heightmap");
         private static readonly int HeightmapTexelSizeId = Shader.PropertyToID("_Heightmap_TexelSize");
         private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
@@ -708,6 +711,7 @@ namespace LoogaSoft.Terrain.Stamps
             _material.SetInteger(Weight2NoiseOperationId, (int)stamp.Weight2Noise.Operation);
             SetHeightFilter(tile, stamp.HeightFilter);
             SetSlopeFilter(stamp.SlopeFilter, stamp.SlopeMeasure, stamp.SlopeReach, false);
+            _material.SetInteger(FloatsOnWaterId, stamp.FloatsOnWater ? 1 : 0);
             HeightStampEvaluator.SetWaterFilter(_target, tile, stamp.WaterFilter, _waterFields);
             // A field source ignores the placement fields, which its own placements give.
             TerrainFieldMaps.SetFilters(_material, stamp.FieldFilter, stamp.FieldFilter2, _tileFields,
@@ -1429,7 +1433,9 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         // Like the MicroVerse unpack: position = half UV and height x terrain size + terrain position. The Blue Noise layout
-        // writes the position in the cell instead of the UV: x, z = (cell + fraction) x cell size.
+        // writes the position in the cell instead of the UV: x, z = (cell + fraction) x cell size. A half height alone
+        // has steps of up to 1 / 2048 of the terrain height and rounds down: 24 cm at 400 m on a 2 km terrain, so small
+        // plants sank into the ground. The height is a multiple of 1 / HeightSteps, and the weight is 1 + the rest.
         private static void Unpack(ObjectReadback readback, in StampRows rows, in StampTile tile,
             StampPlacements output)
         {
@@ -1465,6 +1471,7 @@ namespace LoogaSoft.Terrain.Stamps
                     world.x = (float)((cellX + (double)Mathf.HalfToFloat(position[i])) * cells.CellSize);
                     world.z = (float)((cellZ + (double)Mathf.HalfToFloat(position[i + 2])) * cells.CellSize);
                 }
+                world.y += (Mathf.HalfToFloat(position[i + 3]) - 1f) / HeightSteps * size.y;
                 var turn = new Quaternion(Mathf.HalfToFloat(rotation[i]), Mathf.HalfToFloat(rotation[i + 1]),
                     Mathf.HalfToFloat(rotation[i + 2]), Mathf.HalfToFloat(rotation[i + 3]));
                 var objectScale = new Vector3(Mathf.HalfToFloat(scale[i]), Mathf.HalfToFloat(scale[i + 1]),

@@ -167,7 +167,7 @@ namespace LoogaSoft.Terrain
             {
                 if (context.viewType == BatchCullingViewType.Camera) return CullViews(context, output);
                 if (context.viewType != BatchCullingViewType.Light) return default;
-                int light = context.viewID.GetInstanceID();
+                EntityId light = LoogaSoft.Instancing.InstanceShadowSplits.ViewEntityId(context.viewID);
                 // Looga Shadows draws the main light itself and ignores URP's cull of it.
                 if (InstanceShadowSplits.IsCullIgnored(light)) return default;
                 Camera camera = _shadowGroupCamera;
@@ -226,7 +226,7 @@ namespace LoogaSoft.Terrain
             // terrain is a static caster, so a dynamic-only view (its cache holds the static casters) skips it.
             private unsafe JobHandle CullViews(BatchCullingContext context, BatchCullingOutput output)
             {
-                if (!InstanceShadowSplits.TryGetViewCull(context.viewID.GetInstanceID(),
+                if (!InstanceShadowSplits.TryGetViewCull(LoogaSoft.Instancing.InstanceShadowSplits.ViewEntityId(context.viewID),
                     out InstanceShadowSplits.ViewCull viewCull)) return default;
                 Camera camera = _shadowGroupCamera;
                 if (!camera || !_cameraCommands.TryGetValue(camera, out SelectionCommands selection)) return default;

@@ -10,6 +10,18 @@ namespace LoogaSoft.Terrain.Stamps
         Add = 3
     }
 
+    // Values must agree with Shaders/HeightStampCore.hlsl.
+    public enum FalloffApply
+    {
+        /// <summary>The falloff weight mixes the stamp height with the previous height.</summary>
+        Weight = 0,
+        /// <summary>
+        /// The stamp surface sinks toward the edge and then applies at full weight. The contour of the stamp against
+        /// the ground is the visible outline. Override stamps use Weight.
+        /// </summary>
+        Sink = 1
+    }
+
     /// <summary>
     /// Changes terrain height in a square area. The transform sets the area: position is the centre and the bottom
     /// height, scale x and z set the size, scale y sets the height range, and the y rotation turns the area.
@@ -33,6 +45,12 @@ namespace LoogaSoft.Terrain.Stamps
 
         [Header("Falloff")]
         [SerializeField] private StampFalloff _falloff = new StampFalloff();
+        [Tooltip("Weight = the falloff mixes the stamp into the ground, so cliffs and ridges become soft ramps. " +
+                 "Sink = the stamp sinks toward its edge and keeps its own shape. Max, Min and Add only.")]
+        [SerializeField] private FalloffApply _falloffApply = FalloffApply.Weight;
+        [Tooltip("Sink: drop of the stamp surface at falloff weight 0, in stamp height units. " +
+                 "1 = the top sinks to the bottom. Min stamps rise by the same amount.")]
+        [SerializeField, Range(0.1f, 4f)] private float _sinkDepth = 1.2f;
 
         public HeightCombineMode Mode => _mode;
         public Texture2D Texture => _texture;
@@ -40,6 +58,11 @@ namespace LoogaSoft.Terrain.Stamps
         public float Power => _power;
         public Vector2 Tilt => _tilt;
         public StampFalloff Falloff => _falloff;
+        public FalloffApply FalloffApply => _falloffApply;
+        public float SinkDepth => _sinkDepth;
+
+        /// <summary>True when the stamp applies the Sink falloff. Override stamps always use the weight.</summary>
+        internal bool Sinks => _falloffApply == FalloffApply.Sink && _mode != HeightCombineMode.Override;
 
         /// <summary>Height texture of the evaluation: from a texture source or from this stamp.</summary>
         internal Texture EvaluatedTexture => TryGetSource(out LoogaStampTextureSource source) && source.HeightTexture
@@ -57,6 +80,15 @@ namespace LoogaSoft.Terrain.Stamps
             _mipBias = mipBias;
             _power = power;
             _tilt = tilt;
+            MarkChanged();
+        }
+
+        /// <summary>Sets how the falloff applies. Converters and tests use it.</summary>
+        /// <param name="sinkDepth">Sink drop at falloff weight 0, in stamp height units.</param>
+        public void SetFalloffApply(FalloffApply apply, float sinkDepth = 1.2f)
+        {
+            _falloffApply = apply;
+            _sinkDepth = Mathf.Clamp(sinkDepth, 0.1f, 4f);
             MarkChanged();
         }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Unity.Collections;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -18,6 +19,8 @@ namespace LoogaSoft.Terrain.Surface.Editor
     /// terrain data, as two RGBA8 maps with mips (not readable, so no CPU copy), and its terrain data gets 16 x 16
     /// alphamaps. The conversion keeps the packed maps byte for byte: it stores the maps that the binding packed from the
     /// alphamaps. The reverse writes the 4 layers of each texel back into alphamaps of the stored size.
+    /// A store compares the hash of the map data with the hash in the asset. Maps that the asset holds already are not
+    /// stored again, so the asset stays unchanged and the next save does not write and import it.
     /// </remarks>
     [InitializeOnLoad]
     internal static class LoogaControlMapsStorage
@@ -34,14 +37,14 @@ namespace LoogaSoft.Terrain.Surface.Editor
             LoogaTerrainSurfaceBinding.StoreControls = Store;
         }
 
-        // Copies the live packed maps into the asset of the binding, as new sub-assets, and marks the asset changed.
+        // Copies the live packed maps into the asset of the binding when they differ from the stored maps.
         private static bool Store(LoogaTerrainSurfaceBinding binding, bool writeFile)
         {
             LoogaControlMaps maps = binding.ControlMaps;
             LoogaPackedControls packed = binding.PackedControls;
             if (!maps || packed == null || !packed.IsValid || !EditorUtility.IsPersistent(maps)) return false;
 
-            ReplaceMaps(maps, ReadBack(packed.Index, maps.name + " Index"), ReadBack(packed.Weight, maps.name + " Weight"));
+            StoreMaps(maps, packed);
             if (writeFile)
             {
                 AssetDatabase.SaveAssetIfDirty(maps);
@@ -50,31 +53,92 @@ namespace LoogaSoft.Terrain.Surface.Editor
             return true;
         }
 
-        /// <summary>
-        /// Reads a packed map with all mips from the GPU into a texture that an asset can store: RGBA8, point filter,
-        /// clamp, not readable once saved (the player and the next editor load keep no CPU copy).
-        /// </summary>
-        internal static Texture2D ReadBack(Texture source, string name)
+        // Reads the packed maps from the GPU. When their data differs from the stored data, the maps replace the stored
+        // maps and the asset is marked changed. Returns true when the asset changed.
+        // A stamp world writes the packed maps of all terrains after most loads. Without the hash check, each save wrote
+        // and imported all control map assets again (Kubera World: 49 files).
+        private static bool StoreMaps(LoogaControlMaps maps, LoogaPackedControls packed)
         {
-            int mips = source.mipmapCount;
-            var texture = new Texture2D(source.width, source.height, GraphicsFormat.R8G8B8A8_UNorm, mips,
-                mips > 1 ? TextureCreationFlags.MipChain : TextureCreationFlags.None)
+            NativeArray<byte>[] index = null;
+            NativeArray<byte>[] weight = null;
+            try
+            {
+                index = ReadMips(packed.Index, maps.name + " Index");
+                weight = ReadMips(packed.Weight, maps.name + " Weight");
+                Hash128 hash = HashOf(packed.Index, index, weight);
+                if (maps.IsValid && maps.ContentHash == hash) return false;
+
+                ReplaceMaps(maps, CreateTexture(packed.Index, index, maps.name + " Index"),
+                    CreateTexture(packed.Weight, weight, maps.name + " Weight"), hash);
+                return true;
+            }
+            finally
+            {
+                Dispose(index);
+                Dispose(weight);
+            }
+        }
+
+        // Reads all mips of a packed map from the GPU as RGBA8 data. The caller disposes the arrays.
+        private static NativeArray<byte>[] ReadMips(Texture source, string name)
+        {
+            var mips = new NativeArray<byte>[source.mipmapCount];
+            for (int mip = 0; mip < mips.Length; mip++)
+            {
+                AsyncGPUReadbackRequest request = AsyncGPUReadback.Request(source, mip, TextureFormat.RGBA32);
+                request.WaitForCompletion();
+                if (request.hasError)
+                {
+                    Dispose(mips);
+                    throw new InvalidOperationException("The GPU readback of " + name + " failed.");
+                }
+                mips[mip] = new NativeArray<byte>(request.GetData<byte>(), Allocator.Persistent);
+            }
+            return mips;
+        }
+
+        // The hash of the size and the data of both maps.
+        private static Hash128 HashOf(Texture source, NativeArray<byte>[] index, NativeArray<byte>[] weight)
+        {
+            Hash128 hash = Hash128.Compute(source.width);
+            hash.Append(source.height);
+            foreach (NativeArray<byte> mip in index)
+            {
+                hash.Append(mip);
+            }
+            foreach (NativeArray<byte> mip in weight)
+            {
+                hash.Append(mip);
+            }
+            return hash;
+        }
+
+        private static void Dispose(NativeArray<byte>[] mips)
+        {
+            if (mips == null) return;
+            foreach (NativeArray<byte> mip in mips)
+            {
+                if (mip.IsCreated) mip.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// Makes a texture that an asset can store from the mips of a packed map: RGBA8, point filter, clamp, not
+        /// readable once saved (the player and the next editor load keep no CPU copy).
+        /// </summary>
+        private static Texture2D CreateTexture(Texture source, NativeArray<byte>[] mips, string name)
+        {
+            var texture = new Texture2D(source.width, source.height, GraphicsFormat.R8G8B8A8_UNorm, mips.Length,
+                mips.Length > 1 ? TextureCreationFlags.MipChain : TextureCreationFlags.None)
             {
                 name = name,
                 filterMode = FilterMode.Point,
                 wrapMode = TextureWrapMode.Clamp,
                 anisoLevel = 0
             };
-            for (int mip = 0; mip < mips; mip++)
+            for (int mip = 0; mip < mips.Length; mip++)
             {
-                AsyncGPUReadbackRequest request = AsyncGPUReadback.Request(source, mip, TextureFormat.RGBA32);
-                request.WaitForCompletion();
-                if (request.hasError)
-                {
-                    Object.DestroyImmediate(texture);
-                    throw new InvalidOperationException("The GPU readback of " + name + " failed.");
-                }
-                texture.SetPixelData(request.GetData<byte>(), mip);
+                texture.SetPixelData(mips[mip], mip);
             }
             texture.Apply(false, false);
             var serialized = new SerializedObject(texture);
@@ -83,17 +147,29 @@ namespace LoogaSoft.Terrain.Surface.Editor
             return texture;
         }
 
-        private static void ReplaceMaps(LoogaControlMaps maps, Texture2D index, Texture2D weight)
+        // Removes all textures of the asset, then adds the new maps. Earlier stores left the replaced maps in the file
+        // (Kubera World 2026-12-13: 32 to 44 textures in each asset, in place of 2; cause not found). The removal finds
+        // the textures by the asset path, so it also removes those old maps.
+        private static void ReplaceMaps(LoogaControlMaps maps, Texture2D index, Texture2D weight, Hash128 hash)
         {
-            foreach (Texture2D old in new[] { maps.Index, maps.Weight })
+            string path = AssetDatabase.GetAssetPath(maps);
+            var old = new HashSet<Object>();
+            foreach (Object asset in AssetDatabase.LoadAllAssetRepresentationsAtPath(path))
             {
-                if (!old || !AssetDatabase.IsSubAsset(old)) continue;
-                AssetDatabase.RemoveObjectFromAsset(old);
-                Object.DestroyImmediate(old, true);
+                if (asset is Texture2D) old.Add(asset);
+            }
+            foreach (Texture2D map in new[] { maps.Index, maps.Weight })
+            {
+                if (map && AssetDatabase.GetAssetPath(map) == path) old.Add(map);
+            }
+            foreach (Object asset in old)
+            {
+                AssetDatabase.RemoveObjectFromAsset(asset);
+                Object.DestroyImmediate(asset, true);
             }
             AssetDatabase.AddObjectToAsset(index, maps);
             AssetDatabase.AddObjectToAsset(weight, maps);
-            maps.SetMaps(index, weight);
+            maps.SetMaps(index, weight, hash);
             EditorUtility.SetDirty(maps);
         }
 
@@ -145,7 +221,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
             }
             if (bindings.Count == 0)
             {
-                bindings.AddRange(Object.FindObjectsByType<LoogaTerrainSurfaceBinding>(FindObjectsSortMode.None));
+                bindings.AddRange(LoogaSoft.Instancing.UnityObjects.FindAll<LoogaTerrainSurfaceBinding>());
             }
             bindings.RemoveAll(binding => !binding.isActiveAndEnabled || !binding.TryGetComponent(out UnityEngine.Terrain _));
             return bindings;
@@ -170,7 +246,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
             var maps = ScriptableObject.CreateInstance<LoogaControlMaps>();
             maps.name = data.name + " Controls";
             AssetDatabase.CreateAsset(maps, path);
-            ReplaceMaps(maps, ReadBack(packed.Index, maps.name + " Index"), ReadBack(packed.Weight, maps.name + " Weight"));
+            StoreMaps(maps, packed);
             AssetDatabase.SaveAssetIfDirty(maps);
             Unload(maps);
 

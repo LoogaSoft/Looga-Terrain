@@ -322,7 +322,7 @@ namespace LoogaSoft.Terrain.Editor
                     {
                         _tilePreviews[entry.Source] = thumbnail;
                     }
-                    if (AssetPreview.IsLoadingAssetPreview(entry.Source.GetInstanceID()))
+                    if (AssetPreview.IsLoadingAssetPreview(entry.Source.GetEntityId()))
                     {
                         _pendingPreviews.Add(entry.Source);
                     }
@@ -345,7 +345,7 @@ namespace LoogaSoft.Terrain.Editor
             }
             foreach (var source in _pendingPreviews.ToArray())
             {
-                if (!source || AssetPreview.IsLoadingAssetPreview(source.GetInstanceID())) continue;
+                if (!source || AssetPreview.IsLoadingAssetPreview(source.GetEntityId())) continue;
                 Texture preview = AssetPreview.GetAssetPreview(source);
                 if (preview)
                 {

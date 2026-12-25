@@ -2,6 +2,7 @@
   "name": "LoogaSoft.Terrain.Roads.Editor",
   "rootNamespace": "LoogaSoft.Terrain.Roads.Editor",
   "references": [
+    "LoogaSoft.Instancing.Runtime",
     "LoogaSoft.Terrain.Roads",
     "LoogaSoft.Terrain.Runtime",
     "LoogaSoft.Terrain.Stamps",

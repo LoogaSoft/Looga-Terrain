@@ -24,7 +24,7 @@ namespace LoogaSoft.Terrain
         private static GraphicsBuffer _fallbackTable;
         private static Texture2DArray _fallbackTexture;
         internal VirtualSurfaceCache.Tile Tile { get; private set; }
-        private static readonly Dictionary<(VirtualTextureSettings, int, int), VirtualSurfaceCache> _caches = new();
+        private static readonly Dictionary<(VirtualTextureSettings, int, int, int), VirtualSurfaceCache> _caches = new();
         // Pixels and last render time of each camera that renders cached terrain. The pool is sized for the largest.
         private static readonly Dictionary<Camera, (long Pixels, float Time)> _cameraPixels = new();
         private static readonly List<Camera> _expiredCameras = new();
@@ -44,6 +44,12 @@ namespace LoogaSoft.Terrain
             get => Shader.GetGlobalFloat(ShadeDirectlyId) > 0.5f;
             set => Shader.SetGlobalFloat(ShadeDirectlyId, value ? 1f : 0f);
         }
+        /// <summary>
+        /// True: the ground near the camera reads stored pages with a finer resolution than the tiles have (CloseGroundPages,
+        /// graphics option "Stored Close Ground"). False (default): each near pixel evaluates the ground material in each
+        /// frame. A change makes the caches again (the close pages take GPU memory only while this is on).
+        /// </summary>
+        public static bool CloseDetail { get; set; }
         private static readonly int ShadeDirectlyId = Shader.PropertyToID("_LoogaVTShadeDirectly");
         private static readonly int ResidencyBiasId = Shader.PropertyToID("_LoogaVTResidencyBias");
 
@@ -155,7 +161,9 @@ namespace LoogaSoft.Terrain
                 _configurationDirty = false;
             }
             int capacity = _settings ? _settings.PagesForPixels(_poolPixels) : 0;
-            if (_cache != null && (!_settings || _cache.SettingsRevision != _settings.Revision || _cache.Capacity != capacity))
+            int closeCapacity = CloseDetail ? CloseGroundPages.CapacityForPixels(_poolPixels) : 0;
+            if (_cache != null && (!_settings || _cache.SettingsRevision != _settings.Revision || _cache.Capacity != capacity ||
+                _cache.CloseCapacity != closeCapacity))
             {
                 Unregister();
             }
@@ -174,10 +182,10 @@ namespace LoogaSoft.Terrain
                 {
                     throw new InvalidOperationException("The surface and page producer schemas differ. Re-export and assign the matching pair.");
                 }
-                if (!_caches.TryGetValue((_settings, _settings.Revision, capacity), out cache))
+                if (!_caches.TryGetValue((_settings, _settings.Revision, capacity, closeCapacity), out cache))
                 {
-                    cache = new VirtualSurfaceCache(_settings, capacity);
-                    _caches.Add((_settings, _settings.Revision, capacity), cache);
+                    cache = new VirtualSurfaceCache(_settings, capacity, closeCapacity);
+                    _caches.Add((_settings, _settings.Revision, capacity, closeCapacity), cache);
                 }
                 Tile = cache.Add(_renderer, producer);
                 _cache = cache;
@@ -187,7 +195,7 @@ namespace LoogaSoft.Terrain
             {
                 if (cache != null && cache.TileCount == 0)
                 {
-                    _caches.Remove((_settings, _settings.Revision, capacity));
+                    _caches.Remove((_settings, _settings.Revision, capacity, closeCapacity));
                     cache.Dispose();
                 }
                 _registrationFailed = true;
@@ -203,7 +211,7 @@ namespace LoogaSoft.Terrain
             _cache.Remove(Tile);
             if (_cache.TileCount == 0)
             {
-                _caches.Remove((_cache.Settings, _cache.SettingsRevision, _cache.Capacity));
+                _caches.Remove((_cache.Settings, _cache.SettingsRevision, _cache.Capacity, _cache.CloseCapacity));
                 _cache.Dispose();
             }
             _cache = null;
@@ -276,6 +284,7 @@ namespace LoogaSoft.Terrain
             properties.SetTexture("_LoogaVTAlbedo", _fallbackTexture);
             properties.SetTexture("_LoogaVTNormal", _fallbackTexture);
             properties.SetTexture("_LoogaVTEmission", _fallbackTexture);
+            CloseGroundPages.BindFallback(properties, _fallbackTable, _fallbackTexture);
         }
 
         internal static void ReleaseFallback()
@@ -403,5 +412,15 @@ namespace LoogaSoft.Terrain
         public long InvalidatedPages;
         /// <summary>Gets the mip bias that the residency control applies to all reads of this cache.</summary>
         public float ResidencyMipBias;
+        /// <summary>The resident pages of the close ground.</summary>
+        public int ClosePages;
+        /// <summary>The most resident pages of the close ground.</summary>
+        public int CloseCapacity;
+        /// <summary>The close pages that wait for their fill.</summary>
+        public int CloseWaiting;
+        /// <summary>The close pages filled so far.</summary>
+        public long CloseFills;
+        /// <summary>The GPU memory of the close pages in bytes.</summary>
+        public long CloseBytes;
     }
 }

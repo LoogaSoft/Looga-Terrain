@@ -278,6 +278,7 @@ namespace LoogaSoft.Terrain
                 _cameraParameters?.Dispose();
                 _cameraParameters = null;
                 TerrainVirtualTexture.ReleaseFallback();
+                TerrainGroundShading.Release();
             }
             TerrainCallbacks.heightmapChanged -= OnHeightmapChanged;
 #if UNITY_EDITOR
@@ -707,10 +708,12 @@ namespace LoogaSoft.Terrain
                     occlusion.Cull(camera, Prepared);
                 }
                 SubmitSurfaceBatches(camera);
+                TerrainGroundShading groundShading = TerrainGroundShading.Begin(camera);
                 foreach (TerrainRenderer renderer in Prepared)
                 {
-                    renderer.Submit(camera, renderer._cameras[camera]);
+                    renderer.Submit(camera, renderer._cameras[camera], groundShading);
                 }
+                groundShading?.Enqueue(camera);
                 TerrainVirtualTexture.EndCamera(camera, Prepared);
             }
             finally
@@ -817,6 +820,15 @@ namespace LoogaSoft.Terrain
 
         private void BuildMetadata()
         {
+            // The metadata stays dirty while the kernels cannot run (a compute shader import), so a later frame builds it.
+            if (_nodeData == null || !_nodeData.IsValid() || !_compute.IsSupported(_buildKernel) ||
+                !_compute.IsSupported(_clearRegionKernel)) return;
+
+            // Bind the node buffer for each build. A kernel of the compute shader copy can lose its binding: after a script
+            // reload during a long shader import, every renderer of Kubera World (2026-12-20) built no node data, and the
+            // patch selection then hid roads, rivers and parts of the ground until the renderers were enabled again.
+            _compute.SetBuffer(_clearRegionKernel, NodeDataId, _nodeData);
+            _compute.SetBuffer(_buildKernel, NodeDataId, _nodeData);
             _compute.SetTexture(_buildKernel, SourceHeightId, _sourceData.heightmapTexture);
             _compute.SetInt(HeightResolutionId, _sourceData.heightmapResolution);
             LastMetadataNodeCount = 0;
@@ -974,12 +986,13 @@ namespace LoogaSoft.Terrain
             }
         }
 
-        private void Submit(Camera camera, CameraBuffers buffers)
+        private void Submit(Camera camera, CameraBuffers buffers, TerrainGroundShading groundShading)
         {
             DrawMarker.Begin();
             try
             {
                 if (buffers.SurfacesBatched || (FrustumCulling && ClassifyBounds(_bounds) < 0)) return;
+                TerrainGroundShading.AddTile(groundShading, camera, _bounds, _material, buffers.VisibleProperties);
                 // Shadows come from the shadow BatchRendererGroup, so the surface draw casts none.
                 var parameters = new RenderParams(_material)
                 {
@@ -1004,13 +1017,14 @@ namespace LoogaSoft.Terrain
         }
 
         internal void DrawVirtualTextureFeedback(Camera camera, CommandBuffer commands, Material material,
-            uint tileId, Vector4 info, Vector4 sampling, float derivativeScale)
+            uint tileId, Vector4 info, Vector4 sampling, float derivativeScale, Vector4 close)
         {
             if (!_cameras.TryGetValue(camera, out CameraBuffers buffers) || ClassifyBounds(_bounds) < 0) return;
             buffers.VisibleProperties.SetInt("_LoogaVTTile", (int)tileId);
             buffers.VisibleProperties.SetVector("_LoogaVTInfo", info);
             buffers.VisibleProperties.SetVector("_LoogaVTSampling", sampling);
             buffers.VisibleProperties.SetFloat("_LoogaVTDerivativeScale", derivativeScale);
+            buffers.VisibleProperties.SetVector("_LoogaVTCloseCamera", close);
             commands.DrawMeshInstancedIndirect(_mesh, 0, material, 0, buffers.VisibleArguments,
                 buffers.ArgumentIndex * GraphicsBuffer.IndirectDrawIndexedArgs.size, buffers.VisibleProperties);
         }

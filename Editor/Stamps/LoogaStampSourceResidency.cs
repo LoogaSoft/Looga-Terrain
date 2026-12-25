@@ -60,12 +60,12 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
             HashSet<Texture> drawn = MaterialTextures();
             // The checks use instance ids only: a property read or a native call on a released texture loads it again.
-            var loaded = new HashSet<int>();
-            foreach (Texture texture in Resources.FindObjectsOfTypeAll<Texture>()) loaded.Add(texture.GetInstanceID());
+            var loaded = new HashSet<EntityId>();
+            foreach (Texture texture in Resources.FindObjectsOfTypeAll<Texture>()) loaded.Add(texture.GetEntityId());
             int released = 0;
             foreach (Texture texture in sources)
             {
-                int id = texture.GetInstanceID();
+                EntityId id = texture.GetEntityId();
                 if (!loaded.Contains(id) || drawn.Contains(texture)) continue;
 
                 // Only textures from asset files reload on their next read.

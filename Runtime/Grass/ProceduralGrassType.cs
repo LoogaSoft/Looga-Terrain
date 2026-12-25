@@ -104,7 +104,9 @@ namespace LoogaSoft.Terrain.Grass
         public float CanopyShadow => _canopyShadow;
 
         // Occurs after an edit of the type in the editor. The renderers that draw the type upload it again.
+#pragma warning disable 0067 // Only the editor raises it.
         internal static event System.Action<ProceduralGrassType> Edited;
+#pragma warning restore 0067
 
 #if UNITY_EDITOR
         private void OnValidate()

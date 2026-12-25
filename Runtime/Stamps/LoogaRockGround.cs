@@ -28,6 +28,7 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private List<MonoBehaviour> _rockSources = new();
         [Tooltip("Width of the band on the ground at low rock and at tall rock, in meters.")]
         [SerializeField] private Vector2 _width = new(3f, 9f);
+#pragma warning disable 0414 // Only the editor reads them.
         [Tooltip("Height of the rock above the ground at which the band has its full width, in meters.")]
         [SerializeField, Min(1f)] private float _tallRock = 25f;
         [Tooltip("Share of the band with the full weight. The weight falls to zero over the rest.")]
@@ -36,13 +37,16 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField, Range(0f, 1f)] private float _variation = 0.5f;
         [Tooltip("Typical length of the width change, in meters.")]
         [SerializeField, Min(1f)] private float _variationSize = 14f;
+#pragma warning restore 0414
         [Tooltip("Width factor where the ground rises away from the rock (x, uphill side) and where it falls away from it " +
                  "(y, downhill side). 1 = the slope does not change the width.")]
         [SerializeField] private Vector2 _slopeWidth = new(0.45f, 2.2f);
+#pragma warning disable 0414 // Only the editor reads them.
         [Tooltip("Slope of the ground in degrees at which the slope width factors are full.")]
         [SerializeField, Range(5f, 60f)] private float _fullSlope = 28f;
         [Tooltip("Size of a mask texel, in meters.")]
         [SerializeField, Range(0.5f, 4f)] private float _texelSize = 2f;
+#pragma warning restore 0414
 
 #if UNITY_EDITOR
         private const float BoxStep = 64f;

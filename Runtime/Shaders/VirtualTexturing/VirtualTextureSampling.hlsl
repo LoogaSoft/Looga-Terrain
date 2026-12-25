@@ -21,6 +21,25 @@ float _LoogaVTResidencyBias;
 // Measured on Kubera (2026-11-03): 8 and 16 probes cost about 0.3 ms more at ground level and looked no sharper.
 SamplerState sampler_LoogaVT_linear_clamp_aniso4;
 
+// Close pages (CloseGroundPages.cs): LOOGA_VT_CLOSE_LEVELS levels finer than the virtual resolution of the tiles, for the
+// ground near the camera. Level 1 has half the finest tile texel. The table has LOOGA_VT_CLOSE_WINDOW x
+// LOOGA_VT_CLOSE_WINDOW entries for each level, for the pages of all tiles: bits 0 to 11 the slice + 1, bits 12 to 31 the
+// tag of the exact page. A page that is not there shades directly.
+#define LOOGA_VT_CLOSE_LEVELS 5
+#define LOOGA_VT_CLOSE_WINDOW 128
+#define LOOGA_VT_CLOSE_WINDOW_SHIFT 7
+StructuredBuffer<uint> _LoogaVTCloseTable;
+Texture2DArray<float4> _LoogaVTCloseAlbedo;
+Texture2DArray<float4> _LoogaVTCloseNormal;
+Texture2DArray<float4> _LoogaVTCloseCover;
+// xy: the place of the tile in the page grid of all tiles, in pages of the finest level. z: the tile tag. w: 1 with close
+// pages.
+float4 _LoogaVTCloseTile;
+// The maximum anisotropy of the close reads. The near ground must stay as sharp as with direct shading, also at a low view
+// angle: 4 (the tile pages) picked a level that was visibly too coarse (Kubera World 2026-12-21, main view).
+#define LOOGA_VT_CLOSE_ANISOTROPY 8.0
+SamplerState sampler_LoogaVT_linear_clamp_aniso8;
+
 uint LoogaVTPageIndex(uint2 page, uint mip)
 {
     uint width = (uint)_LoogaVTInfo.y >> mip;
@@ -51,6 +70,23 @@ bool LoogaVTCanCacheGrad(float2 uvDx, float2 uvDy)
     float smaller = min(dot(dx, dx), dot(dy, dy));
     float larger = max(dot(dx, dx), dot(dy, dy));
     return (_LoogaVTInfo.w == 0 || smaller >= 1) && (_LoogaVTSampling.z <= 0 || larger <= smaller * _LoogaVTSampling.z);
+}
+
+// The virtual mip of a near pixel, without a lower limit: below 0 for a pixel that needs a close page (level = -mip). Near
+// pixels take no residency bias: when the store is full, they shade directly.
+float LoogaVTCloseMip(float2 uvDx, float2 uvDy)
+{
+    float2 dx = uvDx * _LoogaVTInfo.x;
+    float2 dy = uvDy * _LoogaVTInfo.x;
+    float smaller = min(dot(dx, dx), dot(dy, dy));
+    float larger = max(dot(dx, dx), dot(dy, dy));
+    return 0.5 * log2(max(1e-12, max(smaller, larger / (LOOGA_VT_CLOSE_ANISOTROPY * LOOGA_VT_CLOSE_ANISOTROPY))));
+}
+
+// True when a pixel that the tile pages do not serve can read close pages or, at a low view angle, the finest tile page.
+bool LoogaVTCanReadClose(float closeMip)
+{
+    return _LoogaVTCloseTile.w > 0.5 && closeMip >= -(float)LOOGA_VT_CLOSE_LEVELS;
 }
 
 float LoogaVTMip(float2 uv, float derivativeScale)
@@ -138,6 +174,68 @@ bool LoogaVTLevelGrad(float2 uv, float2 uvDx, float2 uvDy, uint mip, out float4 
         return true;
     }
     return false;
+}
+
+// Reads the page of a close level with an anisotropic read. False when the page is not there.
+bool LoogaVTCloseLevel(float2 uv, float2 uvDx, float2 uvDy, uint level, out float4 albedo, out float4 normal,
+    out float4 cover)
+{
+    albedo = normal = cover = 0;
+    uint width = (uint)_LoogaVTInfo.y << level;
+    float2 grid = clamp(uv, 0, 0.99999994) * width;
+    uint2 page = (uint2)floor(grid);
+    int2 origin = (int2)_LoogaVTCloseTile.xy >> (LOOGA_VT_CLOSE_LEVELS - (int)level);
+    uint2 place = (uint2)((int2)page + origin) & (LOOGA_VT_CLOSE_WINDOW - 1u);
+    uint entry = _LoogaVTCloseTable[(level - 1u) << (2 * LOOGA_VT_CLOSE_WINDOW_SHIFT) |
+        place.y << LOOGA_VT_CLOSE_WINDOW_SHIFT | place.x];
+    uint tag = (uint)_LoogaVTCloseTile.z << 12 | (page.y >> LOOGA_VT_CLOSE_WINDOW_SHIFT) << 6 |
+        page.x >> LOOGA_VT_CLOSE_WINDOW_SHIFT;
+    bool resident = (entry & 0xFFFu) != 0u && entry >> 12 == tag;
+    UNITY_BRANCH
+    if (resident)
+    {
+        float3 location = float3((frac(grid) * 128 + 4) / 136, (entry & 0xFFFu) - 1u);
+        float texels = width * 128.0;
+        float2 dx = LoogaVTClampGradient(uvDx * texels) / 136.0;
+        float2 dy = LoogaVTClampGradient(uvDy * texels) / 136.0;
+        albedo = _LoogaVTCloseAlbedo.SampleGrad(sampler_LoogaVT_linear_clamp_aniso8, location, dx, dy);
+        normal = _LoogaVTCloseNormal.SampleGrad(sampler_LoogaVT_linear_clamp_aniso8, location, dx, dy);
+        normal.xyz = normal.xyz * 2 - 1;
+        cover = _LoogaVTCloseCover.SampleGrad(sampler_LoogaVT_linear_clamp_aniso8, location, dx, dy);
+    }
+    return resident;
+}
+
+// The surface of a pixel closer than the tile pages. closeMip: LoogaVTCloseMip, not above 0.
+bool LoogaVTReadClose(float2 uv, float2 uvDx, float2 uvDy, float closeMip, out float4 albedo, out float4 normal,
+    out float4 cover)
+{
+    uint level = (uint)-floor(closeMip);
+    bool resident = LoogaVTCloseLevel(uv, uvDx, uvDy, level, albedo, normal, cover);
+    float blend = frac(closeMip);
+    UNITY_BRANCH
+    if (resident && _LoogaVTBlendMips != 0 && blend > 0.004)
+    {
+        float4 nextAlbedo = 0, nextNormal = 0, nextCover = 0;
+        bool next;
+        UNITY_BRANCH
+        if (level > 1u)
+        {
+            next = LoogaVTCloseLevel(uv, uvDx, uvDy, level - 1u, nextAlbedo, nextNormal, nextCover);
+        }
+        else
+        {
+            next = LoogaVTLevelGrad(uv, uvDx, uvDy, 0u, nextAlbedo, nextNormal, nextCover);
+        }
+        if (next)
+        {
+            albedo = lerp(albedo, nextAlbedo, blend);
+            normal = lerp(normal, nextNormal, blend);
+            cover = lerp(cover, nextCover, blend);
+        }
+    }
+    normal.xyz = normalize(normal.xyz + float3(0, 1e-6, 0));
+    return resident;
 }
 
 // LoogaVTRead with anisotropic page reads and derivatives from the caller. The caller can then read inside a branch.

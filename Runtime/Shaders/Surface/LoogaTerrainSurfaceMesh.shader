@@ -110,7 +110,6 @@ Shader "Looga/Terrain/Surface (Mesh)"
             #pragma shader_feature_local_fragment _ LOOGA_SURFACE_TRIPLANAR
             #pragma shader_feature_local_fragment _ LOOGA_SURFACE_HEIGHT_BLEND
             #pragma exclude_renderers gles3 glcore
-            #pragma multi_compile_fragment _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile _ EVALUATE_SH_MIXED EVALUATE_SH_VERTEX
             #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
             #pragma multi_compile _ LIGHTMAP_SHADOW_MIXING

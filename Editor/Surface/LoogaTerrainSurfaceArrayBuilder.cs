@@ -740,7 +740,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 {
                     // A texture without an asset file has no content hash. The instance ID is stable until the editor
                     // reloads, so the arrays are built again once after each reload.
-                    hash.Append(texture ? "unsaved " + texture.GetInstanceID() : "none");
+                    hash.Append(texture ? "unsaved " + texture.GetEntityId() : "none");
                     return;
                 }
                 string file = FileUtil.GetPhysicalPath(path);

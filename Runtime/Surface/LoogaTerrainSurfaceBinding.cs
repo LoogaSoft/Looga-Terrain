@@ -38,8 +38,7 @@ namespace LoogaSoft.Terrain.Surface
         [SerializeField] private bool _packControls = true;
         // Packed control maps of a player build (LoogaPackedControlsPlayerBuild). The build also gives the terrain
         // data small control maps, so a player reads only these. Null in the editor: it packs the control maps itself.
-        [SerializeField, HideInInspector] private Texture2D _shippedIndex;
-        [SerializeField, HideInInspector] private Texture2D _shippedWeight;
+        [SerializeField, HideInInspector] private Texture2D _shippedControls;
         [Tooltip("Packed storage: the terrain keeps its texture layers in this asset and only small alphamaps in its " +
                  "terrain data. A stamp world writes it. Empty: the terrain data alphamaps hold the layers.")]
         [SerializeField] private LoogaControlMaps _controlMaps;
@@ -468,7 +467,7 @@ namespace LoogaSoft.Terrain.Surface
         }
 
         // Packed storage has no other source of the layers, so it reads the packed maps whatever PackControls is.
-        private bool ReadsPacked => _packControls || _controlMaps;
+        private bool ReadsPacked => _packControls || _controlMaps || _shippedControls;
 
         // Packs the control maps when they changed, or takes the shipped maps of a player build. A changed region packs
         // only that region. Returns true when the packed map objects changed.
@@ -482,10 +481,8 @@ namespace LoogaSoft.Terrain.Surface
                 return hadMaps;
             }
             _packed ??= new LoogaPackedControls();
-            if (_shippedIndex && _shippedWeight)
-            {
-                return _packed.UseShipped(_shippedIndex, _shippedWeight);
-            }
+            if (_shippedControls) return _packed.UseCompact(_shippedControls);
+
             if (_controlMaps)
             {
                 // Written live maps stand until the binding applies again; else the stored maps. An asset without maps
@@ -508,7 +505,7 @@ namespace LoogaSoft.Terrain.Surface
             ulong revision = (ulong)controls.Length + 1;
             foreach (Texture2D control in controls)
             {
-                revision = unchecked(revision * 397 ^ (control ? (ulong)(uint)control.GetInstanceID() : 0));
+                revision = unchecked(revision * 397 ^ LoogaSoft.Instancing.EntityIdValues.ToValue(control));
                 revision = unchecked(revision * 397 ^ (control ? control.updateCount : 0));
             }
             return revision;
@@ -557,9 +554,9 @@ namespace LoogaSoft.Terrain.Surface
             block.SetVector(ControlTexelSizeId, first
                 ? new Vector4(1f / first.width, 1f / first.height, first.width, first.height)
                 : new Vector4(1f, 1f, 1f, 1f));
-            block.SetVector(ControlPackedId, packed != null ? new Vector4(1f, packed.MipCount, 0f, 0f) : Vector4.zero);
+            block.SetVector(ControlPackedId, packed != null ? new Vector4(packed.ShaderMode, packed.MipCount, 0f, 0f) : Vector4.zero);
             block.SetTexture(ControlIndexId, packed != null ? packed.Index : Texture2D.blackTexture);
-            block.SetTexture(ControlWeightId, packed != null ? packed.Weight : Texture2D.blackTexture);
+            block.SetTexture(ControlWeightId, packed != null && packed.Weight ? packed.Weight : Texture2D.blackTexture);
             // Control UV noise converts its offset in meters to the 0 to 1 terrain UV.
             Vector3 size = _terrain.terrainData.size;
             block.SetVector(TerrainSizeId, new Vector4(size.x, size.z, 1f / Mathf.Max(size.x, 0.001f),

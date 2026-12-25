@@ -3,6 +3,7 @@
   "rootNamespace": "LoogaSoft.Terrain",
   "references": [
     "LoogaSoft.Instancing.Runtime",
+    "LoogaSoft.GlobalIllumination.Runtime",
     "LoogaSoft.Lighting.Runtime",
     "LoogaSoft.VirtualGeometry.Runtime",
     "LoogaSoft.VirtualGeometry.Rendering",

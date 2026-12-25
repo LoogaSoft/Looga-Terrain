@@ -266,6 +266,7 @@ namespace LoogaSoft.Terrain.Stamps
             TakeTextureLayersAfterReload();
             TakePlacementsAfterReload();
             TakeBaseHeightsAfterReload();
+            TakeMissedSourcesAfterReload();
             if (!Application.isPlaying && _validBaseHeights.Count == 0) LoadBaseHeights?.Invoke(this);
             TerrainBaseHeights.Source = FindBaseHeights;
             TerrainBaseHeights.Settled = AreBaseHeightsSettled;
@@ -281,6 +282,7 @@ namespace LoogaSoft.Terrain.Stamps
                 StoreTextureLayersForReload();
                 StorePlacementsForReload();
                 StoreBaseHeightsForReload();
+                StoreMissedSourcesForReload();
             }
             else
             {
@@ -297,12 +299,12 @@ namespace LoogaSoft.Terrain.Stamps
         private sealed class KeptTextureLayers
         {
             public string Version;
-            public int[] Terrains;
-            public int[] Layers;
-            public int[] Weights;
+            public ulong[] Terrains;
+            public ulong[] Layers;
+            public ulong[] Weights;
         }
 
-        private string TextureLayersKey => "LoogaSoft.Terrain.Stamps.TextureLayers." + GetInstanceID();
+        private string TextureLayersKey => "LoogaSoft.Terrain.Stamps.TextureLayers." + GetEntityId();
 
         // The maps go to the next domain. ReleaseResources then does not release them.
         private void StoreTextureLayersForReload()
@@ -325,9 +327,9 @@ namespace LoogaSoft.Terrain.Stamps
             Geology.GeneratedReloadHandover.Store(TextureLayersKey, new KeptTextureLayers
             {
                 Version = Geology.GeneratedReloadHandover.StampCodeVersion,
-                Terrains = kept.ConvertAll(tile => tile.Terrain.GetInstanceID()).ToArray(),
-                Layers = kept.ConvertAll(tile => tile.Layers.GetInstanceID()).ToArray(),
-                Weights = kept.ConvertAll(tile => tile.Weights.GetInstanceID()).ToArray()
+                Terrains = kept.ConvertAll(tile => Geology.GeneratedReloadHandover.Id(tile.Terrain)).ToArray(),
+                Layers = kept.ConvertAll(tile => Geology.GeneratedReloadHandover.Id(tile.Layers)).ToArray(),
+                Weights = kept.ConvertAll(tile => Geology.GeneratedReloadHandover.Id(tile.Weights)).ToArray()
             });
         }
 
@@ -371,8 +373,103 @@ namespace LoogaSoft.Terrain.Stamps
         [Serializable]
         private sealed class KeptBaseHeights
         {
-            public int[] Terrains;
-            public int[] Heights;
+            public ulong[] Terrains;
+            public ulong[] Heights;
+        }
+
+        // Area that an update wrote while a texture or placement stamp had no texture from its source. The result lacks
+        // that stamp, or has its serialized texture. A script reload is such a time: the owner of the source can release
+        // its textures before the open updates finish. The first change capture of the next domain sees the stamp with
+        // its texture, so it finds no change (Kubera World 2026-12-22: the roads of one tile had the shoulders of an old
+        // mask file in a player build). A scene restore without sceneOpened is another such time: the new sources have no
+        // texture yet (Kubera World 2026-12-24: the restore after a player build).
+        private Rect? _missedSources;
+
+        [Serializable]
+        private sealed class KeptMissedSources
+        {
+            public Rect Region;
+        }
+
+        private string MissedSourcesKey => "LoogaSoft.Terrain.Stamps.MissedSources." + GetEntityId();
+
+        private void StoreMissedSourcesForReload()
+        {
+            if (!_missedSources.HasValue) return;
+            Geology.GeneratedReloadHandover.Store(MissedSourcesKey, new KeptMissedSources { Region = _missedSources.Value });
+            _missedSources = null;
+        }
+
+        private void TakeMissedSourcesAfterReload()
+        {
+            if (Geology.GeneratedReloadHandover.TryTake(MissedSourcesKey, out KeptMissedSources kept) && kept != null)
+            {
+                _missedSources = kept.Region;
+            }
+        }
+
+        // Notes the region when a texture or placement stamp that touches it waits for its texture source.
+        private void NoteMissedSources(Rect region)
+        {
+            if (Application.isPlaying || !FindMissedSource(region)) return;
+            _missedSources = _missedSources.HasValue
+                ? Rect.MinMaxRect(Mathf.Min(_missedSources.Value.xMin, region.xMin),
+                    Mathf.Min(_missedSources.Value.yMin, region.yMin), Mathf.Max(_missedSources.Value.xMax, region.xMax),
+                    Mathf.Max(_missedSources.Value.yMax, region.yMax))
+                : region;
+        }
+
+        // The first stamp that touches the region and lacks the texture of its source, or null. An update writes complete
+        // tiles, so a stamp counts when it touches a tile of the region.
+        private Component FindMissedSource(Rect region)
+        {
+            List<StampTile> tiles = GetTiles(region);
+            foreach (LoogaStampTextureSource source in GetComponentsInChildren<LoogaStampTextureSource>(false))
+            {
+                if (source.TryGetComponent(out LoogaTextureModifier texture) && texture.enabled &&
+                    LoogaStampTextureSource.LacksTexture(texture) &&
+                    TouchesAny(texture.GetCullRect(HeightMapping.MicroVerseParity), tiles)) return texture;
+                if (source.TryGetComponent(out LoogaPlacementModifier placement) && placement.enabled &&
+                    LoogaStampTextureSource.LacksTexture(placement) &&
+                    TouchesAny(placement.GetCullRect(HeightMapping.MicroVerseParity), tiles)) return placement;
+            }
+            return null;
+        }
+
+        private static bool TouchesAny(Rect cull, List<StampTile> tiles)
+        {
+            foreach (StampTile tile in tiles)
+            {
+                if (StampMapping.Touches(cull, tile.WorldRect)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>True while an area lacks a stamp whose texture source had no texture at the last write.</summary>
+        internal bool HasMissedSources => _missedSources.HasValue;
+
+        /// <summary>
+        /// The name of a stamp that still lacks its source texture in the missed area. Null when all have their textures.
+        /// </summary>
+        internal string MissedSourceName
+        {
+            get
+            {
+                Component stamp = _missedSources.HasValue ? FindMissedSource(_missedSources.Value) : null;
+                return stamp ? stamp.name : null;
+            }
+        }
+
+        /// <summary>
+        /// Takes the area that lacks stamps, when all stamps that touch it have their source textures again. The editor
+        /// updater writes it again.
+        /// </summary>
+        internal bool TakeMissedSources(out Rect region)
+        {
+            region = _missedSources ?? default;
+            if (!_missedSources.HasValue || FindMissedSource(region)) return false;
+            _missedSources = null;
+            return true;
         }
 
         /// <summary>
@@ -381,20 +478,20 @@ namespace LoogaSoft.Terrain.Stamps
         /// </summary>
         internal static Action<LoogaStampWorld> LoadBaseHeights;
 
-        private string BaseHeightsKey => "LoogaSoft.Terrain.Stamps.BaseHeights." + GetInstanceID();
+        private string BaseHeightsKey => "LoogaSoft.Terrain.Stamps.BaseHeights." + GetEntityId();
 
         // Complete heights go to the next domain. ReleaseResources then does not release them.
         private void StoreBaseHeightsForReload()
         {
-            var terrains = new List<int>();
-            var heights = new List<int>();
+            var terrains = new List<ulong>();
+            var heights = new List<ulong>();
             foreach (UnityEngine.Terrain terrain in _validBaseHeights)
             {
                 if (!terrain || _provisionalBaseHeights.Contains(terrain) ||
                     !_baseHeights.Remove(terrain, out RenderTexture texture)) continue;
                 texture.hideFlags = HideFlags.HideAndDontSave;
-                terrains.Add(terrain.GetInstanceID());
-                heights.Add(texture.GetInstanceID());
+                terrains.Add(Geology.GeneratedReloadHandover.Id(terrain));
+                heights.Add(Geology.GeneratedReloadHandover.Id(texture));
             }
             if (heights.Count == 0) return;
             Geology.GeneratedReloadHandover.Store(BaseHeightsKey, new KeptBaseHeights
@@ -455,9 +552,11 @@ namespace LoogaSoft.Terrain.Stamps
         {
             public string Version;
             public string Path;
+            // The entity ID values of the scene objects. The file refers to an object by its index in this list.
+            public ulong[] Objects;
         }
 
-        private string PlacementsKey => "LoogaSoft.Terrain.Stamps.Placements." + GetInstanceID();
+        private string PlacementsKey => "LoogaSoft.Terrain.Stamps.Placements." + GetEntityId();
 
         private void StorePlacementsForReload()
         {
@@ -465,20 +564,30 @@ namespace LoogaSoft.Terrain.Stamps
             if (_storedPlacements == null || _pendingPlacements != null) return;
 
             string path = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.dataPath), "Library",
-                "LoogaStampWorld", GetInstanceID() + ".placements");
+                "LoogaStampWorld", GetEntityId() + ".placements");
             try
             {
                 System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
                 bool written;
+                var objects = new List<ulong>();
+                var indices = new Dictionary<UnityEngine.Object, int>();
                 using (var writer = new System.IO.BinaryWriter(new System.IO.BufferedStream(
                            System.IO.File.Create(path), 1 << 20)))
                 {
-                    written = _storedPlacements.Write(writer, InstanceId);
+                    written = _storedPlacements.Write(writer, value =>
+                    {
+                        if (indices.TryGetValue(value, out int index)) return index;
+                        index = objects.Count;
+                        objects.Add(Geology.GeneratedReloadHandover.Id(value));
+                        indices.Add(value, index);
+                        return index;
+                    });
                 }
                 if (!written) return;
                 Geology.GeneratedReloadHandover.Store(PlacementsKey, new KeptPlacements
                 {
-                    Version = Geology.GeneratedReloadHandover.StampCodeVersion, Path = path
+                    Version = Geology.GeneratedReloadHandover.StampCodeVersion, Path = path,
+                    Objects = objects.ToArray()
                 });
             }
             catch (System.IO.IOException exception)
@@ -489,17 +598,11 @@ namespace LoogaSoft.Terrain.Stamps
 #endif
         }
 
-        // A script reload keeps the instance IDs of the scene objects.
-        private static int InstanceId(UnityEngine.Object value)
-        {
-            return value.GetInstanceID();
-        }
-
         private void TakePlacementsAfterReload()
         {
 #if UNITY_EDITOR
             if (!Geology.GeneratedReloadHandover.TryTake(PlacementsKey, out KeptPlacements kept) ||
-                string.IsNullOrEmpty(kept.Path) || !System.IO.File.Exists(kept.Path)) return;
+                string.IsNullOrEmpty(kept.Path) || !System.IO.File.Exists(kept.Path) || kept.Objects == null) return;
             try
             {
                 if (kept.Version == Geology.GeneratedReloadHandover.StampCodeVersion)
@@ -507,7 +610,9 @@ namespace LoogaSoft.Terrain.Stamps
                     using var reader = new System.IO.BinaryReader(new System.IO.BufferedStream(
                         System.IO.File.OpenRead(kept.Path), 1 << 20));
                     _storedPlacements = StampPlacements.Read(reader,
-                        id => UnityEditor.EditorUtility.EntityIdToObject(id));
+                        index => index >= 0 && index < kept.Objects.Length
+                            ? Geology.GeneratedReloadHandover.Find<UnityEngine.Object>(kept.Objects[index])
+                            : null);
                 }
             }
             catch (System.IO.IOException)
@@ -2101,6 +2206,7 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 WriteAlphamaps(layers);
             }
+            NoteMissedSources(region);
             TexturesUpdated?.Invoke(region);
         }
 
@@ -2399,6 +2505,7 @@ namespace LoogaSoft.Terrain.Stamps
             }
             if (_placementEvaluator.IsPending(update.Placements)) return false;
             _pendingPlacements = null;
+            NoteMissedSources(update.Region);
             FinishPlacements(update);
             return true;
         }
@@ -2418,7 +2525,12 @@ namespace LoogaSoft.Terrain.Stamps
         internal void WaitForPendingPlacements()
         {
             if (_pendingPlacements == null) return;
-            StepPlacements(_pendingPlacements, int.MaxValue);
+            // The second pass of a run needs the readbacks of the first. They do not finish on their own here, because no
+            // frame passes: a loop without this wait did not end, and the editor hung in a script reload.
+            while (!StepPlacements(_pendingPlacements, 1))
+            {
+                _placementEvaluator.CompleteReadbacks(true);
+            }
             _placementEvaluator.CompleteReadbacks(true);
             CompletePendingPlacements();
         }
@@ -2440,6 +2552,7 @@ namespace LoogaSoft.Terrain.Stamps
         // Places the stamps on the terrains that the region touches. Null when it touches no terrain.
         private PlacementUpdate PlaceRegion(Rect worldRegion, Predicate<LoogaPlacementModifier> include, bool wait)
         {
+            NoteMissedSources(worldRegion);
             if (_storedPlacements == null)
             {
                 // The rebuild waits for its readbacks: it runs once after a reload, and open readbacks of all terrains

@@ -354,7 +354,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 _world.TexturesUpdated += OnTexturesUpdated;
                 _world.PlacementsUpdated += OnPlacementsUpdated;
                 LoogaStampWorldUpdater.ChangeCaptured += OnChangeCaptured;
-                _providers = UnityEngine.Object.FindObjectsByType<TerrainVegetationProvider>(FindObjectsSortMode.None);
+                _providers = LoogaSoft.Instancing.UnityObjects.FindAll<TerrainVegetationProvider>();
                 _report.AppendLine(label);
                 StampSections.Enabled = true;
                 _report.AppendLine("Graphics memory at start: " +

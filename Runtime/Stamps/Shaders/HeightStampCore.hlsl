@@ -28,6 +28,12 @@ float _Power;
 float2 _Tilt;
 // Stamp bottom and top height in heightmap texture units.
 float2 _HeightRange;
+// Values must agree with FalloffApply in LoogaHeightStamp.cs. The C# side sends Weight for Override stamps.
+#define LOOGA_FALLOFF_APPLY_WEIGHT 0
+#define LOOGA_FALLOFF_APPLY_SINK 1
+int _FalloffApply;
+// Sink: x = drop at falloff weight 0 in stamp height units, y = 1 / stamp size in metres.
+float2 _Sink;
 
 // Spline path. The distance texture holds x = distance outside the spline width (metres) and y = world height of the
 // nearest polyline vertex. It covers the tile with tile UV 0..1.
@@ -89,7 +95,8 @@ float2 NoiseUv(float2 tileUv)
 // New height of a sample inside the stamp square.
 float StampHeight(float oldHeight, FalloffInput input)
 {
-    float falloff = StampFalloff(input, _RealHeight);
+    bool sink = _FalloffApply == LOOGA_FALLOFF_APPLY_SINK;
+    float falloff = sink ? SinkFalloff(input, _Sink.y) : StampFalloff(input, _RealHeight);
     float stampSample = _StampTexture.SampleLevel(sampler_StampTexture, input.stampUv, _MipBias).r;
     if (_UsePowerTilt)
     {
@@ -98,8 +105,20 @@ float StampHeight(float oldHeight, FalloffInput input)
         float2 tilt = lerp(float2(-1, -1), float2(1, 1), input.stampUv) * _Tilt;
         stampSample += tilt.x + tilt.y;
     }
-    float newHeight = saturate(_HeightRange.x + stampSample * (_HeightRange.y - _HeightRange.x));
-    return clamp(lerp(oldHeight, CombineHeight(oldHeight, newHeight), falloff), 0, MAXIMUM_HEIGHT);
+    float range = _HeightRange.y - _HeightRange.x;
+    float newHeight = _HeightRange.x + stampSample * range;
+    if (sink)
+    {
+        // The surface sinks toward the edge until the combine keeps the previous height there. A Min stamp rises.
+        // An Add stamp sinks by its top height, so the added height reaches 0 also with a raised bottom.
+        float drop = _Sink.x * (1 - falloff);
+        if (_CombineMode == COMBINE_MIN) newHeight += drop * range;
+        else if (_CombineMode == COMBINE_ADD) newHeight -= drop * max(_HeightRange.y, range);
+        else newHeight -= drop * range;
+    }
+    newHeight = saturate(newHeight);
+    float combined = CombineHeight(oldHeight, newHeight);
+    return clamp(sink ? combined : lerp(oldHeight, combined, falloff), 0, MAXIMUM_HEIGHT);
 }
 
 // New height of a sample for a snapshot limit (Override, Max or Min). The snapshot height is in heightmap texture units.

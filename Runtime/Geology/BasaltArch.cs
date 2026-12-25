@@ -557,7 +557,10 @@ namespace LoogaSoft.Terrain.Geology
                 renderer.lightProbeUsage = template.lightProbeUsage;
                 renderer.reflectionProbeUsage = template.reflectionProbeUsage;
                 renderer.motionVectorGenerationMode = template.motionVectorGenerationMode;
+                // Unity 6.7 deprecates CPU occlusion culling; the chunks keep the setting of the template while it exists.
+#pragma warning disable CS0618
                 renderer.allowOcclusionWhenDynamic = template.allowOcclusionWhenDynamic;
+#pragma warning restore CS0618
                 _chunkMeshes.Add(mesh);
             }
         }
@@ -606,12 +609,12 @@ namespace LoogaSoft.Terrain.Geology
         [Serializable]
         private struct ReloadState
         {
-            public int GeneratedMesh;
-            public int GeneratedMaterial;
+            public ulong GeneratedMesh;
+            public ulong GeneratedMaterial;
             public string Diagnostic;
         }
 
-        private string ReloadKey => "LoogaSoft.Terrain.BasaltArch." + GetInstanceID();
+        private string ReloadKey => "LoogaSoft.Terrain.BasaltArch." + GetEntityId();
 
         // Returns false when the meshes are old and must be released.
         private bool StoreForReload()
@@ -626,8 +629,8 @@ namespace LoogaSoft.Terrain.Geology
             }
             GeneratedReloadHandover.Store(ReloadKey, new ReloadState
             {
-                GeneratedMesh = _generatedMesh ? _generatedMesh.GetInstanceID() : 0,
-                GeneratedMaterial = _generatedMaterial ? _generatedMaterial.GetInstanceID() : 0,
+                GeneratedMesh = GeneratedReloadHandover.Id(_generatedMesh),
+                GeneratedMaterial = GeneratedReloadHandover.Id(_generatedMaterial),
                 Diagnostic = Diagnostic
             });
             return true;

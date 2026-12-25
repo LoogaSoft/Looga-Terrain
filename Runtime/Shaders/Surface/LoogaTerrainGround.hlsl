@@ -7,6 +7,9 @@
 // smoothness) before it includes this file, so the ground takes the same project shading as the terrain. A hook that
 // needs screen derivatives must use LOOGA_TERRAIN_GROUND_GRAD_HOOK(positionWS, positionDx, positionDy, albedo,
 // normalTS, smoothness). It gets the derivatives of the caller, which stay precise far from the world origin.
+// LOOGA_GROUND_PACKED_ONLY reads only the packed control maps and not the eight control maps. A D3D12 compute shader of
+// Unity can bind 64 resources; the virtual geometry rock face compute form needs this (RockFaceVirtualGeometry gives it
+// only the ground of a terrain with packed maps).
 
 // Whiteout blend of three tangent-space normals. The projections are X = (z * sign x, y), Y = (x * sign y, z) and
 // Z = (-x * sign z, y).
@@ -231,15 +234,18 @@ void LoogaSampleTerrainGround(float3 position, float2 controlPosition, float3 po
     float2 tileUv = saturate((controlPosition - _GroundTile.xy) * _GroundTile.zw);
     int chosen[4] = { 0, 0, 0, 0 };
     half chosenWeight[4] = { 0, 0, 0, 0 };
+#if !defined(LOOGA_GROUND_PACKED_ONLY)
     [branch]
     if (_GroundControlPacked.x > 0)
+#endif
     {
         // Mip 0 of the packed maps, as the control maps below.
         float2 packedSize = max(_GroundControlPacked.zw, 2.0);
         float2 packedUv = (tileUv * (packedSize - 1.0) + 0.5) / packedSize;
         LoogaPackedFootprint footprint = LoadLoogaPackedFootprint(
             TEXTURE2D_ARGS(_GroundControlIndex, sampler_PointClamp),
-            TEXTURE2D_ARGS(_GroundControlWeight, sampler_PointClamp), packedUv, packedSize, 0);
+            TEXTURE2D_ARGS(_GroundControlWeight, sampler_PointClamp), packedUv, packedSize, 0,
+            _GroundControlPacked.x > 1.5);
         int4 packedIndices;
         float4 packedWeights;
         SelectLoogaPackedLayers(footprint, packedIndices, packedWeights);
@@ -250,6 +256,7 @@ void LoogaSampleTerrainGround(float3 position, float2 controlPosition, float3 po
             chosenWeight[slot] = (half)packedWeights[slot];
         }
     }
+#if !defined(LOOGA_GROUND_PACKED_ONLY)
     else
     {
         float resolution = max(_GroundControlResolution, 2.0);
@@ -298,6 +305,7 @@ void LoogaSampleTerrainGround(float3 position, float2 controlPosition, float3 po
             chosenWeight[pick] = max(best, 0);
         }
     }
+#endif
 
     half total = max(chosenWeight[0] + chosenWeight[1] + chosenWeight[2] + chosenWeight[3], 1e-4);
 

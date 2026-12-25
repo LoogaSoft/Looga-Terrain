@@ -1,0 +1,64 @@
+using LoogaSoft.GraphicsOptions;
+using LoogaSoft.Terrain.Instances;
+using LoogaSoft.Terrain.Water;
+using UnityEngine;
+
+namespace LoogaSoft.Terrain
+{
+    /// <summary>Registers the graphics options of Looga Terrain.</summary>
+    internal static class LoogaTerrainGraphicsOptions
+    {
+        private static readonly float[] DensityScales = { 0.25f, 0.5f, 0.75f, 1f };
+        // The ends of r.ViewDistanceScale of Unreal.
+        private static readonly float[] ViewDistanceScales = { 0.4f, 1f };
+
+#if UNITY_EDITOR
+        [UnityEditor.InitializeOnLoadMethod]
+#endif
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void Register()
+        {
+            // Only for tuning and comparisons.
+            LoogaGraphicsOptions.MarkDeveloperSettings("LoogaOceanWaves.PauseWhenHidden", "LoogaWaterReflectionFeature.MergeDepthDraws",
+                "TerrainRenderer.ShadowBindingReuse", "TerrainVirtualTexture.ShadeDirectly");
+            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.small-plant-density", LoogaQualityGroup.Foliage,
+                "Grass And Small Plants",
+                "The share of the grass, flowers and small plants that draws. Trees and bushes do not change.",
+                new[] { "25%", "50%", "75%", "100%" }, new[] { 0, 1, 2, 3 }, SetDensity));
+            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.water-reflections", LoogaQualityGroup.Reflections,
+                "Water Reflections",
+                "What the water reflects.\nSky: the sky and the reflection probes.\nScene: also the trees, rocks and buildings on the " +
+                "screen.",
+                new[] { "Sky", "Scene" }, new[] { 0, 1 },
+                level => LoogaWaterReflectionFeature.ScreenSpaceReflectionsOverride = level < 0 ? null : level == 1));
+            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.small-object-distance", "Developer",
+                "Small Object Distance",
+                "How far away grass, small plants and small objects draw. Trees, rocks and other objects without a view distance do " +
+                "not change. Not a player setting: virtual geometry draws far plants almost for free.",
+                new[] { "40%", "100% (Default)" },
+                level => VegetationSettings.ViewDistanceScale = level >= 0 ? ViewDistanceScales[level] : 1f));
+            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.stored-close-ground", "Developer", "Stored Close Ground",
+                "How the ground near the camera gets its color and shape.\nOff (default): calculate each pixel in each frame.\n" +
+                "On: calculate each patch once and store it (faster, about 100 MB more GPU memory at 4K; no parallax yet).",
+                new[] { "Off", "On" }, level => TerrainVirtualTexture.CloseDetail = level > 0));
+            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.shared-ground-shading", "Developer",
+                "Shared Ground Shading",
+                "How the ground near the camera is calculated.\nOff: each pixel alone, in the draw.\n" +
+                "Each Pixel: each pixel alone, in compute (faster, the same picture).\n" +
+                "Shared (default): pixels that look alike share one calculation, as the plants do (fastest, the ground is a little softer).",
+                new[] { "Off", "Each Pixel", "Shared" }, SetGroundShading));
+        }
+
+        private static void SetGroundShading(int level)
+        {
+            // The project level (no choice) is the default.
+            TerrainGroundShading.Enabled = level != 0;
+            TerrainGroundShading.PixelsPerShade = level == 1 ? 1 : 4;
+        }
+
+        private static void SetDensity(int level)
+        {
+            VegetationSettings.DetailDensityScale = level >= 0 ? DensityScales[level] : 1f;
+        }
+    }
+}

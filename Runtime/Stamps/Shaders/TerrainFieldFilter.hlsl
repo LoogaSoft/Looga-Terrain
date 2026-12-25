@@ -11,6 +11,10 @@ Texture2D<float4> _TerrainFieldShape;
 Texture2D<float4> _TerrainFieldFaces;
 // R log10 upstream area (square metres), G wetness index. It has its own resolution (about 2 m texels).
 Texture2D<float4> _TerrainFieldWater;
+// The log10 upstream area averaged over about 12 m, with the resolution of the water map.
+Texture2D<float> _TerrainFieldWaterSmooth;
+// TerrainField.FlowAreaSmooth.
+#define LOOGA_FIELD_FLOW_AREA_SMOOTH 13
 // R canopy, G object foot distance (metres), B undergrowth, from the placements of the field sources (PlacementFieldMaps.cs).
 Texture2D<float4> _TerrainFieldPlacements;
 // For each filter: x = 1 if enabled, y = field index (TerrainField), z = weight, w = noise type.
@@ -29,7 +33,12 @@ float TerrainFieldValue(int field, float2 tileUv)
                 ? _TerrainFieldWater.SampleLevel(looga_linear_clamp_sampler, tileUv, 0)
                 : _TerrainFieldPlacements.SampleLevel(looga_linear_clamp_sampler, tileUv, 0)));
     int channel = field < 10 ? field & 3 : field - 10;
-    return channel == 0 ? values.x : (channel == 1 ? values.y : (channel == 2 ? values.z : values.w));
+    float value = channel == 0 ? values.x : (channel == 1 ? values.y : (channel == 2 ? values.z : values.w));
+    if (field == LOOGA_FIELD_FLOW_AREA_SMOOTH)
+    {
+        value = _TerrainFieldWaterSmooth.SampleLevel(looga_linear_clamp_sampler, tileUv, 0);
+    }
+    return value;
 }
 
 // Product of the enabled field filters.
@@ -42,9 +51,9 @@ float FieldFilterWeight(float2 tileUv, float2 noiseUv)
         float4 settings = _FieldFilterSettings[i];
         if (settings.x < 0.5) continue;
         float value = TerrainFieldValue((int)settings.y, tileUv);
-        if ((int)settings.w == LOOGA_NOISE_FBM)
+        if (IsFbmNoise((int)settings.w))
         {
-            value += NoiseValue(noiseUv, _FieldFilterNoise[i]);
+            value += TypedNoiseValue((int)settings.w, noiseUv, _FieldFilterNoise[i]);
         }
         float4 range = _FieldFilterRanges[i];
         result *= lerp(1, RangeWeight(range.xy, range.zw, value), settings.z);

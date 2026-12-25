@@ -97,6 +97,51 @@ namespace LoogaSoft.Terrain.Instances
                  "Trees and explicit page sources keep the CPU path.")]
         [SerializeField] private bool _gpuResidentDetails;
 
+        private static float s_detailDensityScale = 1f;
+        private static float s_viewDistanceScale = 1f;
+
+        /// <summary>
+        /// Scales the density of all decorative details (0 to 1) as a graphics option. It is not saved. A lower scale keeps
+        /// the same plants and leaves out others.
+        /// </summary>
+        public static float DetailDensityScale
+        {
+            get => s_detailDensityScale;
+            set
+            {
+                float scale = Mathf.Clamp01(value);
+                if (Mathf.Approximately(scale, s_detailDensityScale)) return;
+
+                s_detailDensityScale = scale;
+                NotifyAll();
+            }
+        }
+
+        /// <summary>
+        /// Scales the view distance of the details, trees and objects that have one (0.1 to 1) as a graphics option. It is not saved.
+        /// Trees and objects without a view distance stay visible.
+        /// </summary>
+        public static float ViewDistanceScale
+        {
+            get => s_viewDistanceScale;
+            set
+            {
+                float scale = Mathf.Clamp(value, 0.1f, 1f);
+                if (Mathf.Approximately(scale, s_viewDistanceScale)) return;
+
+                s_viewDistanceScale = scale;
+                NotifyAll();
+            }
+        }
+
+        private static void NotifyAll()
+        {
+            foreach (VegetationSettings settings in Resources.FindObjectsOfTypeAll<VegetationSettings>())
+            {
+                settings.NotifyChanged();
+            }
+        }
+
         /// <summary>Raised when a caller applies edited settings.</summary>
         public event Action Changed;
 
@@ -138,6 +183,13 @@ namespace LoogaSoft.Terrain.Instances
                     }
                 }
             }
+            if (kind == VegetationKind.Detail && result.Decorative)
+            {
+                result.Density *= s_detailDensityScale;
+            }
+            result.ViewDistance *= s_viewDistanceScale;
+            result.ViewFadeDistance *= s_viewDistanceScale;
+            result.DensityFalloffDistance *= s_viewDistanceScale;
             Validate(result);
             return result;
         }

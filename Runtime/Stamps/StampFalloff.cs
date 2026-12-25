@@ -36,8 +36,8 @@ namespace LoogaSoft.Terrain.Stamps
         WormFbm = 4,
         /// <summary>
         /// Fbm with an exact integer hash. Use it for high frequencies far from the world origin, where Fbm shows
-        /// stripes and blocks. Placement weight noise, smooth stamp height noise, path embankment noise and water
-        /// filter noise support it. Falloff noise does not.
+        /// stripes and blocks. Placement weight noise, smooth stamp height noise, path embankment noise, water filter
+        /// noise and terrain field filter noise support it. Falloff noise does not.
         /// </summary>
         PreciseFbm = 5
     }

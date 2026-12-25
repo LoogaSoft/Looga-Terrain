@@ -1,0 +1,127 @@
+// Compute shading of the near ground of one terrain tile (TerrainGroundShading.cs): one thread for each pixel of its list
+// (LoogaGroundPixels.compute). The pixel runs the surface of the G-buffer pass of "Looga/Terrain/Surface (Patches)" and
+// writes the G-buffer targets, also for the pixels of its 2 x 2 block that take its values. The position and the screen
+// derivatives come from the depth. Keep the keywords in step with that pass.
+#pragma kernel ShadeGround
+#pragma multi_compile_local _ LOOGA_SURFACE_PACK_QUALITY
+#pragma multi_compile_local _ LOOGA_SURFACE_TRIPLANAR
+#pragma multi_compile_local _ LOOGA_SURFACE_HEIGHT_BLEND
+#pragma multi_compile _ _GBUFFER_NORMALS_OCT
+#define _MAIN_LIGHT_SHADOWS_CASCADE 1
+#define LOOGA_GROUND_PACKED_ONLY 1
+#define LOOGA_TERRAIN_PATCHES 1
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+#include "Packages/com.loogasoft.loogagraphicspro/Includes/LoogaModelParameters.hlsl"
+#define LOOGA_DISABLE_MODEL_REFLECTIONS 1
+#define LOOGA_LITE_MATERIAL 1
+#include "Packages/com.loogasoft.loogagraphicspro/Includes/LoogaLightingHelpers.hlsl"
+#define LOOGA_TERRAIN_LIT_PASS 1
+#define LOOGA_TERRAIN_GBUFFER 1
+#include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceNativePasses.hlsl"
+#include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaGroundMark.hlsl"
+
+// x = the slot of the tile.
+uint4 _GroundTileSlot;
+// The direction to the pixel (x, y) at a view depth of 1 is origin + x * right + y * down.
+float4 _GroundRayOrigin;
+float4 _GroundRayRight;
+float4 _GroundRayDown;
+Texture2D<float> _GroundDepth;
+Texture2D<uint> _GroundPixelsRead;
+ByteAddressBuffer _GroundListDataRead;
+ByteAddressBuffer _GroundListRead;
+RWTexture2D<float4> _GroundTarget0;
+RWTexture2D<float4> _GroundTarget1;
+RWTexture2D<float4> _GroundTarget2;
+RWTexture2D<float4> _GroundTarget3;
+
+// The step of the position from the pixel to its neighbor, on the plane with the normal through the position.
+float3 GroundNormalDerivative(float3 ray, float3 rayStep, float viewDepth, float3 normalWS)
+{
+    // The plane faces the camera. The limit keeps the step finite where the smooth normal turns away from the view.
+    float limit = -0.01 * length(ray);
+    float neighbor = min(dot(normalWS, ray + rayStep), limit);
+    return viewDepth * (rayStep - (ray + rayStep) * (dot(normalWS, rayStep) / neighbor));
+}
+
+// The step of the position from the pixel to its neighbor, on the terrain triangle, as the derivatives of the draw. The
+// depth of a triangle is linear on the screen, so three pixels with equal depth steps are on one triangle. A pixel
+// without two such neighbors (thin gaps between plants) uses the terrain normal.
+float3 GroundDerivative(int2 id, int2 axis, float3 ray, float3 rayStep, float depth, float viewDepth, float3 normalWS)
+{
+    // A load outside the target gives 0, which is no equal step.
+    float back2 = _GroundDepth.Load(int3(id - 2 * axis, 0));
+    float back = _GroundDepth.Load(int3(id - axis, 0));
+    float next = _GroundDepth.Load(int3(id + axis, 0));
+    float next2 = _GroundDepth.Load(int3(id + 2 * axis, 0));
+    float3 steps = float3(0.5 * (next - back), depth - back, next - depth);
+    float3 errors = abs(float3(next + back - 2.0 * depth, depth + back2 - 2.0 * back, next2 + depth - 2.0 * next));
+    float step = errors.x <= min(errors.y, errors.z) ? steps.x : errors.y < errors.z ? steps.y : steps.z;
+    float error = min(errors.x, min(errors.y, errors.z));
+    float neighborDepth = depth + step;
+    bool planar = error <= 0.05 * abs(step) + 1e-6 * depth && neighborDepth > 0.0;
+    float3 onTriangle = (ray + rayStep) * LinearEyeDepth(max(neighborDepth, 1e-9), _ZBufferParams) - ray * viewDepth;
+    float3 onNormal = GroundNormalDerivative(ray, rayStep, viewDepth, normalWS);
+    return planar ? onTriangle : onNormal;
+}
+
+// GBuffer0 is an sRGB texture: its random write view stores the values as they are.
+void WriteGround(uint2 pixel, LoogaGBufferOutput output)
+{
+    _GroundTarget0[pixel] = float4(LinearToSRGB(saturate((float3)output.GBuffer0.rgb)), output.GBuffer0.a);
+    _GroundTarget1[pixel] = (float4)output.GBuffer1;
+    _GroundTarget2[pixel] = (float4)output.GBuffer2;
+    _GroundTarget3[pixel] = (float4)output.GBuffer3;
+}
+
+[numthreads(64, 1, 1)]
+void ShadeGround(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    uint slot = _GroundTileSlot.x;
+    uint entry = (group.y * LOOGA_GROUND_GROUP_ROW + group.x) * 64u + thread;
+    if (entry >= _GroundListDataRead.Load((LOOGA_GROUND_COUNT_WORD + slot) * 4u)) return;
+
+    uint packed = _GroundListRead.Load((_GroundListDataRead.Load((LOOGA_GROUND_START_WORD + slot) * 4u) + entry) * 4u);
+    uint2 id = uint2(packed & 0xFFFFu, packed >> 16);
+    float2 pixel = float2(id) + 0.5;
+    float depth = _GroundDepth.Load(int3(id, 0));
+    float viewDepth = LinearEyeDepth(depth, _ZBufferParams);
+    float3 ray = _GroundRayOrigin.xyz + pixel.x * _GroundRayRight.xyz + pixel.y * _GroundRayDown.xyz;
+    float3 positionRWS = ray * viewDepth;
+
+    LoogaTerrainVaryings input = (LoogaTerrainVaryings)0;
+    input.positionCS = float4(pixel, depth, 1.0);
+    input.positionRWS = positionRWS;
+    input.positionWS = positionRWS + GetCameraPositionWS();
+    float2 size = _LoogaSize.xz;
+    input.uv = saturate((positionRWS.xz + (GetCameraPositionWS().xz - _LoogaOrigin.xz)) / size);
+    input.normalWS = LoogaNormal(input.uv);
+    OUTPUT_SH4(input.positionWS, input.normalWS, GetWorldSpaceNormalizeViewDir(input.positionWS), input.vertexSH,
+        input.probeOcclusion);
+
+    LoogaSurfaceInput surfaceInput;
+    surfaceInput.positionWS = input.positionWS;
+    surfaceInput.normalWS = input.normalWS;
+    surfaceInput.controlUV = input.uv;
+    surfaceInput.positionDx = GroundDerivative(int2(id), int2(1, 0), ray, _GroundRayRight.xyz, depth, viewDepth,
+        input.normalWS);
+    surfaceInput.positionDy = GroundDerivative(int2(id), int2(0, 1), ray, _GroundRayDown.xyz, depth, viewDepth,
+        input.normalWS);
+    surfaceInput.controlDx = surfaceInput.positionDx.xz / size;
+    surfaceInput.controlDy = surfaceInput.positionDy.xz / size;
+    surfaceInput.cameraDistance = GetLoogaFadeDistanceGrad(positionRWS, surfaceInput.positionDx, surfaceInput.positionDy);
+    surfaceInput.curvature = 0.0;
+    AddLoogaTerrainSurfaceCurvature(surfaceInput);
+    LoogaGBufferOutput output = PackLoogaTerrainGBuffer(input, EvaluateLoogaTerrainSurface(surfaceInput));
+
+    WriteGround(id, output);
+    uint takers = _GroundPixelsRead.Load(int3(id, 0)) >> 12;
+    [loop]
+    while (takers != 0u)
+    {
+        uint corner = firstbitlow(takers);
+        takers &= takers - 1u;
+        WriteGround((id & ~1u) + uint2(corner & 1u, corner >> 1), output);
+    }
+}

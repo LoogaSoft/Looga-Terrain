@@ -92,6 +92,8 @@ Shader "Hidden/Looga/PlacementRaster"
             // Values must agree with PlacementEvaluator.PrototypeData.
             #define LOOGA_PROTOTYPE_DENSITY_BY_WEIGHT 1
             #define LOOGA_PROTOTYPE_DISABLED 2
+            // Agrees with PlacementEvaluator.HeightSteps.
+            #define LOOGA_HEIGHT_STEPS 1024.0
 
             struct PrototypeData
             {
@@ -114,6 +116,8 @@ Shader "Hidden/Looga/PlacementRaster"
                 int flags;
             };
 
+            // 1: the placements float on the water of the water filter (PlacementSurface.Water).
+            int _FloatsOnWater;
             StructuredBuffer<PrototypeData> _Prototypes;
             int _PrototypeCount;
             float _TotalWeights;
@@ -315,6 +319,18 @@ Shader "Hidden/Looga/PlacementRaster"
                     w *= 1.0 - clearMask.y;
                 }
                 float3 normal = normalize(float4(gradient.x, 1.0, gradient.y, height0)).xyz;
+                if (_FloatsOnWater)
+                {
+                    // Floating objects: upright on the water level, and only over water.
+                    float2 water = _WaterField.SampleLevel(looga_linear_clamp_sampler, uv * _WaterFieldScale, 0).xy;
+                    float waterHeight = (water.y - _WaterTerrainHeight) / _WaterRealHeight;
+                    if (water.x >= 0 || height >= waterHeight)
+                    {
+                        w = -1;
+                    }
+                    height = waterHeight;
+                    normal = float3(0, 1, 0);
+                }
 
                 CandidateOutput output = (CandidateOutput)0;
                 if (w > 0)
@@ -403,7 +419,7 @@ Shader "Hidden/Looga/PlacementRaster"
 
                         // Ground fit: the object sinks by a share of the drop to the lowest ground on two rings
                         // under its base, so a wide base meets a slope. Samples past the tile edge clamp to the edge.
-                        if (prototype.groundFit > 0 && prototype.groundRadius > 0)
+                        if (!_FloatsOnWater && prototype.groundFit > 0 && prototype.groundRadius > 0)
                         {
                             float2 radius = prototype.groundRadius * max(scaleX, scaleZ) * scaleByWeight /
                                 _TerrainSizeXZ;
@@ -429,13 +445,16 @@ Shader "Hidden/Looga/PlacementRaster"
                         float3 rotation = float3(rotationX, rotationY, rotationZ);
                         rotation = radians(rotation);
                         output.rotation = MultiplyQuaternions(slopeRotation, EulerToQuaternion(rotation));
+                        // The weight takes the part of the height that a half cannot hold (PlacementEvaluator.Unpack).
+                        float steps = height * 2 * LOOGA_HEIGHT_STEPS;
                         #if defined(LOOGA_BLUE_NOISE_LAYOUT)
-                        // The position in the cell. The CPU adds the cell (PlacementEvaluator.Unpack).
-                        output.positionWeight.xyz = float3(fraction.x, height * 2, fraction.y);
+                        // The position in the cell. The CPU adds the cell.
+                        output.positionWeight.xz = fraction;
                         #else
-                        output.positionWeight.xyz = float3(uv.x, height * 2, uv.y);
+                        output.positionWeight.xz = uv;
                         #endif
-                        output.positionWeight.w = w;
+                        output.positionWeight.y = floor(steps) / LOOGA_HEIGHT_STEPS;
+                        output.positionWeight.w = 1 + frac(steps);
                         output.scaleIndex.xyz = float3(scaleX, scaleY, scaleZ) * scaleByWeight;
                         output.scaleIndex.w = index;
                     }

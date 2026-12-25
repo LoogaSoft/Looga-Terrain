@@ -67,7 +67,9 @@ namespace LoogaSoft.Terrain.Geology
 
         private GameObject _root;
         private Mesh _mesh;
+#pragma warning disable 0414 // Only the editor reads it.
         private bool _buildQueued;
+#pragma warning restore 0414
         private Matrix4x4 _builtMatrix;
 
         #region Built-in

@@ -1158,7 +1158,7 @@ namespace LoogaSoft.Terrain.Water
                 ? material.GetFloat(PlungeWavePeriodId)
                 : DefaultPlungeWavePeriod;
             var inputs = new Hash128();
-            inputs.Append(_shore.Texture.GetInstanceID());
+            inputs.Append(_shore.Texture.GetEntityId().ToString());
             inputs.Append(_shore.TexelSize);
             inputs.Append(period);
             foreach (Vector4 line in _plungeLines)
@@ -1461,7 +1461,7 @@ namespace LoogaSoft.Terrain.Water
         private void SubscribeWorlds()
         {
             UnsubscribeWorlds();
-            _worlds.AddRange(FindObjectsByType<LoogaStampWorld>(FindObjectsSortMode.None));
+            _worlds.AddRange(LoogaSoft.Instancing.UnityObjects.FindAll<LoogaStampWorld>());
             foreach (LoogaStampWorld world in _worlds)
             {
                 world.UpdateSettled += OnTerrainSettled;
@@ -1645,25 +1645,25 @@ namespace LoogaSoft.Terrain.Water
 #endif
         }
 
-        private string ReloadKey => "LoogaSoft.Terrain.WaterBody." + GetInstanceID();
+        private string ReloadKey => "LoogaSoft.Terrain.WaterBody." + GetEntityId();
 
         // The output as the next domain reads it after a script reload. Shore 0 is a body without a shore texture.
         [Serializable]
         private sealed class ReloadState
         {
-            public int Mesh;
+            public ulong Mesh;
             public int VertexCount;
             public Rect WorldRect;
             public Matrix4x4 BuiltMatrix;
             public string BuiltInputs;
             public float BuildMilliseconds;
-            public int Shore;
-            public int Regime;
+            public ulong Shore;
+            public ulong Regime;
             public int ShoreWidth;
             public int ShoreHeight;
             public float ShoreTexel;
             public Vector2 ShoreOrigin;
-            public int Coverage;
+            public ulong Coverage;
             public Rect CoverageRect;
             public bool CoverageOpen;
             public string OutputKey;
@@ -1677,19 +1677,19 @@ namespace LoogaSoft.Terrain.Water
             if (_buildQueued || _flowQueued || _shoreQueued || !_mesh || VertexCount == 0) return false;
             GeneratedReloadHandover.Store(ReloadKey, new ReloadState
             {
-                Mesh = _mesh.GetInstanceID(),
+                Mesh = GeneratedReloadHandover.Id(_mesh),
                 VertexCount = VertexCount,
                 WorldRect = _worldRect,
                 BuiltMatrix = _builtMatrix,
                 BuiltInputs = _builtInputs.ToString(),
                 BuildMilliseconds = BuildMilliseconds,
-                Shore = _shore.IsBuilt ? _shore.Texture.GetInstanceID() : 0,
-                Regime = _shore.IsBuilt && _shore.RegimeTexture ? _shore.RegimeTexture.GetInstanceID() : 0,
+                Shore = _shore.IsBuilt ? GeneratedReloadHandover.Id(_shore.Texture) : 0,
+                Regime = _shore.IsBuilt ? GeneratedReloadHandover.Id(_shore.RegimeTexture) : 0,
                 ShoreWidth = _shore.Width,
                 ShoreHeight = _shore.Height,
                 ShoreTexel = _shore.TexelSize,
                 ShoreOrigin = _shore.Origin,
-                Coverage = _coverage.IsBuilt ? _coverage.Texture.GetInstanceID() : 0,
+                Coverage = _coverage.IsBuilt ? GeneratedReloadHandover.Id(_coverage.Texture) : 0,
                 CoverageRect = _coverage.Rect,
                 CoverageOpen = _coverage.OpenOutside,
                 OutputKey = _outputKey.ToString()

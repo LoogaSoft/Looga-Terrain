@@ -38,12 +38,12 @@ namespace LoogaSoft.Terrain.Geology
         [Serializable]
         private sealed class ReloadState
         {
-            public int Root;
+            public ulong Root;
             public int ChunkCount;
             public Bounds Bounds;
-            public int[] Meshes;
-            public int[] Renderers;
-            public int[] Terrains;
+            public ulong[] Meshes;
+            public ulong[] Renderers;
+            public ulong[] Terrains;
             public long ShapeHash;
         }
 
@@ -162,22 +162,22 @@ namespace LoogaSoft.Terrain.Geology
         {
             if (UsesVirtualGeometry) return false;
 
-            var meshes = new int[_meshes.Count];
+            var meshes = new ulong[_meshes.Count];
             for (int index = 0; index < meshes.Length; index++)
             {
-                meshes[index] = _meshes[index] ? _meshes[index].GetInstanceID() : 0;
+                meshes[index] = GeneratedReloadHandover.Id(_meshes[index]);
             }
-            var renderers = new int[_groundRenderers.Count];
-            var terrains = new int[_groundRenderers.Count];
+            var renderers = new ulong[_groundRenderers.Count];
+            var terrains = new ulong[_groundRenderers.Count];
             for (int index = 0; index < renderers.Length; index++)
             {
                 (UnityEngine.Terrain terrain, MeshRenderer renderer) = _groundRenderers[index];
-                renderers[index] = renderer ? renderer.GetInstanceID() : 0;
-                terrains[index] = terrain ? terrain.GetInstanceID() : 0;
+                renderers[index] = GeneratedReloadHandover.Id(renderer);
+                terrains[index] = GeneratedReloadHandover.Id(terrain);
             }
             GeneratedReloadHandover.Store(key, new ReloadState
             {
-                Root = Root ? Root.GetInstanceID() : 0,
+                Root = GeneratedReloadHandover.Id(Root),
                 ChunkCount = ChunkCount,
                 Bounds = Bounds,
                 Meshes = meshes,
@@ -201,7 +201,7 @@ namespace LoogaSoft.Terrain.Geology
                 state.Terrains == null)
             {
                 if (root) Destroy(root);
-                foreach (int id in state.Meshes ?? Array.Empty<int>())
+                foreach (ulong id in state.Meshes ?? Array.Empty<ulong>())
                 {
                     var mesh = GeneratedReloadHandover.Find<Mesh>(id);
                     if (mesh) Destroy(mesh);
@@ -210,7 +210,7 @@ namespace LoogaSoft.Terrain.Geology
             }
 
             var output = new RockFaceOutput(root) { ChunkCount = state.ChunkCount, Bounds = state.Bounds };
-            foreach (int id in state.Meshes)
+            foreach (ulong id in state.Meshes)
             {
                 var mesh = GeneratedReloadHandover.Find<Mesh>(id);
                 if (mesh) output._meshes.Add(mesh);

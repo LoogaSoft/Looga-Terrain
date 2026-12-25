@@ -31,6 +31,7 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int LayerId = Shader.PropertyToID("_Layer");
         private static readonly int WeightId = Shader.PropertyToID("_Weight");
         private static readonly int ClampFalloffTextureId = Shader.PropertyToID("_ClampFalloffTexture");
+        private static readonly int BreakTextureRepeatId = Shader.PropertyToID("_BreakTextureRepeat");
         private static readonly int TerrainSizeXZId = Shader.PropertyToID("_TerrainSizeXZ");
         private static readonly int TileLayersId = Shader.PropertyToID("_TileLayers");
         private static readonly int TileWeightsId = Shader.PropertyToID("_TileWeights");
@@ -257,6 +258,7 @@ namespace LoogaSoft.Terrain.Stamps
             _material.SetFloat(LayerId, layer);
             _material.SetFloat(WeightId, stamp.Weight);
             _material.SetInteger(ClampFalloffTextureId, stamp.ClampFalloffTexture ? 1 : 0);
+            _material.SetInteger(BreakTextureRepeatId, stamp.BreakTextureRepeat ? 1 : 0);
             HeightStampEvaluator.SetFalloff(_target, tile, stamp.Falloff, _distanceFields, _waterFields,
                 LoogaStampTextureSource.FalloffTextureOf(stamp, stamp.Falloff));
 

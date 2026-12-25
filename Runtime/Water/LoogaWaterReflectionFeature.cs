@@ -1,3 +1,4 @@
+using LoogaSoft.Instancing;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Profiling;
@@ -71,6 +72,7 @@ namespace LoogaSoft.Terrain.Water
         private static readonly int ScreenReflectionId = Shader.PropertyToID("_LoogaWaterSsr");
         private static readonly int ScreenReflectionParamsId = Shader.PropertyToID("_LoogaWaterSsrParams");
         private static readonly int ReflectionDepthPassId = Shader.PropertyToID("_LoogaWaterReflectionDepthPass");
+        private static readonly int MergedDepthPassId = Shader.PropertyToID("_LoogaWaterMergedDepthPass");
         private static readonly int WaterDepthId = Shader.PropertyToID("_WaterDepth");
         private static readonly int SceneDepthId = Shader.PropertyToID("_SceneDepth");
         private static readonly int HiZId = Shader.PropertyToID("_HiZ");
@@ -92,6 +94,7 @@ namespace LoogaSoft.Terrain.Water
         // Share of the last frame in the resolved reflection (Unreal uses about this much for its SSR).
         private const float HistoryWeight = 0.9f;
         private const string SurfaceDepthShaderName = "LoogaWaterSurfaceDepth";
+        private const string OceanVisibilityName = "LoogaOceanVisibility";
 
         [Tooltip("Compute shader that builds the depth pyramid. Empty = the package shader.")]
         [SerializeField] private ComputeShader _depthPyramid;
@@ -128,6 +131,7 @@ namespace LoogaSoft.Terrain.Water
         private TracePass _tracePass;
         private SoftDepthPass _softDepthPass;
         private SurfaceDepthPass _surfaceDepthPass;
+        private OceanVisibilityPass _oceanVisibilityPass;
         private Material _surfaceDepthMaterial;
         private ResetPass _resetPass;
         private TimingPass _timingBegin;
@@ -139,6 +143,11 @@ namespace LoogaSoft.Terrain.Water
             get => _screenSpaceReflections;
             set => _screenSpaceReflections = value;
         }
+
+        /// <summary>
+        /// Replaces <see cref="ScreenSpaceReflections"/> of all features while it is set (a graphics option). It is not saved.
+        /// </summary>
+        public static bool? ScreenSpaceReflectionsOverride { get; set; }
 
         /// <summary>
         /// The reflection reads the anti-aliased color of the previous frame. Off = the opaque color of the current
@@ -156,6 +165,16 @@ namespace LoogaSoft.Terrain.Water
         /// </summary>
         public bool MeasureTransparents { get; set; }
 
+        /// <summary>
+        /// One draw of the water depth for the reflection trace and Surface Depth (default on). Off: two draws, as before
+        /// (for comparisons). Needs blending on R32_SFloat render targets.
+        /// </summary>
+        public static bool MergeDepthDraws { get; set; } = true;
+
+        private static bool? s_CalmDepthBlends;
+        private static bool CalmDepthBlends => s_CalmDepthBlends ??=
+            SystemInfo.IsFormatSupported(GraphicsFormat.R32_SFloat, GraphicsFormatUsage.Blend);
+
         #region Built-in
         public override void Create()
         {
@@ -164,6 +183,7 @@ namespace LoogaSoft.Terrain.Water
             _tracePass = new TracePass();
             _softDepthPass = new SoftDepthPass();
             _surfaceDepthPass = new SurfaceDepthPass();
+            _oceanVisibilityPass = new OceanVisibilityPass();
             _resetPass = new ResetPass();
             var sampler = CustomSampler.Create("Looga Water.Transparents", true);
             _timingBegin = new TimingPass(sampler, true);
@@ -184,8 +204,9 @@ namespace LoogaSoft.Terrain.Water
                 renderer.EnqueuePass(_timingEnd);
             }
             _resetPass.RestoreDepth = false;
+            bool surfaceDepth = _surfaceDepth && RequireSurfaceDepthMaterial();
             ComputeShader shader = _depthPyramid ? _depthPyramid : Resources.Load<ComputeShader>(ComputeName);
-            if (_screenSpaceReflections && shader && SystemInfo.supportsComputeShaders)
+            if ((ScreenSpaceReflectionsOverride ?? _screenSpaceReflections) && shader && SystemInfo.supportsComputeShaders)
             {
                 _pyramidPass.Shader = shader;
                 _pyramidPass.Settings = new Vector4(_maximumSteps, _thickness, _edgeFade, _maximumDistance);
@@ -202,11 +223,17 @@ namespace LoogaSoft.Terrain.Water
                     _tracePass.Shader = traceShader;
                     _tracePass.DepthMaterial = _surfaceDepthMaterial;
                     _tracePass.Settings = _pyramidPass.Settings;
+                    _tracePass.MergeSurfaceDepth = surfaceDepth && MergeDepthDraws && CalmDepthBlends;
                     renderer.EnqueuePass(_tracePass);
                 }
             }
+            // Before the surface depth, which puts the water into the camera depth texture.
+            if (LoogaOceanWaves.PauseWhenHidden && !float.IsNaN(OceanVisibility.Level) && _oceanVisibilityPass.Load())
+            {
+                renderer.EnqueuePass(_oceanVisibilityPass);
+            }
             // After the pyramid, which reads the opaque depth.
-            if (_surfaceDepth && RequireSurfaceDepthMaterial())
+            if (surfaceDepth)
             {
                 _surfaceDepthPass.Material = _surfaceDepthMaterial;
                 _resetPass.RestoreDepth = true;
@@ -218,6 +245,7 @@ namespace LoogaSoft.Terrain.Water
         {
             CoreUtils.Destroy(_surfaceDepthMaterial);
             _surfaceDepthMaterial = null;
+            _oceanVisibilityPass?.Release();
         }
         #endregion
 
@@ -430,8 +458,9 @@ namespace LoogaSoft.Terrain.Water
                 builder.SetRenderFunc(static (PassData pass, UnsafeGraphContext context) => Build(pass, context));
             }
 
-            // The temporal anti-aliasing history of the camera and the view projection of the frame it holds. Null
-            // where the camera has no history or the frame of the history is unknown.
+            // The anti-aliased color of the last frame and the view projection of that frame: the history of the Looga
+            // temporal antialiasing, else the history of URP. Null where the camera has no history or the frame of the
+            // history is unknown.
             private static RTHandle PreviousColor(UniversalCameraData camera, Matrix4x4 viewProjection,
                 ref Matrix4x4 previousViewProjection)
             {
@@ -443,6 +472,16 @@ namespace LoogaSoft.Terrain.Water
                 if (matrices == null) return null;
 
                 matrices.Record(Time.frameCount, viewProjection);
+                // The Looga history is the color before the exposure, as the opaque color. A Scene view does not render in
+                // each frame, so it reads the opaque color.
+                if (camera.cameraType == CameraType.Game &&
+                    LoogaPreviousPicture.TryGet(camera.camera, out RTHandle picture, out Matrix4x4 pictureViewProjection, out _,
+                        out int frame) && Time.renderedFrameCount - frame <= 1)
+                {
+                    previousViewProjection = pictureViewProjection;
+                    return picture;
+                }
+
                 var taa = historyManager.GetHistoryForRead<TaaHistory>();
                 RTHandle texture = taa?.GetAccumulationTexture();
                 if (texture == null || !texture.rt) return null;
@@ -507,6 +546,17 @@ namespace LoogaSoft.Terrain.Water
         }
 
         // The textures that the reflection passes of one camera frame share.
+        // The surface depth that the reflection trace drew with its calm depth (TracePass.RecordMergedDepth).
+        private sealed class MergedSurfaceDepth : ContextItem
+        {
+            public TextureHandle Depth;
+
+            public override void Reset()
+            {
+                Depth = TextureHandle.nullHandle;
+            }
+        }
+
         private sealed class ReflectionFrameData : ContextItem
         {
             public TextureHandle HiZ;
@@ -530,6 +580,8 @@ namespace LoogaSoft.Terrain.Water
             internal ComputeShader Shader;
             internal Material DepthMaterial;
             internal Vector4 Settings;
+            // Draw the water depth once for the trace and for Surface Depth (MergedSurfaceDepth).
+            internal bool MergeSurfaceDepth;
             private readonly ShaderTagId _depthTag;
 
             public TracePass()
@@ -554,7 +606,11 @@ namespace LoogaSoft.Terrain.Water
 
                 int width = camera.cameraTargetDescriptor.width;
                 int height = camera.cameraTargetDescriptor.height;
-                TextureHandle waterDepth = RecordWaterDepth(graph, camera, rendering, sceneDepth, width, height);
+                TextureDesc sceneDescription = graph.GetTextureDesc(sceneDepth);
+                TextureHandle waterDepth = MergeSurfaceDepth && sceneDescription.width == width &&
+                    sceneDescription.height == height
+                        ? RecordMergedDepth(graph, frame, camera, rendering, sceneDepth, width, height)
+                        : RecordWaterDepth(graph, camera, rendering, sceneDepth, width, height);
 
                 int reflectionWidth = Mathf.Max(1, width >> 1);
                 int reflectionHeight = Mathf.Max(1, height >> 1);
@@ -684,7 +740,8 @@ namespace LoogaSoft.Terrain.Water
             {
                 var description = new TextureDesc(width, height)
                 {
-                    depthBufferBits = DepthBits.Depth32,
+                    // Without stencil: a stencil doubles the memory (63 MB at 4K), and no water pass uses it.
+                    format = GraphicsFormat.D32_SFloat,
                     filterMode = FilterMode.Point,
                     wrapMode = TextureWrapMode.Clamp,
                     clearBuffer = false,
@@ -717,6 +774,62 @@ namespace LoogaSoft.Terrain.Water
                     context.cmd.SetGlobalFloat(ReflectionDepthPassId, 0f);
                 });
                 return waterDepth;
+            }
+
+            // One draw of the water surfaces for the trace and for Surface Depth (both took about 0.2 ms at 4K): the depth
+            // target gets the surface depth (as Surface Depth), the color target the calm depth of the bodies (as
+            // RecordWaterDepth; red, R32). The fall sheets draw their depth but keep the calm depth behind them.
+            private TextureHandle RecordMergedDepth(RenderGraph graph, ContextContainer frame, UniversalCameraData camera,
+                UniversalRenderingData rendering, TextureHandle sceneDepth, int width, int height)
+            {
+                TextureHandle surfaceDepth = graph.CreateTexture(new TextureDesc(width, height)
+                {
+                    // Without stencil: a stencil doubles the memory (63 MB at 4K), and no water pass uses it.
+                    format = GraphicsFormat.D32_SFloat,
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                    clearBuffer = false,
+                    name = "Looga Water Surface Depth"
+                });
+                TextureHandle calmDepth = graph.CreateTexture(new TextureDesc(width, height)
+                {
+                    format = GraphicsFormat.R32_SFloat,
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                    clearBuffer = false,
+                    name = "Looga Water Reflection Depth"
+                });
+                var listDescription = new RendererListDesc(_depthTag, rendering.cullResults, camera.camera)
+                {
+                    renderQueueRange = RenderQueueRange.all,
+                    sortingCriteria = SortingCriteria.CommonOpaque
+                };
+                RendererListHandle list = graph.CreateRendererList(listDescription);
+
+                using var builder = graph.AddRasterRenderPass("Looga Water.Merged Depth", out DepthData data,
+                    profilingSampler);
+                data.Material = DepthMaterial;
+                data.OpaqueDepth = sceneDepth;
+                data.List = list;
+                builder.UseTexture(sceneDepth, AccessFlags.Read);
+                builder.UseRendererList(list);
+                builder.SetRenderAttachment(calmDepth, 0, AccessFlags.Write);
+                builder.SetRenderAttachmentDepth(surfaceDepth, AccessFlags.Write);
+                builder.AllowGlobalStateModification(true);
+                builder.AllowPassCulling(false);
+                builder.SetRenderFunc(static (DepthData pass, RasterGraphContext context) =>
+                {
+                    // The surface depth clips as in Surface Depth: against the opaque depth texture.
+                    context.cmd.SetGlobalTexture(OpaqueDepthId, pass.OpaqueDepth);
+                    context.cmd.SetGlobalFloat(OpaqueDepthOnId, 1f);
+                    context.cmd.SetGlobalFloat(MergedDepthPassId, 1f);
+                    context.cmd.DrawProcedural(Matrix4x4.identity, pass.Material, 1, MeshTopology.Triangles, 3);
+                    context.cmd.DrawRendererList(pass.List);
+                    context.cmd.SetGlobalFloat(MergedDepthPassId, 0f);
+                    context.cmd.SetGlobalFloat(OpaqueDepthOnId, 0f);
+                });
+                frame.GetOrCreate<MergedSurfaceDepth>().Depth = surfaceDepth;
+                return calmDepth;
             }
 
             private static void Trace(TraceData pass, UnsafeGraphContext context)
@@ -925,7 +1038,8 @@ namespace LoogaSoft.Terrain.Water
 
                 var description = new TextureDesc(width, height)
                 {
-                    depthBufferBits = DepthBits.Depth32,
+                    // Without stencil: a stencil doubles the memory (63 MB at 4K), and no water pass uses it.
+                    format = GraphicsFormat.D32_SFloat,
                     filterMode = FilterMode.Point,
                     wrapMode = TextureWrapMode.Clamp,
                     clearBuffer = true,
@@ -960,6 +1074,107 @@ namespace LoogaSoft.Terrain.Water
             }
         }
 
+        // Counts the pixels where the camera sees the ocean surface (OceanVisibility).
+        private sealed class OceanVisibilityPass : ScriptableRenderPass
+        {
+            // One of 4 x 4 texels in each frame. The texel moves, so 16 frames test each texel.
+            private const int GridStep = 4;
+            private static readonly int DepthId = Shader.PropertyToID("_Depth");
+            private static readonly int PixelsId = Shader.PropertyToID("_Pixels");
+            private static readonly int ClipToWorldId = Shader.PropertyToID("_ClipToWorld");
+            private static readonly int GridId = Shader.PropertyToID("_Grid");
+            private static readonly int StepId = Shader.PropertyToID("_Step");
+            private static readonly int LevelId = Shader.PropertyToID("_Level");
+
+            private ComputeShader _shader;
+            private GraphicsBuffer _pixels;
+            private int _clearKernel;
+            private int _countKernel;
+
+            public OceanVisibilityPass()
+            {
+                renderPassEvent = RenderPassEvent.BeforeRenderingTransparents;
+                profilingSampler = new ProfilingSampler("Looga Water.Ocean Visibility");
+                ConfigureInput(ScriptableRenderPassInput.Depth);
+            }
+
+            internal bool Load()
+            {
+                if (_shader && _pixels != null) return true;
+                if (!SystemInfo.supportsComputeShaders || !SystemInfo.supportsAsyncGPUReadback) return false;
+
+                _shader = Resources.Load<ComputeShader>(OceanVisibilityName);
+                if (!_shader) return false;
+
+                _clearKernel = _shader.FindKernel("Clear");
+                _countKernel = _shader.FindKernel("Count");
+                _pixels ??= new GraphicsBuffer(GraphicsBuffer.Target.Structured, 1, sizeof(uint))
+                {
+                    name = "Looga Ocean Pixels"
+                };
+                return true;
+            }
+
+            internal void Release()
+            {
+                _pixels?.Release();
+                _pixels = null;
+            }
+
+            public override void RecordRenderGraph(RenderGraph graph, ContextContainer frame)
+            {
+                UniversalResourceData resources = frame.Get<UniversalResourceData>();
+                UniversalCameraData camera = frame.Get<UniversalCameraData>();
+                TextureHandle depth = resources.cameraDepthTexture;
+                if (!depth.IsValid()) return;
+
+                using var builder = graph.AddUnsafePass("Looga Water.Ocean Visibility", out PassData data,
+                    profilingSampler);
+                data.Pass = this;
+                data.Depth = depth;
+                data.Width = camera.cameraTargetDescriptor.width;
+                data.Height = camera.cameraTargetDescriptor.height;
+                // The depth comes from a render texture, so the projection is the one for a render texture.
+                data.ClipToWorld = (GL.GetGPUProjectionMatrix(camera.GetProjectionMatrix(), true) *
+                    camera.GetViewMatrix()).inverse;
+                data.Result = OceanVisibility.Get(camera.camera);
+                builder.UseTexture(depth, AccessFlags.Read);
+                builder.AllowPassCulling(false);
+                builder.SetRenderFunc(static (PassData pass, UnsafeGraphContext context) => Count(pass, context));
+            }
+
+            private static void Count(PassData data, UnsafeGraphContext context)
+            {
+                CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(context.cmd);
+                OceanVisibilityPass pass = data.Pass;
+                ComputeShader shader = pass._shader;
+                // 5 and 16 have no common divisor, so 16 frames visit all texels of a grid cell.
+                int cell = Time.renderedFrameCount * 5 % (GridStep * GridStep);
+                SetInts(cmd, shader, GridId, data.Width, data.Height, cell % GridStep, cell / GridStep);
+                cmd.SetComputeIntParam(shader, StepId, GridStep);
+                cmd.SetComputeFloatParam(shader, LevelId, OceanVisibility.Level);
+                cmd.SetComputeMatrixParam(shader, ClipToWorldId, data.ClipToWorld);
+                cmd.SetComputeBufferParam(shader, pass._clearKernel, PixelsId, pass._pixels);
+                cmd.DispatchCompute(shader, pass._clearKernel, 1, 1, 1);
+                cmd.SetComputeTextureParam(shader, pass._countKernel, DepthId, data.Depth);
+                cmd.SetComputeBufferParam(shader, pass._countKernel, PixelsId, pass._pixels);
+                int groupTexels = GridStep * 8;
+                cmd.DispatchCompute(shader, pass._countKernel, (data.Width + groupTexels - 1) / groupTexels,
+                    (data.Height + groupTexels - 1) / groupTexels, 1);
+                cmd.RequestAsyncReadback(pass._pixels, data.Result.Callback);
+            }
+
+            private sealed class PassData
+            {
+                internal OceanVisibilityPass Pass;
+                internal TextureHandle Depth;
+                internal int Width;
+                internal int Height;
+                internal Matrix4x4 ClipToWorld;
+                internal OceanVisibility.CameraResult Result;
+            }
+        }
+
         // A depth texture with the opaque depth and the water surfaces (pass LoogaWaterDepth of Looga/Water). It becomes
         // the camera depth texture of the transparent objects; the water itself reads the opaque depth
         // (_LoogaOpaqueDepth). The URP depth texture can be a color copy, so the pass writes a texture of its own.
@@ -984,10 +1199,17 @@ namespace LoogaSoft.Terrain.Water
                 TextureHandle opaqueDepth = resources.cameraDepthTexture;
                 if (!opaqueDepth.IsValid() || !Material) return;
 
+                if (frame.Contains<MergedSurfaceDepth>() && frame.Get<MergedSurfaceDepth>().Depth.IsValid())
+                {
+                    RecordMergedHandOver(graph, frame.Get<MergedSurfaceDepth>().Depth, opaqueDepth);
+                    return;
+                }
+
                 TextureDesc source = graph.GetTextureDesc(opaqueDepth);
                 var description = new TextureDesc(source.width, source.height)
                 {
-                    depthBufferBits = DepthBits.Depth32,
+                    // Without stencil: a stencil doubles the memory (63 MB at 4K), and no water pass uses it.
+                    format = GraphicsFormat.D32_SFloat,
                     filterMode = FilterMode.Point,
                     wrapMode = TextureWrapMode.Clamp,
                     clearBuffer = false,
@@ -1022,11 +1244,29 @@ namespace LoogaSoft.Terrain.Water
                 });
             }
 
+            // The reflection trace already drew the surface depth: only the global textures change, as after the draw.
+            private void RecordMergedHandOver(RenderGraph graph, TextureHandle surfaceDepth, TextureHandle opaqueDepth)
+            {
+                using var builder = graph.AddUnsafePass("Looga Water.Surface Depth", out HandOverData _, profilingSampler);
+                builder.UseTexture(surfaceDepth, AccessFlags.Read);
+                builder.UseTexture(opaqueDepth, AccessFlags.Read);
+                builder.SetGlobalTextureAfterPass(surfaceDepth, CameraDepthId);
+                builder.SetGlobalTextureAfterPass(opaqueDepth, OpaqueDepthId);
+                builder.AllowGlobalStateModification(true);
+                builder.AllowPassCulling(false);
+                builder.SetRenderFunc(static (HandOverData _, UnsafeGraphContext context) =>
+                    context.cmd.SetGlobalFloat(OpaqueDepthOnId, 1f));
+            }
+
             private sealed class PassData
             {
                 internal Material Material;
                 internal TextureHandle OpaqueDepth;
                 internal RendererListHandle List;
+            }
+
+            private sealed class HandOverData
+            {
             }
         }
 

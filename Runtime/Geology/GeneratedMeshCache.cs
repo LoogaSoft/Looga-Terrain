@@ -490,7 +490,7 @@ namespace LoogaSoft.Terrain.Geology
         public static UnityEngine.Terrain[] Terrains()
         {
             UnityEngine.Terrain[] terrains =
-                UnityEngine.Object.FindObjectsByType<UnityEngine.Terrain>(FindObjectsSortMode.None);
+                LoogaSoft.Instancing.UnityObjects.FindAll<UnityEngine.Terrain>();
             Array.Sort(terrains, (a, b) => string.CompareOrdinal(a.name, b.name));
             return terrains;
         }

@@ -481,8 +481,7 @@ bool InsideSplit(float3 center, float3 extent)
 StructuredBuffer<uint> _SplitPageMasks;
 StructuredBuffer<float4> _SplitPageViews;
 uint _SplitPagesEnabled;
-#define SPLIT_PAGE_ROWS 32
-#define SPLIT_PAGE_FILL_WORD 320
+#include "Packages/com.loogasoft.loogagraphicspro/Shadows/Runtime/Shaders/LoogaShadowPageRects.hlsl"
 // Texels around the bounds: the caster bias moves the vertices.
 #define SPLIT_PAGE_MARGIN 2.0
 
@@ -501,14 +500,14 @@ bool TouchesFillPage(float3 center, float3 extent)
 
     int2 firstPage = ((int2)floor(max(texel - reach, 0)) + (int2)info.xy) >> 7;
     int2 lastPage = ((int2)floor(min(texel + reach, lastTexel)) + (int2)info.xy) >> 7;
-    uint width = (uint)min(lastPage.x - firstPage.x + 1, SPLIT_PAGE_ROWS);
-    uint bits = width >= 32u ? 0xFFFFFFFFu : (1u << width) - 1u;
-    uint shift = (uint)firstPage.x & 31u;
-    bits = shift == 0u ? bits : (bits << shift) | (bits >> (32u - shift));
-    uint word = SPLIT_PAGE_FILL_WORD + ((uint)(-info.w) - 1u) * SPLIT_PAGE_ROWS;
+    uint2 bits = LoogaPageRowMask(firstPage.x, lastPage.x - firstPage.x + 1);
+    uint level = (uint)(-info.w) - 1u;
     bool touches = false;
     for (int row = firstPage.y; row <= lastPage.y && !touches; row++)
-        touches = (_SplitPageMasks[word + ((uint)row & 31u)] & bits) != 0u;
+    {
+        uint word = LOOGA_PAGE_FILL_WORD + LoogaPageRowWord(level, row);
+        touches = any((uint2(_SplitPageMasks[word], _SplitPageMasks[word + 1u]) & bits) != 0u);
+    }
     return touches;
 }
 

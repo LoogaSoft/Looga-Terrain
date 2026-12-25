@@ -132,6 +132,33 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(values[row * Resolution + Column(80f)], Is.GreaterThan(0), "Kept away from the water");
         }
 
+        // Water covers x 20 to 50 m. The level 11.37 m is not a half float step of the 200 m terrain height.
+        [TestCase(11.37f, true)]
+        [TestCase(9f, false)]
+        public void FloatingObjectsStandOnTheWaterLevel(float level, bool covered)
+        {
+            GameObject prefab = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            SceneManager.MoveGameObjectToScene(prefab, _scene);
+            var stamp = new GameObject("Lilies").AddComponent<LoogaObjectStamp>();
+            stamp.transform.SetParent(_world.transform, false);
+            stamp.transform.position = new Vector3(50f, 0f, 50f);
+            stamp.transform.localScale = new Vector3(100f, 1f, 100f);
+            stamp.SetPrototypes(new[] { new ObjectPrototype(prefab) });
+            stamp.SetSpawning(10f, 1, null, 0f, 1f, false);
+            stamp.SetLayout(CandidateLayout.BlueNoise);
+            stamp.Falloff.SetShape(FalloffShape.Global, Vector2.one, FalloffEasing.Linear);
+            stamp.WaterFilter.SetArea(CreateArea(level));
+            Band(stamp.WaterFilter.EdgeBand, -StampWaterFilter.Unlimited, 5f, 0f);
+            stamp.SetSurface(PlacementSurface.Water);
+            var placements = _world.EvaluatePlacements().Get(stamp, 0);
+            Assert.That(placements.Count > 0, Is.EqualTo(covered), "Only water above the ground takes placements");
+            foreach (StampPlacements.Placement placement in placements)
+            {
+                Assert.That(placement.Position.x, Is.InRange(19.9f, 50.1f), "Inside the water edge");
+                Assert.That(placement.Position.y, Is.EqualTo(level).Within(0.002f), "On the water");
+            }
+        }
+
         [Test]
         public void FilterLimitsTheCullRectOnlyWhenItNeedsTheWater()
         {

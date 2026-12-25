@@ -96,6 +96,55 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(edge, Is.GreaterThan(low).And.LessThan(high), "Inside the falloff band");
         }
 
+        // A white stamp from 20 m to 60 m with sink 1.2 meets the 20 m ground at weight 1/6. Weight mode mixes it in
+        // over the whole band instead.
+        [Test]
+        public void SinkFalloffKeepsTheGroundOutsideTheContour()
+        {
+            AddStamp(HeightCombineMode.Override, new Vector3(100f, 20f, 50f), 400f, FalloffShape.Global);
+            LoogaHeightStamp hill = AddStamp(HeightCombineMode.Max, new Vector3(50f, 20f, 50f), 60f, FalloffShape.Range);
+            hill.transform.localScale = new Vector3(60f, 40f, 60f);
+            hill.SetHeight(HeightCombineMode.Max, Texture2D.whiteTexture, 0f, 1f, Vector2.zero);
+            hill.Falloff.SetShape(FalloffShape.Range, new Vector2(0.5f, 1f), FalloffEasing.Linear);
+            ushort[] weight;
+            using (StampHeights heights = _world.EvaluateHeights())
+            {
+                weight = heights.ReadTile(0);
+            }
+            hill.SetFalloffApply(FalloffApply.Sink, 1.2f);
+            using StampHeights sunk = _world.EvaluateHeights();
+            ushort[] sink = sunk.ReadTile(0);
+            int low = Mathf.RoundToInt(20f / RealHeight * 65535f);
+            int high = Mathf.RoundToInt(60f / RealHeight * 65535f);
+            Assert.That(sink[64 * Resolution + 64], Is.EqualTo(high), "Centre");
+            Assert.That(weight[64 * Resolution + 28], Is.GreaterThan(low), "Weight mixes in the outer band");
+            Assert.That(sink[64 * Resolution + 28], Is.EqualTo(low), "Sink keeps the ground below weight 1/6");
+            // Weight mode gives 20 + 40 w, so it gives the weight w of each sample. Sink gives max(20, 60 - 48 (1 - w)).
+            for (int x = 16; x <= 64; x++)
+            {
+                float w = (weight[64 * Resolution + x] - low) / (float)(high - low);
+                float expected = Mathf.Max(20f, 60f - 48f * (1f - w)) / RealHeight * 65535f;
+                Assert.That(sink[64 * Resolution + x], Is.EqualTo(expected).Within(2f), "Sample " + x);
+            }
+        }
+
+        // An Add stamp with a raised bottom adds nothing where the sunk surface reaches its top height.
+        [Test]
+        public void SinkFalloffAddsNothingAtTheStampCorners()
+        {
+            AddStamp(HeightCombineMode.Override, new Vector3(100f, 20f, 50f), 400f, FalloffShape.Global);
+            LoogaHeightStamp bump = AddStamp(HeightCombineMode.Add, new Vector3(50f, 10f, 50f), 60f, FalloffShape.Range);
+            bump.SetHeight(HeightCombineMode.Add, Texture2D.whiteTexture, 0f, 1f, Vector2.zero);
+            bump.Falloff.SetShape(FalloffShape.Range, new Vector2(0.5f, 1f), FalloffEasing.Linear);
+            bump.SetFalloffApply(FalloffApply.Sink, 1.2f);
+            using StampHeights heights = _world.EvaluateHeights();
+            ushort[] tile = heights.ReadTile(0);
+            int low = Mathf.RoundToInt(20f / RealHeight * 65535f);
+            int centre = Mathf.RoundToInt(40f / RealHeight * 65535f);
+            Assert.That(tile[64 * Resolution + 64], Is.EqualTo(centre), "Centre adds bottom plus height");
+            Assert.That(tile[30 * Resolution + 30], Is.EqualTo(low), "Corner inside the square, outside the circle");
+        }
+
         [Test]
         public void SharedEdgesAreEqual()
         {

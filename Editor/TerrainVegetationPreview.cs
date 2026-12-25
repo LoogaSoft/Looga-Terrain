@@ -37,7 +37,7 @@ namespace LoogaSoft.Terrain.Editor
         private static readonly Dictionary<TerrainData, int> DataVersions = new();
         // Native foliage visibility of the terrains that the previous script domain kept hidden, by terrain instance ID.
         // Their providers take it when the preview starts them again.
-        private static readonly Dictionary<int, bool> HiddenFoliage = new();
+        private static readonly Dictionary<EntityId, bool> HiddenFoliage = new();
         private const string HiddenFoliageKey = "LoogaSoft.Terrain.VegetationPreview.HiddenFoliage";
         private const double NearLimit = 1e6;
         private static double _nextDiscovery;
@@ -170,9 +170,9 @@ namespace LoogaSoft.Terrain.Editor
             bool rediscover = now >= _nextDiscovery;
             if (rediscover)
             {
-                _controllers = Object.FindObjectsByType<LoogaWorldController>(FindObjectsSortMode.None)
+                _controllers = LoogaSoft.Instancing.UnityObjects.FindAll<LoogaWorldController>()
                     .Where(c => c.isActiveAndEnabled && c.RenderVegetation && c.PreviewVegetationInEditor).ToArray();
-                _interests = Object.FindObjectsByType<VegetationInterest>(FindObjectsSortMode.None);
+                _interests = LoogaSoft.Instancing.UnityObjects.FindAll<VegetationInterest>();
                 _nextDiscovery = now + 1;
             }
             _pauseReason = null;
@@ -380,41 +380,50 @@ namespace LoogaSoft.Terrain.Editor
         // domain. Native foliage on all terrains made the editor slow for seconds after each script reload.
         private static void OnBeforeAssemblyReload()
         {
-            var values = new List<int>();
+            // Pairs of the terrain's entity ID value and its native foliage state, as text.
+            var values = new System.Text.StringBuilder();
             foreach (TerrainVegetationProvider provider in Providers)
             {
                 if (provider && provider.EndEditorPreviewForReload(out bool nativeState))
                 {
-                    values.Add(provider.GetComponent<UnityEngine.Terrain>().GetInstanceID());
-                    values.Add(nativeState ? 1 : 0);
+                    AppendHiddenFoliage(values, provider.GetComponent<UnityEngine.Terrain>().GetEntityId(), nativeState);
                 }
             }
             // Terrains that this domain did not give back yet stay hidden too.
-            foreach (KeyValuePair<int, bool> hidden in HiddenFoliage)
+            foreach (KeyValuePair<EntityId, bool> hidden in HiddenFoliage)
             {
-                values.Add(hidden.Key);
-                values.Add(hidden.Value ? 1 : 0);
+                AppendHiddenFoliage(values, hidden.Key, hidden.Value);
             }
             HiddenFoliage.Clear();
-            SessionState.SetIntArray(HiddenFoliageKey, values.ToArray());
+            SessionState.SetString(HiddenFoliageKey, values.ToString());
             Stop();
         }
 
         private static void LoadHiddenFoliage()
         {
-            int[] values = SessionState.GetIntArray(HiddenFoliageKey, Array.Empty<int>());
-            SessionState.EraseIntArray(HiddenFoliageKey);
+            string[] values = SessionState.GetString(HiddenFoliageKey, string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries);
+            SessionState.EraseString(HiddenFoliageKey);
             for (int i = 0; i + 1 < values.Length; i += 2)
             {
-                HiddenFoliage[values[i]] = values[i + 1] != 0;
+                if (ulong.TryParse(values[i], out ulong terrain))
+                {
+                    HiddenFoliage[EntityIdValues.FromValue(terrain)] = values[i + 1] != "0";
+                }
             }
+        }
+
+        private static void AppendHiddenFoliage(System.Text.StringBuilder values, EntityId terrain, bool nativeState)
+        {
+            if (values.Length > 0) values.Append(',');
+            values.Append(EntityIdValues.ToValue(terrain)).Append(',').Append(nativeState ? '1' : '0');
         }
 
         private static void AdoptHiddenFoliage(TerrainVegetationProvider provider)
         {
             if (HiddenFoliage.Count == 0) return;
             var terrain = provider.GetComponent<UnityEngine.Terrain>();
-            if (terrain && HiddenFoliage.Remove(terrain.GetInstanceID(), out bool nativeState))
+            if (terrain && HiddenFoliage.Remove(terrain.GetEntityId(), out bool nativeState))
             {
                 provider.AdoptHiddenNativeFoliage(nativeState);
             }
@@ -425,13 +434,13 @@ namespace LoogaSoft.Terrain.Editor
         private static void RestoreHiddenFoliage(bool all)
         {
             if (HiddenFoliage.Count == 0) return;
-            foreach (UnityEngine.Terrain terrain in Object.FindObjectsByType<UnityEngine.Terrain>(FindObjectsSortMode.None))
+            foreach (UnityEngine.Terrain terrain in LoogaSoft.Instancing.UnityObjects.FindAll<UnityEngine.Terrain>())
             {
-                if (!HiddenFoliage.TryGetValue(terrain.GetInstanceID(), out bool nativeState)) continue;
+                if (!HiddenFoliage.TryGetValue(terrain.GetEntityId(), out bool nativeState)) continue;
                 if (!all && terrain.TryGetComponent(out TerrainVegetationProvider provider) &&
                     Providers.Contains(provider)) continue;
                 terrain.drawTreesAndFoliage = nativeState;
-                HiddenFoliage.Remove(terrain.GetInstanceID());
+                HiddenFoliage.Remove(terrain.GetEntityId());
             }
             if (all)
             {
@@ -501,10 +510,10 @@ namespace LoogaSoft.Terrain.Editor
         private static void SetHiddenFoliage(Scene scene, bool restore)
         {
             if (HiddenFoliage.Count == 0) return;
-            foreach (UnityEngine.Terrain terrain in Object.FindObjectsByType<UnityEngine.Terrain>(FindObjectsSortMode.None))
+            foreach (UnityEngine.Terrain terrain in LoogaSoft.Instancing.UnityObjects.FindAll<UnityEngine.Terrain>())
             {
                 if (scene.IsValid() && terrain.gameObject.scene != scene) continue;
-                if (HiddenFoliage.TryGetValue(terrain.GetInstanceID(), out bool nativeState))
+                if (HiddenFoliage.TryGetValue(terrain.GetEntityId(), out bool nativeState))
                 {
                     terrain.drawTreesAndFoliage = restore && nativeState;
                 }

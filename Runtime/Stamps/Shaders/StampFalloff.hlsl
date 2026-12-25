@@ -233,4 +233,42 @@ float StampFalloff(FalloffInput input, float noiseScale)
     return falloff;
 }
 
+// Falloff of the Sink apply mode of height stamps. The edge noise is in metres. It moves the edge everywhere, in both
+// directions and once, so a radial edge moves by the noise value. The FBM and the precise FBM are supported.
+// metresToStampUv is 1 / stamp size in metres. Area shapes use metres directly.
+float SinkFalloff(FalloffInput input, float metresToStampUv)
+{
+    float falloff = 1;
+    if (_FalloffShape != LOOGA_FALLOFF_GLOBAL)
+    {
+        float noise = 0;
+        if (IsFbmNoise(_NoiseType))
+        {
+            float2 noiseUv = _NoiseSpace == LOOGA_NOISE_SPACE_STAMP ? input.stampUv : input.worldNoiseUv;
+            noise = TypedNoiseValue(_NoiseType, noiseUv, _NoiseParams);
+        }
+        if (_FalloffShape == LOOGA_FALLOFF_RANGE)
+        {
+            // RangeFalloff clamps negative noise to 0, so it only moves the edge inward.
+            float2 radii = _FalloffRange * 0.5;
+            float radius = length(input.stampUv - 0.5) + noise * metresToStampUv;
+            falloff = 1.0 - saturate((radius - radii.x) / max(0.001, radii.y - radii.x));
+            if (_UsePaintedArea)
+            {
+                falloff *= PaintedWeight(input.worldNoiseUv);
+            }
+            falloff = EaseFalloff(falloff);
+        }
+        else
+        {
+            falloff = ShapeFalloff(input, LOOGA_IS_AREA_FALLOFF(_FalloffShape) ? noise : noise * metresToStampUv);
+        }
+    }
+    else if (_UsePaintedArea)
+    {
+        falloff = PaintedWeight(input.worldNoiseUv);
+    }
+    return falloff;
+}
+
 #endif

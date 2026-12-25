@@ -13,12 +13,12 @@ namespace LoogaSoft.Terrain.Stamps
     {
         private struct Key : IEquatable<Key>
         {
-            internal int Owner;
-            internal int Terrain;
+            internal EntityId Owner;
+            internal EntityId Terrain;
 
             public bool Equals(Key other) => Owner == other.Owner && Terrain == other.Terrain;
             public override bool Equals(object other) => other is Key key && Equals(key);
-            public override int GetHashCode() => Owner * 397 ^ Terrain;
+            public override int GetHashCode() => Owner.GetHashCode() * 397 ^ Terrain.GetHashCode();
         }
 
         private sealed class Entry
@@ -89,7 +89,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Removes the fields of one owner on the tiles that a world rectangle touches, or on all tiles.</summary>
         internal void Invalidate(UnityEngine.Object owner, Rect? region = null)
         {
-            int id = owner.GetInstanceID();
+            EntityId id = owner.GetEntityId();
             _removed.Clear();
             foreach (KeyValuePair<Key, Entry> pair in _entries)
             {
@@ -117,7 +117,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         private static Key KeyOf(UnityEngine.Object owner, in StampTile tile)
         {
-            return new Key { Owner = owner.GetInstanceID(), Terrain = tile.Terrain.GetInstanceID() };
+            return new Key { Owner = owner.GetEntityId(), Terrain = tile.Terrain.GetEntityId() };
         }
 
         // Removes the least recently used fields until the cache fits the budget.

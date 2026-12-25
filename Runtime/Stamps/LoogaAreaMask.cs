@@ -28,6 +28,7 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private Texture2D _mask;
         [Tooltip("The stamp has no effect inside these closed spline areas.")]
         [SerializeField] private List<LoogaSplineArea> _protectedAreas = new();
+#pragma warning disable 0414 // Only the editor reads them.
         [Tooltip("Distance inside a protected area over which the stamp fades out, in meters.")]
         [SerializeField, Min(0f)] private float _protectedFade = 60f;
         [Tooltip("The protection has no effect inside these closed spline areas.")]
@@ -36,6 +37,7 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField, Min(0f)] private float _openFade = 12f;
         [Tooltip("Size of a texel of the area weights, in meters.")]
         [SerializeField, Range(0.5f, 8f)] private float _texelSize = 2f;
+#pragma warning restore 0414
 
 #if UNITY_EDITOR
         // Seconds between two checks of the areas.

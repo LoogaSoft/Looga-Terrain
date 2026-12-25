@@ -1,0 +1,42 @@
+// Counts the pixels of a sparse screen grid whose opaque depth lies under the ocean level: there the view ray goes
+// through the ocean surface before it reaches the opaque surface. LoogaOceanWaves stops its wave simulation while no
+// camera has such a pixel (OceanVisibility.cs). Ground under the ocean level also counts, so the result is on the safe side.
+#pragma kernel Clear
+#pragma kernel Count
+#pragma target 4.5
+
+Texture2D<float> _Depth;
+RWStructuredBuffer<uint> _Pixels;
+// From the clip space of the depth texture to world space.
+float4x4 _ClipToWorld;
+// xy: size of the depth texture in texels. zw: the texel of each grid cell in this frame.
+int4 _Grid;
+// Texels between the grid points.
+int _Step;
+// World height under which a surface counts.
+float _Level;
+
+groupshared uint GroupPixels;
+
+[numthreads(1, 1, 1)]
+void Clear()
+{
+    _Pixels[0] = 0u;
+}
+
+[numthreads(8, 8, 1)]
+void Count(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
+{
+    if (index == 0u) GroupPixels = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    int2 texel = (int2)id.xy * _Step + _Grid.zw;
+    if (all(texel < _Grid.xy))
+    {
+        float2 ndc = (float2(texel) + 0.5) / float2(_Grid.xy) * 2.0 - 1.0;
+        // Texel row 0 is clip y = 1 (Direct3D viewport).
+        float4 position = mul(_ClipToWorld, float4(ndc.x, -ndc.y, _Depth.Load(int3(texel, 0)), 1.0));
+        if (position.y / position.w < _Level) InterlockedAdd(GroupPixels, 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (index == 0u && GroupPixels != 0u) InterlockedAdd(_Pixels[0], GroupPixels);
+}

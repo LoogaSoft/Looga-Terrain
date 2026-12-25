@@ -53,7 +53,7 @@ namespace LoogaSoft.Terrain.Stamps
         // source first tests a point against this surface.
         private sealed class SourceEdges
         {
-            internal int Mesh;
+            internal EntityId Mesh;
             internal int VertexCount;
             internal int Revision;
             internal Matrix4x4 Transform;
@@ -368,13 +368,13 @@ namespace LoogaSoft.Terrain.Stamps
         {
             if (!_sourceEdges.TryGetValue(source, out SourceEdges cached))
             {
-                cached = new SourceEdges { Mesh = 0 };
+                cached = new SourceEdges { Mesh = EntityId.None };
                 _sourceEdges[source] = cached;
             }
-            if (cached.Mesh != mesh.GetInstanceID() || cached.VertexCount != mesh.vertexCount ||
+            if (cached.Mesh != mesh.GetEntityId() || cached.VertexCount != mesh.vertexCount ||
                 cached.Revision != source.Revision || cached.Transform != localToWorld)
             {
-                cached.Mesh = mesh.GetInstanceID();
+                cached.Mesh = mesh.GetEntityId();
                 cached.VertexCount = mesh.vertexCount;
                 cached.Revision = source.Revision;
                 cached.Transform = localToWorld;

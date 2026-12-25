@@ -41,12 +41,10 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 var surface = AssetDatabase.LoadAssetAtPath<LoogaTerrainSurface>(AssetDatabase.GUIDToAssetPath(guid));
                 if (surface && surface.UpdateBuildVariants())
                 {
+                    // Only the surface: other changed assets of the project can hold unsaved work.
+                    AssetDatabase.SaveAssetIfDirty(surface);
                     changed++;
                 }
-            }
-            if (changed > 0)
-            {
-                AssetDatabase.SaveAssets();
             }
             return changed;
         }

@@ -17,8 +17,10 @@
 
 #if defined(LOOGA_TERRAIN_PATCHES)
 
-#define UNITY_INDIRECT_DRAW_ARGS IndirectDrawIndexedArgs
-#include "UnityIndirect.cginc"
+#if !defined(SHADER_STAGE_COMPUTE)
+    #define UNITY_INDIRECT_DRAW_ARGS IndirectDrawIndexedArgs
+    #include "UnityIndirect.cginc"
+#endif
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/TerrainGeometry.hlsl"
 
 #ifdef SCENESELECTIONPASS
@@ -32,6 +34,7 @@ struct LoogaTerrainAttributes
     uint instance : SV_InstanceID;
 };
 
+#if !defined(SHADER_STAGE_COMPUTE)
 // The vertex of a selected patch, from the heightmap.
 void GetLoogaTerrainVertex(LoogaTerrainAttributes input, out float3 positionWS, out float3 normalWS, out float2 uv)
 {
@@ -40,6 +43,7 @@ void GetLoogaTerrainVertex(LoogaTerrainAttributes input, out float3 positionWS, 
     positionWS = LoogaPosition(uv);
     normalWS = LoogaNormal(uv);
 }
+#endif
 
 // Per-pixel terrain normal from the heightmap, so it does not depend on the patch LOD.
 float3 GetLoogaTerrainNormalWS(float2 uv, float3 vertexNormalWS)
@@ -258,13 +262,16 @@ float3 GetLoogaTerrainNormalWS(float2 uv, float3 vertexNormalWS)
 // Distance that the surface fades use. In footprint mode it is the distance where the reference camera shows a pixel
 // of the same size on the ground. A cached surface page has a texel size but no camera, so it uses the same value.
 // positionRWS is the position relative to the camera.
+float GetLoogaFadeDistanceGrad(float3 positionRWS, float3 dx, float3 dy)
+{
+    float footprint = sqrt(min(dot(dx, dx), dot(dy, dy)));
+    return _LoogaSurfaceFade.x > 0.5 ? footprint * _LoogaSurfaceFade.y : length(positionRWS);
+}
+
 float GetLoogaFadeDistance(float3 positionRWS)
 {
     // The derivatives are read before the branch.
-    float3 dx = ddx(positionRWS);
-    float3 dy = ddy(positionRWS);
-    float footprint = sqrt(min(dot(dx, dx), dot(dy, dy)));
-    return _LoogaSurfaceFade.x > 0.5 ? footprint * _LoogaSurfaceFade.y : length(positionRWS);
+    return GetLoogaFadeDistanceGrad(positionRWS, ddx(positionRWS), ddy(positionRWS));
 }
 
 // The surface input without the curvature. All derivatives are read here, outside the branches of the passes. The
@@ -329,7 +336,15 @@ bool TryGetLoogaCachedSurface(LoogaSurfaceInput input, out LoogaSurfaceOutput su
     float2 uvDy = input.controlDy;
     bool cached = _LoogaVTEnabled != 0 && _LoogaVTShadeDirectly < 0.5 && _LoogaSurfaceFade.x > 0.5
         && _LoogaSurfaceDebug.x < 0.5
-        && input.normalWS.y >= _LoogaVTSampling.y && LoogaVTCanCacheGrad(uvDx, uvDy);
+        && input.normalWS.y >= _LoogaVTSampling.y;
+    bool tilePage = LoogaVTCanCacheGrad(uvDx, uvDy);
+    float closeMip = 0.0;
+    if (!tilePage)
+    {
+        closeMip = LoogaVTCloseMip(uvDx, uvDy);
+        cached = cached && LoogaVTCanReadClose(closeMip);
+        tilePage = closeMip >= 0.0;
+    }
     // One return at the end: FXC reports an early return after a branch as an uninitialized value.
     UNITY_BRANCH
     if (cached)
@@ -337,7 +352,15 @@ bool TryGetLoogaCachedSurface(LoogaSurfaceInput input, out LoogaSurfaceOutput su
         float4 albedo = 0;
         float4 normal = 0;
         float4 cover = 0;
-        cached = LoogaVTReadGrad(input.controlUV, uvDx, uvDy, albedo, normal, cover);
+        UNITY_BRANCH
+        if (tilePage)
+        {
+            cached = LoogaVTReadGrad(input.controlUV, uvDx, uvDy, albedo, normal, cover);
+        }
+        else
+        {
+            cached = LoogaVTReadClose(input.controlUV, uvDx, uvDy, closeMip, albedo, normal, cover);
+        }
         if (cached)
         {
             surface.albedo = (half3)albedo.rgb;
@@ -452,6 +475,7 @@ struct LoogaTerrainVaryings
     UNITY_VERTEX_OUTPUT_STEREO
 };
 
+#if !defined(SHADER_STAGE_COMPUTE)
 LoogaTerrainVaryings LoogaTerrainLitVertex(LoogaTerrainAttributes input)
 {
     LoogaTerrainVaryings output = (LoogaTerrainVaryings)0;
@@ -484,6 +508,7 @@ LoogaTerrainVaryings LoogaTerrainLitVertex(LoogaTerrainAttributes input)
     #endif
     return output;
 }
+#endif
 
 // Replaces the shading inputs with an unlit debug colour. The colour goes to emission, so lighting does not change it.
 void ApplyLoogaTerrainDebug(LoogaSurfaceOutput surface, inout half3 albedo, inout half metallic, inout half smoothness,
@@ -522,31 +547,10 @@ void ApplyLoogaShoreWetness(float3 positionWS, inout LoogaSurfaceOutput surface)
 
 #if defined(LOOGA_TERRAIN_GBUFFER)
 
-LoogaGBufferOutput LoogaTerrainGBufferFragment(LoogaTerrainVaryings input)
+// The G-buffer values of an evaluated surface: the end of the G-buffer fragment and of the compute ground shading
+// (LoogaGroundShade.compute). It reads positionCS, positionWS and the baked light inputs of the varyings.
+LoogaGBufferOutput PackLoogaTerrainGBuffer(LoogaTerrainVaryings input, LoogaSurfaceOutput surface)
 {
-    UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
-    #ifdef LOOGA_TERRAIN_HAS_HOLES
-        ClipLoogaTerrainHoles(input.uv);
-    #endif
-    #if defined(LOOGA_TERRAIN_MESH)
-        ClipLoogaTerrainCover(input.positionWS, input.cover);
-    #endif
-
-    float3 terrainNormalWS = GetLoogaTerrainNormalWS(input.uv, input.normalWS);
-    LoogaSurfaceInput surfaceInput = GetLoogaTerrainSurfaceInputBase(input.positionWS, input.positionRWS,
-        terrainNormalWS, input.uv);
-    LoogaSurfaceOutput surface = (LoogaSurfaceOutput)0;
-    bool cached = false;
-    #if defined(LOOGA_TERRAIN_PATCHES)
-        cached = TryGetLoogaCachedSurface(surfaceInput, surface);
-    #endif
-    UNITY_BRANCH
-    if (!cached)
-    {
-        AddLoogaTerrainSurfaceCurvature(surfaceInput);
-        surface = EvaluateLoogaTerrainSurface(surfaceInput);
-    }
-
     ApplyLoogaShoreWetness(input.positionWS, surface);
     half3 albedo = surface.albedo;
     half3 normalWS = surface.normalWS;
@@ -577,6 +581,62 @@ LoogaGBufferOutput LoogaTerrainGBufferFragment(LoogaTerrainVaryings input)
     FillLoogaGBufferExtraOutputs(output, input.positionCS.z, shadowMask);
     return output;
 }
+
+// Compute ground shading (TerrainGroundShading.cs): the G-buffer draw only marks a pixel that no cached page serves, and
+// LoogaGroundShade.compute writes its values after the draw. GBuffer0 alpha gets a value that no material flags have
+// (LOOGA_GROUND_MARK), GBuffer1 red the slot of the tile.
+#if defined(LOOGA_TERRAIN_PATCHES) && !defined(LOOGA_TERRAIN_BATCHED) && !defined(SHADER_STAGE_COMPUTE)
+    #define LOOGA_TERRAIN_COMPUTE_GROUND 1
+#endif
+#if defined(LOOGA_TERRAIN_COMPUTE_GROUND)
+#include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaGroundMark.hlsl"
+// Global: 1 only in the G-buffer pass of a camera whose compute pass follows.
+int _LoogaGroundMarks;
+// Per tile: 0 = the tile shades in the draw.
+int _LoogaGroundSlot;
+
+LoogaGBufferOutput MarkLoogaGround(float depth)
+{
+    LoogaGBufferOutput output = (LoogaGBufferOutput)0;
+    output.GBuffer0 = half4(0.0h, 0.0h, 0.0h, LOOGA_GROUND_MARK / 255.0);
+    output.GBuffer1 = half4(_LoogaGroundSlot / 255.0, 0.0h, 0.0h, 0.0h);
+    FillLoogaGBufferExtraOutputs(output, depth, half4(1.0h, 1.0h, 1.0h, 1.0h));
+    return output;
+}
+#endif
+
+#if !defined(SHADER_STAGE_COMPUTE)
+LoogaGBufferOutput LoogaTerrainGBufferFragment(LoogaTerrainVaryings input)
+{
+    UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+    #ifdef LOOGA_TERRAIN_HAS_HOLES
+        ClipLoogaTerrainHoles(input.uv);
+    #endif
+    #if defined(LOOGA_TERRAIN_MESH)
+        ClipLoogaTerrainCover(input.positionWS, input.cover);
+    #endif
+
+    float3 terrainNormalWS = GetLoogaTerrainNormalWS(input.uv, input.normalWS);
+    LoogaSurfaceInput surfaceInput = GetLoogaTerrainSurfaceInputBase(input.positionWS, input.positionRWS,
+        terrainNormalWS, input.uv);
+    LoogaSurfaceOutput surface = (LoogaSurfaceOutput)0;
+    bool cached = false;
+    #if defined(LOOGA_TERRAIN_PATCHES)
+        cached = TryGetLoogaCachedSurface(surfaceInput, surface);
+    #endif
+    #if defined(LOOGA_TERRAIN_COMPUTE_GROUND)
+        UNITY_BRANCH
+        if (!cached && _LoogaGroundMarks != 0 && _LoogaGroundSlot != 0) return MarkLoogaGround(input.positionCS.z);
+    #endif
+    UNITY_BRANCH
+    if (!cached)
+    {
+        AddLoogaTerrainSurfaceCurvature(surfaceInput);
+        surface = EvaluateLoogaTerrainSurface(surfaceInput);
+    }
+    return PackLoogaTerrainGBuffer(input, surface);
+}
+#endif
 
 #endif
 

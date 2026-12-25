@@ -40,7 +40,7 @@ namespace LoogaSoft.Terrain.Water
         private static readonly List<UnityEngine.Terrain> Terrains = new();
         // The colliders that can stop the water in the area of a refresh, and the texels in their bounds.
         private static readonly Collider[] Candidates = new Collider[2048];
-        private static readonly HashSet<int> CandidateIds = new();
+        private static readonly HashSet<EntityId> CandidateIds = new();
         private static readonly List<int> Indices = new();
 
         private int _width;
@@ -352,7 +352,7 @@ namespace LoogaSoft.Terrain.Water
                 Collider collider = Candidates[candidate];
                 if (!collider || collider is TerrainCollider ||
                     (collider.attachedRigidbody && !collider.attachedRigidbody.isKinematic)) continue;
-                CandidateIds.Add(collider.GetInstanceID());
+                CandidateIds.Add(collider.GetEntityId());
                 Bounds bounds = collider.bounds;
                 int fromColumn = Mathf.Max(minColumn, Mathf.FloorToInt((bounds.min.x - _origin.x) / _texel));
                 int toColumn = Mathf.Min(maxColumn, Mathf.FloorToInt((bounds.max.x - _origin.x) / _texel));
@@ -393,8 +393,12 @@ namespace LoogaSoft.Terrain.Water
                 {
                     for (int hit = 0; hit < ObstacleHits; hit++)
                     {
-                        int instance = results[command * ObstacleHits + hit].instanceID;
-                        if (instance == 0) break;
+#if UNITY_6000_7_OR_NEWER
+                        EntityId instance = results[command * ObstacleHits + hit].entityId;
+#else
+                        EntityId instance = results[command * ObstacleHits + hit].instanceID;
+#endif
+                        if (instance == EntityId.None) break;
                         if (!CandidateIds.Contains(instance)) continue;
                         _dry[Indices[command]] = true;
                         _obstacle[Indices[command]] = true;

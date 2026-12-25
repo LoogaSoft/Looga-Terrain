@@ -28,7 +28,7 @@ namespace LoogaSoft.Terrain
                 {
                     TerrainData data = renderer.Source.terrainData;
                     signature = unchecked(signature * 31 + (renderer.SupportsSurfaceBatching ? 1 : 0));
-                    signature = unchecked(signature * 31 + renderer.ActiveSurfaceMaterial.GetInstanceID());
+                    signature = unchecked(signature * 31 + renderer.ActiveSurfaceMaterial.GetEntityId().GetHashCode());
                     signature = unchecked(signature * 31 + renderer.gameObject.layer);
                     signature = unchecked(signature * 31 + data.heightmapResolution);
                     signature = unchecked(signature * 31 + data.holesResolution);

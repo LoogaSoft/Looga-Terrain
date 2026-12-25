@@ -20,6 +20,19 @@ namespace LoogaSoft.Terrain.Stamps
         private Texture _weightNoiseTexture;
         private Texture _weight2NoiseTexture;
         private Rect? _changedRegion;
+        // True after the owner supplied the texture. Unity keeps private fields over a script reload, but not in a scene.
+        private bool _hasFalloff;
+        private bool _hasWeightNoise;
+        private bool _hasWeight2Noise;
+
+        /// <summary>
+        /// True when a supplied falloff or noise texture is destroyed and its owner did not set it to null. The stamp then
+        /// uses its serialized texture, which can be out of date.
+        /// </summary>
+        internal bool LostTexture => (_hasFalloff && !_falloffTexture) || (_hasWeightNoise && !_weightNoiseTexture) ||
+            (_hasWeight2Noise && !_weight2NoiseTexture);
+
+        private bool SuppliesTexture => _heightTexture || _falloffTexture || _weightNoiseTexture || _weight2NoiseTexture;
 
         /// <summary>Height texture, 0 = bottom and 1 = top of the stamp. Null keeps the stamp texture.</summary>
         public Texture HeightTexture => _heightTexture;
@@ -41,6 +54,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             _heightTexture = heightTexture;
             _falloffTexture = falloffTexture;
+            _hasFalloff = falloffTexture;
             MarkStampChanged();
         }
 
@@ -56,6 +70,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             _heightTexture = heightTexture;
             _falloffTexture = falloffTexture;
+            _hasFalloff = falloffTexture;
             MarkChanged(changedRegion);
         }
 
@@ -70,6 +85,7 @@ namespace LoogaSoft.Terrain.Stamps
         public void SetFalloffTexture(Texture falloffTexture, Rect? changedRegion = null)
         {
             _falloffTexture = falloffTexture;
+            _hasFalloff = falloffTexture;
             MarkChanged(changedRegion);
         }
 
@@ -84,10 +100,12 @@ namespace LoogaSoft.Terrain.Stamps
             if (second)
             {
                 _weight2NoiseTexture = texture;
+                _hasWeight2Noise = texture;
             }
             else
             {
                 _weightNoiseTexture = texture;
+                _hasWeightNoise = texture;
             }
             MarkChanged(changedRegion);
         }
@@ -144,7 +162,43 @@ namespace LoogaSoft.Terrain.Stamps
         {
             if (!TryGetActive(stamp, out LoogaStampTextureSource source)) return false;
             if (stamp is LoogaHeightStamp height && !height.Texture && !source._heightTexture) return true;
-            StampFalloff falloff = stamp switch
+            StampFalloff falloff = FalloffOf(stamp);
+            if (falloff != null && falloff.Shape == FalloffShape.Texture && !falloff.Texture && !source._falloffTexture)
+            {
+                return true;
+            }
+            (StampWeightNoise first, StampWeightNoise second) = NoisesOf(stamp);
+            return WaitsForNoise(first, source._weightNoiseTexture) ||
+                WaitsForNoise(second, source._weight2NoiseTexture);
+        }
+
+        /// <summary>
+        /// True when a write now does not show the texture of the source: the stamp waits, its source lost a texture, or the
+        /// stamp uses its serialized texture because its source supplied none since the scene load.
+        /// </summary>
+        internal static bool LacksTexture(Component stamp)
+        {
+            if (!stamp.TryGetComponent(out LoogaStampTextureSource source)) return false;
+            return source.LostTexture || Waits(stamp) ||
+                (source.isActiveAndEnabled && !source.SuppliesTexture && UsesSerializedTexture(stamp));
+        }
+
+        private static bool UsesSerializedTexture(Component stamp)
+        {
+            StampFalloff falloff = FalloffOf(stamp);
+            if (falloff != null && falloff.Shape == FalloffShape.Texture && falloff.Texture) return true;
+            (StampWeightNoise first, StampWeightNoise second) = NoisesOf(stamp);
+            return UsesSerializedNoise(first) || UsesSerializedNoise(second);
+        }
+
+        private static bool UsesSerializedNoise(StampWeightNoise noise)
+        {
+            return noise != null && noise.Type == StampNoiseType.Texture && noise.Texture;
+        }
+
+        private static StampFalloff FalloffOf(Component stamp)
+        {
+            return stamp switch
             {
                 LoogaHeightStamp s => s.Falloff,
                 LoogaTextureStamp s => s.Falloff,
@@ -153,19 +207,17 @@ namespace LoogaSoft.Terrain.Stamps
                 LoogaDetailStamp s => s.Falloff,
                 _ => null
             };
-            if (falloff != null && falloff.Shape == FalloffShape.Texture && !falloff.Texture && !source._falloffTexture)
-            {
-                return true;
-            }
-            (StampWeightNoise first, StampWeightNoise second) = stamp switch
+        }
+
+        private static (StampWeightNoise first, StampWeightNoise second) NoisesOf(Component stamp)
+        {
+            return stamp switch
             {
                 LoogaObjectStamp s => (s.WeightNoise, s.Weight2Noise),
                 LoogaDetailStamp s => (s.WeightNoise, s.Weight2Noise),
                 LoogaClearStamp s => (s.WeightNoise, s.Weight2Noise),
                 _ => (null, null)
             };
-            return WaitsForNoise(first, source._weightNoiseTexture) ||
-                WaitsForNoise(second, source._weight2NoiseTexture);
         }
 
         private static bool WaitsForNoise(StampWeightNoise noise, Texture supplied)

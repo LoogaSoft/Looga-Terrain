@@ -137,7 +137,6 @@ Shader "Looga/Road"
             #pragma shader_feature_local_fragment _ _PATCHES
             #pragma shader_feature_local_fragment _ _ROAD_WEAR
             #pragma shader_feature_local_fragment _ _GROUND_TERRAIN
-            #pragma multi_compile_fragment _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile _ EVALUATE_SH_MIXED EVALUATE_SH_VERTEX
             #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
             #pragma multi_compile _ SHADOWS_SHADOWMASK

@@ -735,9 +735,9 @@ namespace LoogaSoft.Terrain.Geology
         [Serializable]
         private struct ReloadState
         {
-            public int Output;
-            public int[] Renderers;
-            public int[] Terrains;
+            public ulong Output;
+            public ulong[] Renderers;
+            public ulong[] Terrains;
             public bool HasRegion;
             public Rect Region;
             public Bounds Bounds;
@@ -755,7 +755,7 @@ namespace LoogaSoft.Terrain.Geology
             public float ChunkMilliseconds;
         }
 
-        private string ReloadKey => "LoogaSoft.Terrain.RockFace." + GetInstanceID();
+        private string ReloadKey => "LoogaSoft.Terrain.RockFace." + GetEntityId();
 
         // Returns false when the meshes are old and must be released.
         private bool StoreForReload()
@@ -763,16 +763,16 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
             // The virtual geometry scene ends with the domain, so such a face loads again after the reload.
             if (_staleAtReload || _virtual.Active) return false;
-            var renderers = new int[_groundRenderers.Count];
-            var terrains = new int[_groundRenderers.Count];
+            var renderers = new ulong[_groundRenderers.Count];
+            var terrains = new ulong[_groundRenderers.Count];
             for (int index = 0; index < _groundRenderers.Count; index++)
             {
                 (UnityEngine.Terrain terrain, MeshRenderer renderer) = _groundRenderers[index];
-                renderers[index] = renderer ? renderer.GetInstanceID() : 0;
-                terrains[index] = terrain ? terrain.GetInstanceID() : 0;
+                renderers[index] = GeneratedReloadHandover.Id(renderer);
+                terrains[index] = GeneratedReloadHandover.Id(terrain);
             }
             ReloadState state = CurrentState();
-            state.Output = _output ? _output.GetInstanceID() : 0;
+            state.Output = GeneratedReloadHandover.Id(_output);
             state.Renderers = renderers;
             state.Terrains = terrains;
             GeneratedReloadHandover.Store(ReloadKey, state);

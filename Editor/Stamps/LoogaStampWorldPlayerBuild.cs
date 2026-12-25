@@ -16,7 +16,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
     /// An asset save without a scene save, for example the save at the start of a build or a save of a scene that has
     /// no changes, writes the old CPU copies. After an editor start the CPU copies hold the saved files, so such a save
     /// can keep an old result for any number of builds (Kubera World 2026-11-15: rock and scree patches of the live
-    /// cliffs were missing in the player). This step stops the build while a stamp world updates, then waits for the
+    /// cliffs were missing in the player). This step stops the build while a stamp world updates, or while an area shows
+    /// stamps without the textures of their sources. It saves nothing in that case. Otherwise it waits for the
     /// placements, copies the heights and the alphamaps to the CPU and saves the terrain data of each world.
     /// </remarks>
     internal sealed class LoogaStampWorldPlayerBuild : IPreprocessBuildWithReport
@@ -26,16 +27,26 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
         public void OnPreprocessBuild(BuildReport report)
         {
-            LoogaStampWorld[] worlds = Object.FindObjectsByType<LoogaStampWorld>(FindObjectsSortMode.None);
-            var updating = new List<string>();
+            LoogaStampWorld[] worlds = LoogaSoft.Instancing.UnityObjects.FindAll<LoogaStampWorld>();
+            var problems = new List<string>();
             foreach (LoogaStampWorld world in worlds)
             {
-                if (world.IsUpdating) updating.Add(world.name);
+                if (world.HasMissedSources)
+                {
+                    string stamp = world.MissedSourceName;
+                    problems.Add(world.name + (stamp == null
+                        ? " must write an area again whose stamps had no source texture"
+                        : " has ground without the source texture of the stamp " + stamp));
+                }
+                else if (world.IsUpdating || world.HasRequestedUpdate)
+                {
+                    problems.Add(world.name + " still updates");
+                }
             }
-            if (updating.Count > 0)
+            if (problems.Count > 0)
             {
-                throw new BuildFailedException("[Looga Terrain] The stamp worlds " + string.Join(", ", updating) +
-                    " still update. Start the build again when they are idle.");
+                throw new BuildFailedException("[Looga Terrain] The ground is not complete: " +
+                    string.Join(", ", problems) + ". Start the build again when the stamp worlds are idle.");
             }
 
             int saved = 0;
@@ -45,21 +56,33 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 world.WaitForPendingHeights();
                 world.SynchronizeHeights();
                 world.SynchronizeTextures();
-                foreach (UnityEngine.Terrain terrain in world.Terrains)
+            }
+            // The files import in one refresh at the end, not one refresh for each file.
+            AssetDatabase.StartAssetEditing();
+            try
+            {
+                foreach (LoogaStampWorld world in worlds)
                 {
-                    if (!terrain) continue;
-                    // Packed storage: the asset of the texture layers ships, so it must hold the last write.
-                    if (terrain.TryGetComponent(out LoogaTerrainSurfaceBinding binding) && binding.ControlMaps &&
-                        EditorUtility.IsDirty(binding.ControlMaps))
+                    foreach (UnityEngine.Terrain terrain in world.Terrains)
                     {
-                        AssetDatabase.SaveAssetIfDirty(binding.ControlMaps);
+                        if (!terrain) continue;
+                        // Packed storage: the asset of the texture layers ships, so it must hold the last write.
+                        if (terrain.TryGetComponent(out LoogaTerrainSurfaceBinding binding) && binding.ControlMaps &&
+                            EditorUtility.IsDirty(binding.ControlMaps))
+                        {
+                            AssetDatabase.SaveAssetIfDirty(binding.ControlMaps);
+                            saved++;
+                        }
+                        if (!terrain.terrainData || !EditorUtility.IsDirty(terrain.terrainData)) continue;
+
+                        AssetDatabase.SaveAssetIfDirty(terrain.terrainData);
                         saved++;
                     }
-                    if (!terrain.terrainData || !EditorUtility.IsDirty(terrain.terrainData)) continue;
-
-                    AssetDatabase.SaveAssetIfDirty(terrain.terrainData);
-                    saved++;
                 }
+            }
+            finally
+            {
+                AssetDatabase.StopAssetEditing();
             }
             if (saved > 0)
             {

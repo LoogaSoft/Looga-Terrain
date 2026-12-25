@@ -88,7 +88,9 @@ namespace LoogaSoft.Terrain.Geology
         private RockKitOutput _kitOutput;
         private readonly List<MeshRenderer> _groundRenderers = new();
         // Not kept over a script reload, so a build queued before the reload does not block new builds.
+#pragma warning disable 0414 // Only the editor reads it.
         [System.NonSerialized] private bool _buildQueued;
+#pragma warning restore 0414
         // True from a cache load until the next editor update. OnValidate of the load then queues no build.
         [System.NonSerialized] private bool _loadedFromCache;
         // World XZ area that the last build read, for cave shape and ground changes.
@@ -659,7 +661,7 @@ namespace LoogaSoft.Terrain.Geology
         }
         #endregion
 
-        private string ReloadKey => "LoogaSoft.Terrain.CliffWall." + GetInstanceID();
+        private string ReloadKey => "LoogaSoft.Terrain.CliffWall." + GetEntityId();
 
         // Stores the output for the next domain. Returns false when the wall must build after the reload. The kit style
         // loads its cache file instead.

@@ -105,7 +105,9 @@ namespace LoogaSoft.Terrain.Stamps
 
         [SerializeField] private List<Variant> _variants = new() { new Variant("Variant", 1f, Array.Empty<Value>()) };
 
+#pragma warning disable 0414 // Only the editor reads it.
         private bool _rewriteQueued;
+#pragma warning restore 0414
         // Reused by Build, so a placement write makes no new lists after the first.
         private readonly List<string> _marked = new();
         private readonly List<Variant> _active = new();

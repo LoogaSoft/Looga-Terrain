@@ -253,16 +253,26 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         }
 
         // Saves the changed terrain data of the world. Returns true when there was one.
+        // The files import in one refresh at the end. Outside an asset editing block, each save started its own import
+        // refresh (Kubera World 2026-12-13: 47 refreshes of 1.4 to 7.2 s after one scene save).
         private static bool SaveTerrains(LoogaStampWorld world)
         {
             bool saved = false;
-            foreach (UnityEngine.Terrain terrain in world.Terrains)
+            AssetDatabase.StartAssetEditing();
+            try
             {
-                if (!terrain || !terrain.terrainData || !IsTerrainDirty(terrain)) continue;
-                AssetDatabase.SaveAssetIfDirty(terrain.terrainData);
-                LoogaControlMaps maps = ControlMapsOf(terrain);
-                if (maps) AssetDatabase.SaveAssetIfDirty(maps);
-                saved = true;
+                foreach (UnityEngine.Terrain terrain in world.Terrains)
+                {
+                    if (!terrain || !terrain.terrainData || !IsTerrainDirty(terrain)) continue;
+                    AssetDatabase.SaveAssetIfDirty(terrain.terrainData);
+                    LoogaControlMaps maps = ControlMapsOf(terrain);
+                    if (maps) AssetDatabase.SaveAssetIfDirty(maps);
+                    saved = true;
+                }
+            }
+            finally
+            {
+                AssetDatabase.StopAssetEditing();
             }
             return saved;
         }

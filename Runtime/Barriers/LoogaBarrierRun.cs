@@ -805,7 +805,7 @@ namespace LoogaSoft.Terrain.Barriers
         private void SubscribeWorlds()
         {
             UnsubscribeWorlds();
-            _worlds.AddRange(FindObjectsByType<LoogaStampWorld>(FindObjectsSortMode.None));
+            _worlds.AddRange(LoogaSoft.Instancing.UnityObjects.FindAll<LoogaStampWorld>());
             foreach (LoogaStampWorld world in _worlds)
             {
                 world.UpdateSettled += OnTerrainSettled;

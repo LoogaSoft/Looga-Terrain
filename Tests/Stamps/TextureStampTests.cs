@@ -200,6 +200,32 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(Evaluate(), Is.EqualTo(before));
         }
 
+        // After a scene load the source is empty and the stamp shows its saved texture. Such ground must not count as complete.
+        [Test]
+        public void SavedFalloffCountsAsMissedUntilTheSourceSuppliesOne()
+        {
+            LoogaTextureStamp stamp = AddStamp(1, 1f, FalloffShape.Texture);
+            stamp.Falloff.SetTexture(Texture2D.whiteTexture, 0, new Vector2(1f, 0f), 0f, 1f, Vector2.zero);
+            Assert.That(LoogaStampTextureSource.LacksTexture(stamp), Is.False, "Stamp without a source");
+            var source = stamp.gameObject.AddComponent<LoogaStampTextureSource>();
+            Assert.That(LoogaStampTextureSource.Waits(stamp), Is.False, "The stamp stays in the evaluation");
+            Assert.That(LoogaStampTextureSource.LacksTexture(stamp), Is.True, "Empty source");
+            source.SetFalloffTexture(Texture2D.blackTexture);
+            Assert.That(LoogaStampTextureSource.LacksTexture(stamp), Is.False, "Supplied texture");
+            source.SetFalloffTexture(null);
+            source.enabled = false;
+            Assert.That(LoogaStampTextureSource.LacksTexture(stamp), Is.False, "Disabled source");
+        }
+
+        [Test]
+        public void IncompleteTerrainAssetsAreNotSaved()
+        {
+            var incomplete = new System.Collections.Generic.HashSet<string> { "Assets/Tile.asset" };
+            string[] kept = LoogaSoft.Terrain.Stamps.Editor.LoogaStampIncompleteSaves.Filter(
+                new[] { "Assets/A.unity", "Assets/Tile.asset", "Assets/B.mat" }, incomplete);
+            Assert.That(kept, Is.EqualTo(new[] { "Assets/A.unity", "Assets/B.mat" }));
+        }
+
         // A falloff change with a region reports the region once and does not mark the whole stamp as changed.
         [Test]
         public void SourceFalloffRegionIsReportedOnce()

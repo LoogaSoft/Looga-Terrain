@@ -330,7 +330,9 @@ Shader "Looga/Water"
         {
             Name "WaterDepth"
             Tags { "LightMode"="LoogaWaterDepth" }
-            ColorMask 0
+            // Red: the calm depth of the merged draw (LoogaWaterReflectionFeature). The other draws bind no color target.
+            ColorMask R
+            Blend SrcAlpha OneMinusSrcAlpha
             ZWrite On
             ZTest LEqual
             Cull Back

@@ -172,10 +172,12 @@ namespace LoogaSoft.Terrain.Roads
 
         [Tooltip("Road knots that keep their position on the pad.")]
         [SerializeField] private List<RoadLink> _roadLinks = new();
+#pragma warning disable 0414 // Only the editor reads it.
         [Tooltip("Road knots past each end of a link that move part of the way with the pad. " +
                  "0 moves only the linked knots.")]
         [Range(0, 6)]
         [SerializeField] private int _easeKnots = 2;
+#pragma warning restore 0414
         [Tooltip("Pads with the same level group share one level, for example the terraces of one site. Auto level " +
                  "sets every pad of the group to the median ground under all of them. Empty levels the pad alone.")]
         [SerializeField] private string _levelGroup = "";

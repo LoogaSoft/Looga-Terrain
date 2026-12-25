@@ -47,7 +47,7 @@ namespace LoogaSoft.Terrain.Water
         private readonly List<LoogaWaterFall> _generatedFalls = new();
         private readonly List<LoogaWaterFall> _shownFalls = new();
         // Flow inputs of each body at the last notification, by instance ID.
-        private readonly Dictionary<int, Hash128> _bodyFlows = new();
+        private readonly Dictionary<EntityId, Hash128> _bodyFlows = new();
         private Hash128 _solvedInputs;
         private bool _isSolved;
         private bool _solveQueued;
@@ -264,7 +264,7 @@ namespace LoogaSoft.Terrain.Water
             hash.Append(_bodies.Count);
             foreach (LoogaWaterBody body in _bodies)
             {
-                hash.Append(body.GetInstanceID());
+                hash.Append(LoogaSoft.Instancing.EntityIdValues.ToValue(body));
                 hash.Append(body.Revision);
                 Matrix4x4 bodyMatrix = body.transform.localToWorldMatrix;
                 hash.Append(ref bodyMatrix);
@@ -308,7 +308,7 @@ namespace LoogaSoft.Terrain.Water
             foreach (LoogaWaterBody body in _bodies)
             {
                 Hash128 flow = GetBodyFlow(body);
-                int id = body.GetInstanceID();
+                EntityId id = body.GetEntityId();
                 // The data of the last flow write from this network is exact: in edit mode a body can write its flow
                 // from an older solve (BuildGraph). A body that built before this network was enabled, for example
                 // after a script reload, has no network flow, whatever the stored state says. A body that loaded its
@@ -352,27 +352,27 @@ namespace LoogaSoft.Terrain.Water
         /// </summary>
         internal bool TryGetBodyFlow(LoogaWaterBody body, out Hash128 flow)
         {
-            return _bodyFlows.TryGetValue(body.GetInstanceID(), out flow);
+            return _bodyFlows.TryGetValue(body.GetEntityId(), out flow);
         }
 
-        private string ReloadKey => "LoogaSoft.Terrain.WaterNetwork." + GetInstanceID();
+        private string ReloadKey => "LoogaSoft.Terrain.WaterNetwork." + GetEntityId();
 
         // The flow inputs that the bodies had at the last notification. After a script reload, the bodies take their
         // meshes back with that flow, so only the bodies whose network data changed build their flow again.
         [Serializable]
         private sealed class ReloadState
         {
-            public int[] Ids;
+            public ulong[] Ids;
             public string[] Flows;
         }
 
         private void StoreReloadState()
         {
-            var state = new ReloadState { Ids = new int[_bodyFlows.Count], Flows = new string[_bodyFlows.Count] };
+            var state = new ReloadState { Ids = new ulong[_bodyFlows.Count], Flows = new string[_bodyFlows.Count] };
             int index = 0;
-            foreach (KeyValuePair<int, Hash128> pair in _bodyFlows)
+            foreach (KeyValuePair<EntityId, Hash128> pair in _bodyFlows)
             {
-                state.Ids[index] = pair.Key;
+                state.Ids[index] = LoogaSoft.Instancing.EntityIdValues.ToValue(pair.Key);
                 state.Flows[index++] = pair.Value.ToString();
             }
             GeneratedReloadHandover.Store(ReloadKey, state);
@@ -384,7 +384,7 @@ namespace LoogaSoft.Terrain.Water
 
             for (int index = 0; index < state.Ids.Length && index < state.Flows.Length; index++)
             {
-                _bodyFlows[state.Ids[index]] = Hash128.Parse(state.Flows[index]);
+                _bodyFlows[LoogaSoft.Instancing.EntityIdValues.FromValue(state.Ids[index])] = Hash128.Parse(state.Flows[index]);
             }
         }
 

@@ -22,7 +22,7 @@ namespace LoogaSoft.Terrain.Editor
         private const float MinimumLostShare = 0.05f;
         private const float MaximumLostShare = 0.95f;
 
-        private static readonly Dictionary<(int, Hash128), Vector4> Measured = new();
+        private static readonly Dictionary<(EntityId, Hash128), Vector4> Measured = new();
 
         /// <summary>
         /// Sets _DetailVariance of the material from its normal map. Materials without these properties stay as they are.
@@ -48,7 +48,7 @@ namespace LoogaSoft.Terrain.Editor
         {
             if (texture == null) return Vector4.zero;
 
-            var key = (texture.GetInstanceID(), texture.imageContentsHash);
+            var key = (texture.GetEntityId(), texture.imageContentsHash);
             if (Measured.TryGetValue(key, out Vector4 value)) return value;
 
             value = MeasureTexture(texture);

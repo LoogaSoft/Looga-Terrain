@@ -44,14 +44,17 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int ChunkSizeId = Shader.PropertyToID("_ChunkSize");
 
         [Header("Kit Rocks")]
+#pragma warning disable 0414 // Only the editor reads it.
         [Tooltip("Raise the ground at the rocks of all kit walls and kit formations of the scene.")]
         [SerializeField] private bool _rocks = true;
+#pragma warning restore 0414
         [Tooltip("Walls and formations that get no rise.")]
         [SerializeField] private List<MonoBehaviour> _excluded = new();
         [Tooltip("Height of the raised ground at low rock and at tall rock, in metres.")]
         [SerializeField] private Vector2 _rockHeight = new(0.35f, 1.6f);
         [Tooltip("Distance from the rock where the raised ground meets the terrain, at low rock and at tall rock, in metres.")]
         [SerializeField] private Vector2 _rockWidth = new(2f, 7f);
+#pragma warning disable 0414 // Only the editor reads them.
         [Tooltip("Height of the rock above the ground at which the tall values apply, in metres.")]
         [SerializeField, Min(1f)] private float _tallRock = 25f;
         [Tooltip("Shape of the slope. 1 = straight. Larger = steeper at the rock and flatter at the end.")]
@@ -60,10 +63,13 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField, Range(0f, 1f)] private float _variation = 0.45f;
         [Tooltip("Typical length of the change, in metres.")]
         [SerializeField, Min(1f)] private float _variationSize = 12f;
+#pragma warning restore 0414
 
         [Header("Placed Objects")]
+#pragma warning disable 0414 // Only the editor reads it.
         [Tooltip("Raise the ground around the placements of the object stamps with a Raise Height.")]
         [SerializeField] private bool _objects = true;
+#pragma warning restore 0414
 
         // Area of all chunks of the last build. It tells which terrains have a rise before the first build.
         [SerializeField, HideInInspector] private Rect _area;
@@ -190,23 +196,23 @@ namespace LoogaSoft.Terrain.Stamps
         private sealed class Kept
         {
             public Vector2Int[] Keys;
-            public int[] Textures;
+            public ulong[] Textures;
             // Change that waits for its terrain update. Zero width = none.
             public Rect LateChange;
             public string InputKey;
         }
 
-        private string ReloadKey => "LoogaSoft.Terrain.Stamps.GroundRise." + GetInstanceID();
+        private string ReloadKey => "LoogaSoft.Terrain.Stamps.GroundRise." + GetEntityId();
 
         // The textures go to the next domain. OnDisable then does not destroy them.
         private void StoreForReload()
         {
             var keys = new List<Vector2Int>();
-            var textures = new List<int>();
+            var textures = new List<ulong>();
             foreach (KeyValuePair<Vector2Int, Texture2D> pair in _textures)
             {
                 keys.Add(pair.Key);
-                textures.Add(pair.Value ? pair.Value.GetInstanceID() : 0);
+                textures.Add(GeneratedReloadHandover.Id(pair.Value));
             }
             GeneratedReloadHandover.Store(ReloadKey, new Kept
             {

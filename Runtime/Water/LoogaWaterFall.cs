@@ -286,11 +286,11 @@ namespace LoogaSoft.Terrain.Water
 
         internal void AppendTo(ref Hash128 hash)
         {
-            hash.Append(GetInstanceID());
+            hash.Append(LoogaSoft.Instancing.EntityIdValues.ToValue(this));
             hash.Append((int)_source);
-            hash.Append(_channel ? _channel.GetInstanceID() : 0);
+            hash.Append(LoogaSoft.Instancing.EntityIdValues.ToValue(_channel));
             hash.Append(_splineIndex);
-            hash.Append(_body ? _body.GetInstanceID() : 0);
+            hash.Append(LoogaSoft.Instancing.EntityIdValues.ToValue(_body));
             if (_lip)
             {
                 Matrix4x4 lipMatrix = _lip.transform.localToWorldMatrix;

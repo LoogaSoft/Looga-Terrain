@@ -262,7 +262,15 @@ Shader "Looga/Rock Face"
 
     SubShader
     {
-        Tags { "RenderPipeline"="UniversalPipeline" "RenderType"="Opaque" "Queue"="Geometry" }
+        // Virtual geometry compute shading (VgComputeShading, Resources/LoogaRockFaceVgShade.compute in Looga Terrain):
+        // VgShadeComputeGroup names its switch (VgCameraRenderer.SolidComputeShading). VgShadeOptionalTextures lists the
+        // globals that the compute form reads and that a feature sets only while it is on (a dispatch binds black for an
+        // unset one). VgShadeMaterialValues lists the terrain ground values outside the shader properties
+        // (LoogaTerrainGroundBlock): with _GROUND_TERRAIN on, the compute form binds them from the ground block of the
+        // material (VgMaterialValues). A material without a block has no ground layers and keeps the rock. With _ROCK_UV too,
+        // the compute form binds too many resources (VgShadeMaterialValuesUnsupportedKeywords), so the material draws the
+        // VgResolve pass. Keep the lists in step with the kernel and with Kubera/Rock Face.
+        Tags { "RenderPipeline"="UniversalPipeline" "RenderType"="Opaque" "Queue"="Geometry" "LoogaForwardPass"="TransparentOnly" "VgShadeCompute"="LoogaRockFaceVgShade" "VgShadeComputeGroup"="Solid" "VgShadeMaterialValuesKeyword"="_GROUND_TERRAIN" "VgShadeMaterialValuesUnsupportedKeywords"="_ROCK_UV" "VgShadeMaterialValues"="_GroundControlIndex:2D _GroundControlWeight:2D _GroundTile:Vector _GroundControlPacked:Vector _GroundStochastic:Vector _GroundControlResolution:Float _GroundLayerCount:Float" "VgShadeOptionalTextures"="_LoogaCanopyGround0:2D _LoogaCanopyGround1:2D _LoogaGroundCoverMap:2D _LoogaGroundCoverCanopy:2D _LoogaWorldColorMap:2D _LoogaWorldColorTileIndex:2D _LoogaWorldColorTiles:2DArray _LoogaRadianceLobe0:3D _LoogaRadianceDirection0:3D _LoogaRadianceLobe1:3D _LoogaRadianceDirection1:3D _LoogaSkyVisibilityVolume:3D _LoogaCanopyVisibility0:3D _LoogaCanopyVisibility1:3D" }
 
         HLSLINCLUDE
         #include "Packages/com.loogasoft.loogaterrain/Runtime/Geology/LoogaRockFaceInput.hlsl"
@@ -289,7 +297,6 @@ Shader "Looga/Rock Face"
             #pragma fragment RockGBufferFragment
             #pragma shader_feature_local_fragment _ _GROUND_TERRAIN
             #pragma shader_feature_local _ _ROCK_UV
-            #pragma multi_compile_fragment _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile _ EVALUATE_SH_MIXED EVALUATE_SH_VERTEX
             #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
             #pragma multi_compile _ SHADOWS_SHADOWMASK
@@ -393,12 +400,13 @@ Shader "Looga/Rock Face"
             }
 
             HLSLPROGRAM
+            // DXC: FXC needs one to three minutes for a variant.
+            #pragma use_dxc
             #pragma target 4.5
             #pragma vertex VgResolveVertex
             #pragma fragment RockVgResolveFragment
             #pragma shader_feature_local_fragment _ _GROUND_TERRAIN
             #pragma shader_feature_local_fragment _ _ROCK_UV
-            #pragma multi_compile_fragment _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile_fragment _ EVALUATE_SH_MIXED EVALUATE_SH_VERTEX
             #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
             #pragma multi_compile_fragment _ SHADOWS_SHADOWMASK
@@ -413,6 +421,28 @@ Shader "Looga/Rock Face"
             #define LOOGA_LITE_MATERIAL 1
             #include "Packages/com.loogasoft.loogagraphicspro/Includes/LoogaLightingHelpers.hlsl"
             #include "Packages/com.loogasoft.loogaterrain/Runtime/Geology/LoogaRockFaceVgResolve.hlsl"
+            ENDHLSL
+        }
+
+        // VgShadeCopy writes the compute shading of a virtual geometry bin into the G-buffer
+        // (LoogaFoliageVgShadeCopyPass.hlsl in Looga Graphics Pro): the render state of VgResolve, no material work.
+        Pass
+        {
+            Name "VgShadeCopy"
+            Tags { "LightMode"="VgShadeCopy" }
+            ZWrite Off
+            ZTest Equal
+            Cull Off
+            Stencil
+            {
+                Ref 96
+                Comp Always
+                Pass Replace
+                WriteMask 96
+            }
+
+            HLSLPROGRAM
+            #include_with_pragmas "Packages/com.loogasoft.loogagraphicspro/Shaders/Foliage/LoogaFoliageVgShadeCopyPass.hlsl"
             ENDHLSL
         }
 

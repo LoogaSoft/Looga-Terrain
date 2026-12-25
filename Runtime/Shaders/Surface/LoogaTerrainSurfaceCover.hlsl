@@ -109,26 +109,28 @@ half LoogaGroundCanopySunVisibility(float3 positionWS, float cameraDistance, hal
 {
     half visibility = 1.0h;
     UNITY_BRANCH
-    if (_LoogaGroundCoverSoil.w <= 0 || _LoogaGroundCover.x <= 0 || _LoogaGroundCoverState.x < 0.5 ||
-        (layerStrength <= 0 && bareCover <= 0)) return visibility;
-    float2 coverUV = (positionWS.xz - _LoogaGroundCoverArea.xy) * _LoogaGroundCoverArea.zw;
-    half far = (half)smoothstep(_LoogaGroundCover.y, _LoogaGroundCover.z, cameraDistance);
-    half coverage = 0.0h;
-    UNITY_BRANCH
-    if (layerStrength > 0 && (far < 1.0h || any(farShade > 0)) && all(coverUV >= 0) && all(coverUV <= 1))
+    if (_LoogaGroundCoverSoil.w > 0 && _LoogaGroundCover.x > 0 && _LoogaGroundCoverState.x >= 0.5 &&
+        (layerStrength > 0 || bareCover > 0))
     {
-        coverage = SAMPLE_TEXTURE2D_LOD(_LoogaGroundCoverMap, sampler_LoogaGroundCoverMap, coverUV, 0).r;
-        half groundVisibility;
-        half farVisibility = LoogaFarCanopyVisibility(coverage, farShade, groundVisibility);
-        visibility = lerp(1.0h, lerp(groundVisibility, farVisibility, far), layerStrength);
-    }
-    half bareShare = LoogaBareCoverShare(bareCover, coverage);
-    UNITY_BRANCH
-    if (bareShare > 0 && far > 0 && any(farShade > 0))
-    {
-        half unusedGround;
-        half bareVisibility = lerp(1.0h, LoogaFarCanopyVisibility(bareShare, farShade, unusedGround), far);
-        visibility = min(visibility, bareVisibility);
+        float2 coverUV = (positionWS.xz - _LoogaGroundCoverArea.xy) * _LoogaGroundCoverArea.zw;
+        half far = (half)smoothstep(_LoogaGroundCover.y, _LoogaGroundCover.z, cameraDistance);
+        half coverage = 0.0h;
+        UNITY_BRANCH
+        if (layerStrength > 0 && (far < 1.0h || any(farShade > 0)) && all(coverUV >= 0) && all(coverUV <= 1))
+        {
+            coverage = SAMPLE_TEXTURE2D_LOD(_LoogaGroundCoverMap, sampler_LoogaGroundCoverMap, coverUV, 0).r;
+            half groundVisibility;
+            half farVisibility = LoogaFarCanopyVisibility(coverage, farShade, groundVisibility);
+            visibility = lerp(1.0h, lerp(groundVisibility, farVisibility, far), layerStrength);
+        }
+        half bareShare = LoogaBareCoverShare(bareCover, coverage);
+        UNITY_BRANCH
+        if (bareShare > 0 && far > 0 && any(farShade > 0))
+        {
+            half unusedGround;
+            half bareVisibility = lerp(1.0h, LoogaFarCanopyVisibility(bareShare, farShade, unusedGround), far);
+            visibility = min(visibility, bareVisibility);
+        }
     }
     return visibility;
 }

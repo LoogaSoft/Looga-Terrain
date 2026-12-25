@@ -11,6 +11,9 @@ namespace LoogaSoft.Terrain.Stamps
     /// the upstream area of each cell to its lower neighbours, highest cell first. Every filled cell of a pit or a flat
     /// takes the upstream area of the cell where the pit drains and a fixed high wetness, so a filled pit is one even
     /// wet area. The small slope of the fill would otherwise route the water in straight diagonal lines.
+    /// Standing water below the rim of its basin, for example a lake whose basin spills higher than its surface, ends the
+    /// flow like the grid edge: the ground around it drains down into it, and the basin above the water is not a filled
+    /// flat. Water that reaches its rim, such as a river or a lake that overflows, keeps the flow going.
     /// </summary>
     internal static class TerrainFlow
     {
@@ -21,6 +24,10 @@ namespace LoogaSoft.Terrain.Stamps
         // Wetness index of filled pits and flats: ponding ground. A value from the outlet area would change at tile
         // seams, because each tile sees another part of a large catchment.
         private const float FilledWetness = 14f;
+        // Standard deviation of the smooth upstream area, in metres.
+        private const float SmoothRadius = 6f;
+        // Water whose fill rises more than this over its surface lies below the rim of its basin, in metres.
+        private const float ClosedWaterRise = 0.05f;
 
         /// <summary>
         /// Computes the upstream area and the wetness index of the inner cells of a grid. The inner cells are the grid
@@ -32,9 +39,19 @@ namespace LoogaSoft.Terrain.Stamps
         /// Two half floats for each inner cell, row by row: log10 of the upstream area in square metres, and the
         /// wetness index ln(area per metre of contour / slope tangent).
         /// </param>
-        internal static void Run(NativeArray<float> heights, int size, int apron, float cell, NativeArray<ushort> output)
+        /// <param name="smooth">
+        /// One half float for each inner cell: the log10 area with a Gaussian blur. The blur reads the apron, so it has no
+        /// edge at the border of a tile.
+        /// </param>
+        /// <param name="waterLevels">
+        /// Optional water surface height of each cell in metres, size x size. NaN = no water. Water below the rim of its
+        /// basin ends the flow. The output gives its cells the area of one cell.
+        /// </param>
+        internal static void Run(NativeArray<float> heights, int size, int apron, float cell, NativeArray<ushort> output,
+            NativeArray<ushort> smooth, NativeArray<float> waterLevels = default)
         {
             int count = size * size;
+            bool hasWater = waterLevels.IsCreated && waterLevels.Length == count;
             var filled = new NativeArray<float>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
             var order = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
             var area = new NativeArray<float>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
@@ -42,6 +59,8 @@ namespace LoogaSoft.Terrain.Stamps
             var heap = new NativeArray<ulong>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
             var pits = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
             var outlets = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+            var drains = new NativeArray<byte>(count, Allocator.TempJob);
+            var levels = hasWater ? waterLevels : new NativeArray<float>(1, Allocator.TempJob);
             try
             {
                 new FlowJob
@@ -54,7 +73,11 @@ namespace LoogaSoft.Terrain.Stamps
                     Heap = heap,
                     Pits = pits,
                     Outlets = outlets,
+                    Drains = drains,
+                    WaterLevels = levels,
+                    HasWater = hasWater,
                     Output = output,
+                    Smooth = smooth,
                     Size = size,
                     Apron = apron,
                     Cell = cell
@@ -69,6 +92,8 @@ namespace LoogaSoft.Terrain.Stamps
                 heap.Dispose();
                 pits.Dispose();
                 outlets.Dispose();
+                drains.Dispose();
+                if (!hasWater) levels.Dispose();
             }
         }
 
@@ -85,7 +110,12 @@ namespace LoogaSoft.Terrain.Stamps
             public NativeArray<int> Pits;
             // For a filled cell, the unfilled cell where its pit drains. -1 for other cells.
             public NativeArray<int> Outlets;
+            // 1 for a cell of water below the rim of its basin. The fill starts at these cells too.
+            public NativeArray<byte> Drains;
+            [ReadOnly] public NativeArray<float> WaterLevels;
+            public bool HasWater;
             public NativeArray<ushort> Output;
+            public NativeArray<ushort> Smooth;
             public int Size;
             public int Apron;
             public float Cell;
@@ -95,8 +125,18 @@ namespace LoogaSoft.Terrain.Stamps
             public void Execute()
             {
                 Fill();
+                // Water that the fill raised over its surface lies in a closed basin. It ends the flow: fill again from it.
+                if (HasWater && MarkDrains())
+                {
+                    for (int i = 0; i < Queued.Length; i++)
+                    {
+                        Queued[i] = 0;
+                    }
+                    Fill();
+                }
                 Accumulate();
                 WriteOutput();
+                WriteSmooth();
             }
 
             // Cells leave the queues lowest first, so Order holds the cells in rising filled height. A raised cell can
@@ -112,6 +152,10 @@ namespace LoogaSoft.Terrain.Stamps
                     if (i == 0 || i == last) continue;
                     Seed(i * Size);
                     Seed(i * Size + last);
+                }
+                for (int i = 0; i < Drains.Length; i++)
+                {
+                    if (Drains[i] != 0) Seed(i);
                 }
                 int popped = 0;
                 int pitHead = 0;
@@ -153,6 +197,29 @@ namespace LoogaSoft.Terrain.Stamps
                 }
             }
 
+            // Marks the water cells that the fill raised more than the closed water rise over the water surface.
+            private bool MarkDrains()
+            {
+                bool any = false;
+                for (int i = 0; i < Drains.Length; i++)
+                {
+                    float level = WaterLevels[i];
+                    if (math.isnan(level) || Heights[i] >= level || Filled[i] <= level + ClosedWaterRise) continue;
+                    Drains[i] = 1;
+                    any = true;
+                }
+                return any;
+            }
+
+            // Upstream area that the output gives a cell. A drain keeps the area of one cell, so the water that it
+            // collects does not show as a wet band along the shore.
+            private float OutputArea(int i)
+            {
+                if (Drains[i] != 0) return Cell * Cell;
+                int outlet = Outlets[i];
+                return Area[outlet >= 0 ? outlet : i];
+            }
+
             private void Seed(int i)
             {
                 if (Queued[i] != 0) return;
@@ -178,6 +245,8 @@ namespace LoogaSoft.Terrain.Stamps
                 for (int k = count - 1; k >= 0; k--)
                 {
                     int i = Order[k];
+                    // A drain ends the flow. Its area goes nowhere.
+                    if (Drains[i] != 0) continue;
                     int y = i / Size;
                     int x = i - y * Size;
                     float height = Filled[i];
@@ -219,9 +288,9 @@ namespace LoogaSoft.Terrain.Stamps
                     {
                         int i = (y + Apron) * Size + x + Apron;
                         int outlet = Outlets[i];
-                        float area = Area[outlet >= 0 ? outlet : i];
+                        float area = OutputArea(i);
                         float wetness = FilledWetness;
-                        if (outlet < 0)
+                        if (outlet < 0 && Drains[i] == 0)
                         {
                             float dx = (Heights[i + 1] - Heights[i - 1]) / (2f * Cell);
                             float dz = (Heights[i + Size] - Heights[i - Size]) / (2f * Cell);
@@ -233,6 +302,52 @@ namespace LoogaSoft.Terrain.Stamps
                         Output[o + 1] = (ushort)math.f32tof16(wetness);
                     }
                 }
+            }
+
+            private void WriteSmooth()
+            {
+                int inner = Size - 2 * Apron;
+                float sigma = SmoothRadius / Cell;
+                int reach = math.min((int)math.ceil(3f * sigma), Apron);
+                int width = inner + 2 * reach;
+                var kernel = new NativeArray<float>(2 * reach + 1, Allocator.Temp);
+                float sum = 0f;
+                for (int k = -reach; k <= reach; k++)
+                {
+                    float weight = math.exp(-0.5f * k * k / (sigma * sigma));
+                    kernel[k + reach] = weight;
+                    sum += weight;
+                }
+                // Rows of the inner cells and the blur reach above and below them, blurred along x.
+                var rows = new NativeArray<float>(inner * width, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+                for (int y = 0; y < width; y++)
+                {
+                    int row = (y + Apron - reach) * Size + Apron;
+                    for (int x = 0; x < inner; x++)
+                    {
+                        float value = 0f;
+                        for (int k = -reach; k <= reach; k++)
+                        {
+                            int i = row + x + k;
+                            value += kernel[k + reach] * math.log10(OutputArea(i));
+                        }
+                        rows[y * inner + x] = value / sum;
+                    }
+                }
+                for (int y = 0; y < inner; y++)
+                {
+                    for (int x = 0; x < inner; x++)
+                    {
+                        float value = 0f;
+                        for (int k = 0; k <= 2 * reach; k++)
+                        {
+                            value += kernel[k] * rows[(y + k) * inner + x];
+                        }
+                        Smooth[y * inner + x] = (ushort)math.f32tof16(value / sum);
+                    }
+                }
+                rows.Dispose();
+                kernel.Dispose();
             }
 
             // Sorts by height, then by cell index, so equal heights leave the queue in a fixed order.

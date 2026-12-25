@@ -108,7 +108,9 @@ namespace LoogaSoft.Terrain.Grass
                  "Game view resolution, with its antialiasing. The blades then have the same width in meters in both " +
                  "views, also before the Game view draws. Without this, the minimum width is in the pixels of the " +
                  "Scene view: a small Scene view then shows much wider blades than the Game view. Editor only.")]
+#pragma warning disable 0414 // Only the editor reads it.
         [SerializeField] private bool _sceneViewUsesGameWidths = true;
+#pragma warning restore 0414
         [Tooltip("Render height in pixels that the minimum widths refer to. The minimum widths then have the same size " +
                  "in meters at every resolution, so the field looks the same at 720p, 1440p and 4K. 0 = the pixels " +
                  "of the camera: lower resolutions then show fewer, wider blades.")]

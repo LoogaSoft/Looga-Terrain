@@ -40,8 +40,8 @@ namespace LoogaSoft.Terrain.Geology
         // A ground opening whose rim rises higher than this share of the mesh height shows above a normal sink.
         private const float SafeRimRise = 0.15f;
 
-        private static readonly Dictionary<int, bool> _openSolidCache = new();
-        private static readonly Dictionary<int, Vector4[]> _mainOpeningCache = new();
+        private static readonly Dictionary<EntityId, bool> _openSolidCache = new();
+        private static readonly Dictionary<EntityId, Vector4[]> _mainOpeningCache = new();
 
         #region Analysis
         /// <summary>
@@ -121,7 +121,7 @@ namespace LoogaSoft.Terrain.Geology
         public static bool IsOpenSolid(Mesh mesh)
         {
             if (!mesh) return false;
-            int id = mesh.GetInstanceID();
+            EntityId id = mesh.GetEntityId();
             if (_openSolidCache.TryGetValue(id, out bool cached)) return cached;
             var openings = new List<Opening>();
             int openEdges = FindOpenings(mesh, openings, out int edgeCount);
@@ -152,8 +152,8 @@ namespace LoogaSoft.Terrain.Geology
         {
             if (mesh)
             {
-                _openSolidCache.Remove(mesh.GetInstanceID());
-                _mainOpeningCache.Remove(mesh.GetInstanceID());
+                _openSolidCache.Remove(mesh.GetEntityId());
+                _mainOpeningCache.Remove(mesh.GetEntityId());
             }
         }
 
@@ -161,7 +161,7 @@ namespace LoogaSoft.Terrain.Geology
         // highest rim vertex above the lowest mesh vertex, as a share of the mesh height.
         private static Vector4[] MainOpenings(Mesh mesh)
         {
-            int id = mesh.GetInstanceID();
+            EntityId id = mesh.GetEntityId();
             if (_mainOpeningCache.TryGetValue(id, out Vector4[] cached)) return cached;
             var openings = new List<Opening>();
             FindOpenings(mesh, openings, out _);
