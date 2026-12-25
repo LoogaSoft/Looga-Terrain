@@ -9,6 +9,9 @@
 // No variants for screen irradiance, decals, probe volumes, SH modes, shadow mask or rendering layers: with one of them
 // on, VgComputeShading draws the VgResolve pass instead (VgComputeShading.Supported).
 #pragma multi_compile _ _GBUFFER_NORMALS_OCT
+// Only for a scene with assembly meshes (VgComputeShading): their code makes every pixel slower.
+#pragma multi_compile_local _ LOOGA_VG_ASSEMBLIES
+#define VG_RESOLVE_ASSEMBLY_VARIANTS 1
 #define _MAIN_LIGHT_SHADOWS_CASCADE 1
 // A D3D12 compute shader of Unity can bind 64 resources (more crashed the editor in Unity 6.7). The ground variant reads
 // only the packed control maps, which keeps it at 60. With _ROCK_UV it binds 67: the shader tag

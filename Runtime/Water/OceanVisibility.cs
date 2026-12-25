@@ -15,6 +15,9 @@ namespace LoogaSoft.Terrain.Water
     {
         // A camera that saw the ocean keeps the simulation for this time, so a short cover does not stop it.
         private const float KeepSeconds = 0.5f;
+        // The ocean counts from this share of the tested pixels (about 400 pixels of the screen at 4K). The simulation is as
+        // expensive for a few far pixels as for a full screen, and standing waves are not visible in so few pixels.
+        private const float MinimumShare = 1f / 20000f;
         // An older result does not count.
         private const float MaximumAge = 1f;
 
@@ -33,6 +36,9 @@ namespace LoogaSoft.Terrain.Water
             /// <summary>The ocean grid pixels of the last result.</summary>
             internal uint Pixels { get; private set; }
 
+            /// <summary>The grid pixels that one result tests.</summary>
+            internal int TestedPixels { get; set; }
+
             internal bool NeedsOcean
             {
                 get
@@ -49,7 +55,7 @@ namespace LoogaSoft.Terrain.Water
                 NativeArray<uint> data = request.GetData<uint>();
                 Pixels = data[0];
                 _reported = Time.realtimeSinceStartup;
-                if (Pixels > 0) _seen = _reported;
+                if (Pixels > 0 && Pixels >= TestedPixels * MinimumShare) _seen = _reported;
             }
         }
 

@@ -1161,6 +1161,7 @@ namespace LoogaSoft.Terrain.Water
                 int groupTexels = GridStep * 8;
                 cmd.DispatchCompute(shader, pass._countKernel, (data.Width + groupTexels - 1) / groupTexels,
                     (data.Height + groupTexels - 1) / groupTexels, 1);
+                data.Result.TestedPixels = data.Width / GridStep * (data.Height / GridStep);
                 cmd.RequestAsyncReadback(pass._pixels, data.Result.Callback);
             }
 

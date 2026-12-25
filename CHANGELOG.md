@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The compute shading of rock faces has the code for assembly meshes only while a scene has one (keyword `LOOGA_VG_ASSEMBLIES`, set by
+  Looga Graphics Pro). The picture is the same and the shading is faster.
+- The ocean waves also pause when the camera sees less than 1/20000 of the screen as ocean (about 400 pixels at 4K). Before, one far pixel
+  kept the full simulation. Kubera World at 4K in the editor (RTX 5080), one inland view with a few such pixels: 0.9 ms less per frame.
 - Rock faces near a cave entrance draw through virtual geometry, with the entrance cut out in the masked passes. Before, each chunk
   within 4 m of an entrance stayed an ordinary mesh. In the editor this also fixes sun light that leaked through the rock beside an
   entrance. Kubera World at 4K in the built game (RTX 5080), with the next change: 0.3 and 0.4 ms less per frame in two quarry views.
