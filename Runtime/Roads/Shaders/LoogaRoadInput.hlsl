@@ -61,6 +61,8 @@ half _OilDarken;
 float _EdgeWidth;
 float _EdgeWidthMin;
 float _EdgeChunkSize;
+float _RubbleSize;
+half _RubbleAmount;
 half _CrackDistance;
 half4 _EdgeColor;
 float _CrackWidth;

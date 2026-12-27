@@ -70,6 +70,12 @@ Shader "Looga/Road"
         _EdgeWidth("Edge Band Widest (Meters From Rim)", Float) = 1.8
         _EdgeWidthMin("Edge Band Narrowest (Meters From Rim)", Float) = 0.05
         _EdgeChunkSize("Edge Chunk Size (Meters)", Float) = 0.35
+        // The asphalt breaks into chunks and rubble at its edges, and the terrain shows between them. Off, the edge band
+        // shows ground on the asphalt. The widest and narrowest edge band do not change the broken edge, except that
+        // it reaches at most the widest band inward.
+        [Toggle(_BROKEN_EDGE)] _BrokenEdge("Broken Edge", Float) = 0
+        _RubbleSize("Rubble Size (Meters)", Float) = 0.11
+        _RubbleAmount("Rubble Amount", Range(0, 1)) = 0.75
         _EdgeColor("Edge Band Color Without Terrain (A amount)", Color) = (0.42, 0.37, 0.31, 0.6)
         _CrackDistance("Crack Distance Visibility", Range(0, 1)) = 0.7
         _CrackWidth("Crack Width (Meters)", Float) = 0.012
@@ -136,6 +142,7 @@ Shader "Looga/Road"
             #pragma shader_feature_local_fragment _ _WEAR_B
             #pragma shader_feature_local_fragment _ _PATCHES
             #pragma shader_feature_local_fragment _ _ROAD_WEAR
+            #pragma shader_feature_local_fragment _ _BROKEN_EDGE
             #pragma shader_feature_local_fragment _ _GROUND_TERRAIN
             #pragma multi_compile _ EVALUATE_SH_MIXED EVALUATE_SH_VERTEX
             #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
@@ -166,6 +173,7 @@ Shader "Looga/Road"
             #pragma shader_feature_local_fragment _ _WEAR_B
             #pragma shader_feature_local_fragment _ _PATCHES
             #pragma shader_feature_local_fragment _ _ROAD_WEAR
+            #pragma shader_feature_local_fragment _ _BROKEN_EDGE
             #pragma shader_feature_local_fragment _ _GROUND_TERRAIN
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile _ _ADDITIONAL_LIGHTS
@@ -209,33 +217,27 @@ Shader "Looga/Road"
         Pass
         {
             Name "DepthOnly"
+            // The depth before the GBuffer pass. It leaves out the broken edge, which the GBuffer pass draws. Only the
+            // solid road hides other objects, and the pass stays fast.
             Tags { "LightMode"="DepthOnly" }
             ZWrite On
             ColorMask R
 
             HLSLPROGRAM
             #pragma target 4.5
-            #pragma vertex RoadDepthVertex
+            #pragma vertex RoadVertex
             #pragma fragment RoadDepthFragment
+            #pragma shader_feature_local_fragment _ _ROAD_WEAR
+            #pragma shader_feature_local_fragment _ _BROKEN_EDGE
             #pragma multi_compile_instancing
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadSurface.hlsl"
 
-            struct RoadDepthAttributes
+            half RoadDepthFragment(Varyings input) : SV_Target
             {
-                float4 positionOS : POSITION;
-                // Green: the place on the slab lip (LoogaRoadSlabs).
-                half4 joins : COLOR;
-                UNITY_VERTEX_INPUT_INSTANCE_ID
-            };
-
-            float4 RoadDepthVertex(RoadDepthAttributes input) : SV_POSITION
-            {
-                UNITY_SETUP_INSTANCE_ID(input);
-                float3 positionWS = RoadLipPosition(TransformObjectToWorld(input.positionOS.xyz), input.joins.g);
-                return TransformWorldToHClip(positionWS);
-            }
-
-            half RoadDepthFragment() : SV_Target
-            {
+            #if defined(_ROAD_WEAR) && defined(_BROKEN_EDGE)
+                float4 footprint = float4(ddx(input.positionRWS.xz), ddy(input.positionRWS.xz));
+                clip(RoadSolidPlace(input.road, input.joins, input.positionWS.xz, RoadPixel(footprint)));
+            #endif
                 return 0;
             }
             ENDHLSL
@@ -257,6 +259,7 @@ Shader "Looga/Road"
             #pragma shader_feature_local_fragment _ _WEAR_B
             #pragma shader_feature_local_fragment _ _PATCHES
             #pragma shader_feature_local_fragment _ _ROAD_WEAR
+            #pragma shader_feature_local_fragment _ _BROKEN_EDGE
             #pragma shader_feature_local_fragment _ _GROUND_TERRAIN
             #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl"

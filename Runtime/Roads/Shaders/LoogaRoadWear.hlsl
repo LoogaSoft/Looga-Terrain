@@ -6,9 +6,13 @@
 // w = a random value of the spline, all in meters except w. On a pad or a junction patch z is zero and x is the
 // distance inward from the rim. The vertex color (red) marks a road side that runs along a pad: it gets no edge wear.
 //
-// A road gets two wheel tracks and an oil stripe in each lane, an edge band where the ground creeps onto the road,
-// block cracking on old stretches and fatigue (alligator) cracking in zones along the worn wheel tracks. A pad gets
-// the edge band and both kinds of cracking.
+// A road gets two wheel tracks and an oil stripe in each lane. Roads and pads get an edge band or a broken edge
+// (LoogaRoadEdge.hlsl), and cracks.
+//
+// The cracks are three networks on top of each other: large blocks, webs of half that size, and fatigue (alligator)
+// webs. World-space noise at several sizes gives each point a damage value, and each network shows above its own
+// damage. So the cracks lie in patches of any form, fine webs lie inside coarser ones, and nothing follows the road or
+// a fixed direction. A part of the cracks of each network is left out at random, so the cells stay open.
 //
 // Fatigue cracking breaks the asphalt into blocks of 15 to 40 cm. The cracks between them are wide and dark, their
 // edges ravel to a lighter, rough rim, each block tilts a little and some blocks sink. The crack grooves and the block
@@ -50,12 +54,6 @@ float RoadNoise(float x, float key)
     return lerp(RoadHash(float2(cell, key)), RoadHash(float2(cell + 1.0, key)), f);
 }
 
-// The crack width along a path: it narrows and widens, and now and then fades to a hairline.
-float RoadCrackWidth(float x, float key)
-{
-    return _CrackWidth * lerp(0.25, 1.4, RoadNoise(x / 0.9, key + 4.0));
-}
-
 // Antialiased coverage of a band of the given width at a distance from its center line.
 half RoadBand(float distance, float width, float pixel)
 {
@@ -67,6 +65,16 @@ half RoadBand(float distance, float width, float pixel)
 float RoadPixel(float4 footprint)
 {
     return max(max(abs(footprint.x) + abs(footprint.z), abs(footprint.y) + abs(footprint.w)), 1e-4);
+}
+
+// The change of a value for each meter of world X and Z, from its change across the screen.
+float2 RoadGradient(float value, float4 footprint)
+{
+    float dx = ddx(value);
+    float dy = ddy(value);
+    float det = footprint.x * footprint.w - footprint.y * footprint.z;
+    det = abs(det) > 1e-10 ? det : 1e-10;
+    return float2(dx * footprint.w - dy * footprint.y, dy * footprint.x - dx * footprint.z) / det;
 }
 
 // The size of a pixel across a crack: the footprint along the crack normal. Screen derivatives of the offset are not
@@ -108,15 +116,29 @@ half RoadCrack(float offset, float width, float4 footprint, float2 normal, float
     return RoadCrackAt(offset, width, RoadCrackPixel(footprint, normal), normal, spacing, slope);
 }
 
-// The nearest edge of a Voronoi cell: the distance to it and its normal (both in cell units), and the cell that holds
-// the position. The normal points away from that cell.
-void RoadCellEdge(float2 position, out float distance, out float2 normal, out float2 cellId)
+// The Voronoi cell at a position. All lengths are in cell units.
+struct RoadCell
 {
+    // The distance to the nearest edge of the cell, and the direction from the cell across that edge.
+    float distance;
+    float2 normal;
+    // The way from the position to the point of the cell.
+    float2 toPoint;
+    float2 id;
+    // The cell on the other side of the nearest edge.
+    float2 neighbor;
+};
+
+RoadCell RoadFindCell(float2 position)
+{
+    RoadCell result;
     float2 cell = floor(position);
     float2 local = position - cell;
-    float2 nearestPoint = 0.0;
     float nearest = 8.0;
-    cellId = cell;
+    // The way to the point of each of the nine cells. The second loop uses the same points.
+    float2 points[9];
+    result.toPoint = 0.0;
+    result.id = cell;
     [unroll]
     for (int y = -1; y <= 1; y++)
     {
@@ -124,29 +146,41 @@ void RoadCellEdge(float2 position, out float distance, out float2 normal, out fl
         for (int x = -1; x <= 1; x++)
         {
             float2 toPoint = float2(x, y) + RoadCellOffset(cell + float2(x, y)) - local;
+            points[y * 3 + x + 4] = toPoint;
             float d = dot(toPoint, toPoint);
-            nearestPoint = d < nearest ? toPoint : nearestPoint;
-            cellId = d < nearest ? cell + float2(x, y) : cellId;
+            result.toPoint = d < nearest ? toPoint : result.toPoint;
+            result.id = d < nearest ? cell + float2(x, y) : result.id;
             nearest = min(nearest, d);
         }
     }
-    distance = 8.0;
-    normal = float2(1.0, 0.0);
+    result.distance = 8.0;
+    result.normal = float2(1.0, 0.0);
+    result.neighbor = result.id;
     [unroll]
     for (int j = -1; j <= 1; j++)
     {
         [unroll]
         for (int i = -1; i <= 1; i++)
         {
-            float2 toPoint = float2(i, j) + RoadCellOffset(cell + float2(i, j)) - local;
-            float2 between = toPoint - nearestPoint;
+            float2 toPoint = points[j * 3 + i + 4];
+            float2 between = toPoint - result.toPoint;
             float length2 = dot(between, between);
             float2 direction = between * rsqrt(max(length2, 1e-8));
-            float edge = length2 > 1e-6 ? dot(0.5 * (nearestPoint + toPoint), direction) : 8.0;
-            normal = edge < distance ? direction : normal;
-            distance = min(distance, edge);
+            float edge = length2 > 1e-6 ? dot(0.5 * (result.toPoint + toPoint), direction) : 8.0;
+            result.normal = edge < result.distance ? direction : result.normal;
+            result.neighbor = edge < result.distance ? cell + float2(i, j) : result.neighbor;
+            result.distance = min(result.distance, edge);
         }
     }
+    return result;
+}
+
+// The width of the crack between two cells, relative to the width of the network. Kept is the part of the cracks that
+// exists. Both cells give the same value, so the two sides of a crack match.
+float RoadCrackShare(RoadCell cell, float kept)
+{
+    float random = RoadHash(cell.id + cell.neighbor + 0.5);
+    return random < kept ? lerp(1.25, 0.45, random / kept) : 0.0;
 }
 
 // The coverage of a crack network with cells of the given size. Where the cells are smaller than a few pixels, the
@@ -159,27 +193,58 @@ half RoadNetworkCoverage(half lines, float width, float size, float pixel)
     return half(lerp(mean, lines, detail));
 }
 
-// The footprint of a pixel in a warped cell field, in meters: the change of the warped position (position / size
-// plus the warp, in cell units) across one pixel, times the size. The warp can change several times faster than the
-// position, so a crack in a compressed part of the field needs the larger antialiasing width. Without it the crack
-// edges there are sharper than a pixel and flicker while the view moves.
-float4 RoadWarpedFootprint(float4 footprint, float4 warpFootprint, float size)
+// The noise map at a size in meters. Pixel is the size of a pixel on the ground.
+half4 RoadNoiseAt(float2 positionXZ, float size, float pixel)
 {
-    return footprint + warpFootprint * size;
+    // The noise map has 512 texels on a side.
+    return SAMPLE_TEXTURE2D_LOD(_NoiseMap, sampler_NoiseMap, positionXZ / size, log2(max(pixel * 512.0 / size, 1.0)));
+}
+
+// The warp that bends (3 m noise) and roughens (0.6 m noise) the cell edges, in cell units.
+float2 RoadWarp(float2 positionXZ, float pixel)
+{
+    // The mip level of the small noise is at least 2, so its texels do not show as steps on the crack edges.
+    return (RoadNoiseAt(positionXZ, 3.0, pixel).rg - 0.5) * 1.2 +
+        (RoadNoiseAt(positionXZ, 0.6, max(pixel, 0.0047)).rg - 0.5) * 0.32;
+}
+
+// The change of the warp for each meter: xy for its x value and zw for its y value. It comes from points some
+// centimeters apart. The change from pixel to pixel is only a few color steps of the noise map, so it is noise.
+float4 RoadWarpGradient(float2 positionXZ, float2 warp, float pixel)
+{
+    float reach = max(0.025, pixel);
+    float2 changeX = (RoadWarp(positionXZ + float2(reach, 0.0), pixel) - warp) / reach;
+    float2 changeZ = (RoadWarp(positionXZ + float2(0.0, reach), pixel) - warp) / reach;
+    return float4(changeX.x, changeZ.x, changeX.y, changeZ.y);
+}
+
+// The distance in meters on the road from a point to the edge of its warped cell, and the direction of that edge in
+// world XZ. The warp stretches and compresses the cells. In a stretched part the cell distance changes slowly, so a
+// crack would become a wide blob there without this correction.
+float RoadEdgeDistance(RoadCell cell, float size, float4 warpGradient, out float2 normal)
+{
+    float2 change = cell.normal + size * (cell.normal.x * warpGradient.xy + cell.normal.y * warpGradient.zw);
+    float rate = length(change);
+    normal = rate > 1e-3 ? change / rate : cell.normal;
+    return cell.distance * size / clamp(rate, 0.3, 4.0);
 }
 
 // A crack network between warped Voronoi cells of the given size (meters). Returns the crack coverage and adds the
-// groove slopes. Warp footprint is the change of the warp (cell units) across one pixel.
-half RoadCellCracks(float2 positionXZ, float size, float2 warp, float4 warpFootprint, float width, float4 footprint,
-    inout float2 slope)
+// groove slopes.
+half RoadCellCracks(float2 positionXZ, float size, float2 warp, float4 warpGradient, float width, float kept,
+    float4 footprint, inout float2 slope)
 {
-    float cellDistance;
-    float2 cellNormal;
-    float2 cellId;
-    RoadCellEdge(positionXZ / size + warp, cellDistance, cellNormal, cellId);
-    half lines = RoadCrack(cellDistance * size, width, RoadWarpedFootprint(footprint, warpFootprint, size),
-        -cellNormal, size, slope);
-    return RoadNetworkCoverage(lines, width, size, RoadPixel(footprint));
+    half cracks = 0.0h;
+    [branch]
+    if (width > 1e-4)
+    {
+        RoadCell cell = RoadFindCell(positionXZ / size + warp);
+        float2 normal;
+        float distance = RoadEdgeDistance(cell, size, warpGradient, normal);
+        half lines = RoadCrack(distance, width * RoadCrackShare(cell, kept), footprint, -normal, size, slope);
+        cracks = RoadNetworkCoverage(lines, width * kept, size, RoadPixel(footprint));
+    }
+    return cracks;
 }
 
 // Rectangular repairs aligned with the road: one lane or the full width, 3 to 12 m long. Returns the coverage, the
@@ -211,12 +276,12 @@ half RoadRepairs(float across, float along, float halfWidth, float twoLanes, flo
     return cover;
 }
 
-// The wear of one pixel. The noise is the large wear noise (R drives the fatigue zones, G the block cracking, B varies
-// the ground). The fine noise is the same texture at a small size, for ragged borders. Joined marks a road side along
-// a pad. Edge normal returns the direction from the slab edge inward (world XZ), or zero on the rounded lip, and edge
-// the distance to the slab edge.
-RoadWear RoadEvaluateWear(float4 road, half joined, float2 positionXZ, half4 noise, half4 fine, out half tracks,
-    out half oil, out half dust, out float edge, out float2 edgeNormal)
+// The wear of one pixel. The noise is the large wear noise. The fine noise is the same texture at a small size, for
+// ragged borders. Footprint is the change of world XZ across one pixel (RoadPixel). Edge damage adds to the damage.
+// Joined marks a road side along a pad. Edge normal returns the direction from the slab edge inward (world XZ), or
+// zero on the rounded lip, and edge the distance to the slab edge.
+RoadWear RoadEvaluateWear(float4 road, half joined, float2 positionXZ, float4 footprint, half4 noise, half4 fine,
+    half edgeDamage, out half tracks, out half oil, out half dust, out float edge, out float2 edgeNormal)
 {
     RoadWear wear;
     wear.slope = 0.0;
@@ -230,17 +295,9 @@ RoadWear RoadEvaluateWear(float4 road, half joined, float2 positionXZ, half4 noi
     float key = round(road.w * 977.0);
     float twoLanes = isRoad * step(3.0, halfWidth);
 
-    // The size of a pixel on the ground, and the road directions in world XZ from the change of the road coordinates
-    // across the screen. Both come from smooth values, so they do not flicker.
-    float2 dPdx = ddx(positionXZ);
-    float2 dPdy = ddy(positionXZ);
-    float4 footprint = float4(dPdx, dPdy);
     float pixel = RoadPixel(footprint);
-    float dAx = ddx(road.x);
-    float dAy = ddy(road.x);
-    float det = dPdx.x * dPdy.y - dPdx.y * dPdy.x;
-    det = abs(det) > 1e-10 ? det : 1e-10;
-    float2 gradient = float2(dAx * dPdy.y - dAy * dPdx.y, dAy * dPdx.x - dAx * dPdy.x) / det;
+    // The road direction in world XZ. It comes from smooth values, so it does not flicker.
+    float2 gradient = RoadGradient(road.x, footprint);
     // On a road the gradient of x points right, on a pad it points inward from the rim.
     float2 inward = gradient * rsqrt(max(dot(gradient, gradient), 1e-8));
     float2 right = inward;
@@ -260,6 +317,9 @@ RoadWear RoadEvaluateWear(float4 road, half joined, float2 positionXZ, half4 noi
     oil = half(isRoad * exp(-inLane * inLane / (2.0 * _OilWidth * _OilWidth)) *
         lerp(0.6, 1.0, RoadNoise(along / 9.0, key + 22.0)));
 
+    dust = 0.0h;
+    half edgeGap = 0.0h;
+#if !defined(_BROKEN_EDGE)
     // The edge band: ground on the slab edge. Its width changes along the edge with world-space noise at about 8 and
     // 30 m, from a crumbling edge to gravel washed far onto the asphalt. Near the inner border the asphalt breaks
     // into chunks. Each chunk turns to ground at its own distance, so the border follows the chunk outlines, and a
@@ -268,83 +328,98 @@ RoadWear RoadEvaluateWear(float4 road, half joined, float2 positionXZ, half4 noi
     half wander = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, positionXZ / 8.0).b * 0.4h +
         SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, positionXZ.yx / 30.0).b * 0.6h;
     float border = lerp(_EdgeWidthMin, _EdgeWidth, smoothstep(0.3, 0.7, wander)) + (fine.b - 0.5) * 0.25;
-    dust = 0.0h;
-    half edgeGap = 0.0h;
-    // The change of the chunk warp across one pixel. Screen derivatives are not defined inside the branch below.
-    float4 chunkWarpFootprint = float4(ddx(fine.gr), ddy(fine.gr)) * 0.9;
     [branch]
     if (fromRim < border + _EdgeChunkSize * 2.0)
     {
-        float chunkDistance;
-        float2 chunkNormal;
-        float2 chunkId;
         // The fine noise bends the chunk outlines, so they are not straight.
-        RoadCellEdge(positionXZ / _EdgeChunkSize + (fine.gr - 0.5) * 0.9, chunkDistance, chunkNormal, chunkId);
+        float2 chunkWarp = RoadWarp(positionXZ, pixel) * 0.75;
+        float4 chunkWarpGradient = RoadWarpGradient(positionXZ, chunkWarp / 0.75, pixel) * 0.75;
+        RoadCell chunk = RoadFindCell(positionXZ / _EdgeChunkSize + chunkWarp);
         // The chunks fade to a plain border where they are smaller than a few pixels, so they do not shimmer far
         // away.
         float chunkDetail = saturate(_EdgeChunkSize / (pixel * 6.0) - 0.5);
-        float jitter = (RoadHash(chunkId + 17.3) - 0.5) * 2.0 * _EdgeChunkSize * chunkDetail;
+        float jitter = (RoadHash(chunk.id + 17.3) - 0.5) * 2.0 * _EdgeChunkSize * chunkDetail;
         float inside = border + jitter - fromRim;
         dust = half(smoothstep(-0.06, 0.06, inside));
         float nearBorder = 1.0 - smoothstep(0.0, _EdgeChunkSize * 1.5, abs(border - fromRim));
-        edgeGap = RoadCrack(chunkDistance * _EdgeChunkSize, _CrackWidth * 0.6 * nearBorder * chunkDetail,
-            RoadWarpedFootprint(footprint, chunkWarpFootprint, _EdgeChunkSize), -chunkNormal, _EdgeChunkSize,
-            wear.slope) * (1.0h - dust);
+        float2 chunkNormal;
+        float chunkDistance = RoadEdgeDistance(chunk, _EdgeChunkSize, chunkWarpGradient, chunkNormal);
+        edgeGap = RoadCrack(chunkDistance, _CrackWidth * 0.6 * nearBorder * chunkDetail, footprint, -chunkNormal,
+            _EdgeChunkSize, wear.slope) * (1.0h - dust);
     }
+#endif
 
     half open = 0.0h;
     half seal = 0.0h;
 
-    // The cell warp: two sizes of the fine noise bend and roughen the cell edges. The warp can compress the cells, so
-    // the crack antialiasing adds the change of the warp across a pixel (RoadWarpedFootprint).
-    float2 warp = (fine.rg - 0.5) * 1.2 +
-        (SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, positionXZ / 0.6).rg - 0.5) * 0.45;
-    float4 warpFootprint = float4(ddx(warp), ddy(warp));
-    float2 blockWarp = warp * 0.35;
-    float4 blockWarpFootprint = float4(ddx(blockWarp), ddy(blockWarp));
+    // The damage: world-space noise with patches of about 12, 5 and 2 m. The samples turn against each other, so
+    // their repetition does not line up. The fine noise makes the patch borders ragged.
+    float2 turnedB = mul(float2x2(0.8, -0.6, 0.6, 0.8), positionXZ);
+    float2 turnedC = mul(float2x2(0.28, 0.96, -0.96, 0.28), positionXZ);
+    half4 noiseB = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, turnedB / 21.0);
+    half4 noiseC = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, turnedC / 7.3);
+    float ragged = (fine.r - 0.5) * 0.18;
+    float damage = noise.r * 0.4 + noiseB.r * 0.35 + noiseC.g * 0.25 + ragged + edgeDamage;
+    float damageB = noise.g * 0.35 + noiseB.g * 0.35 + noiseC.r * 0.3 - ragged + edgeDamage;
+    // The crack width changes along each crack.
+    float widthNoise = _CrackWidth * lerp(0.45, 1.4, smoothstep(0.2, 0.7, noiseC.b + fine.g - 0.3));
 
-    // Block cracking on old stretches: large blocks between thin cracks, where the green noise is high.
-    float blockZone = smoothstep(_BlockStart, _BlockStart + 0.12, noise.g + (fine.g - 0.5) * 0.25);
-    float blockWidth = RoadCrackWidth(dot(positionXZ, float2(0.6, 0.8)), key + 61.0) * 0.7 * blockZone;
-    open = max(open, RoadCellCracks(positionXZ, _BlockSize, blockWarp, blockWarpFootprint, blockWidth, footprint,
-        wear.slope));
-
-    // Fatigue cracking in zones along the worn wheel tracks, and on pads where the wear noise is high. The zone has a
-    // ragged border, and the cracks are widest in its middle.
-    float fatigue = noise.r + (fine.r - 0.5) * 0.35 + lerp(0.0, tracks * 0.3, isRoad);
-    float zone = smoothstep(_AlligatorStart, _AlligatorStart + 0.08, fatigue);
-    float heart = smoothstep(_AlligatorStart, _AlligatorStart + 0.3, fatigue);
-    float2 fatigueSlope = 0.0;
-    float fatigueWidth = RoadCrackWidth(dot(positionXZ, float2(0.71, 0.71)), key + 51.0) * lerp(0.9, 2.0, heart) *
-        zone;
-    float cellDistance;
-    float2 cellNormal;
-    float2 cellId;
-    RoadCellEdge(positionXZ / _AlligatorSize + warp, cellDistance, cellNormal, cellId);
-    float4 fatigueFootprint = RoadWarpedFootprint(footprint, warpFootprint, _AlligatorSize);
-    half fatigueCrack = RoadCrack(cellDistance * _AlligatorSize, fatigueWidth, fatigueFootprint, -cellNormal,
-        _AlligatorSize, fatigueSlope);
-    fatigueCrack = RoadNetworkCoverage(fatigueCrack, fatigueWidth, _AlligatorSize, pixel);
-    // The ravelled rim beside the crack: lighter loose aggregate. It fades out before it is two pixels wide, so far
-    // away it does not cancel the dark cracks.
-    float rimPixel = RoadCrackPixel(fatigueFootprint, -cellNormal);
-    half rim = RoadBand(cellDistance * _AlligatorSize, fatigueWidth * 3.0, rimPixel) * (1.0h - fatigueCrack) *
-        half(zone) * half(saturate(fatigueWidth * 3.0 / rimPixel - 1.0));
-    // Each block tilts a little, and some blocks sink.
-    float2 tilt = (float2(RoadHash(cellId + 0.37), RoadHash(cellId + 5.71)) - 0.5) * 2.0 * _AlligatorTilt;
-    fatigueSlope += tilt * zone;
-    wear.sunken = half(step(RoadHash(cellId + 9.13), 0.18) * zone);
-    wear.slope += fatigueSlope;
+    // Large blocks on old stretches, webs of half their size where the damage is higher, and fatigue webs where it is
+    // highest. The fatigue cracks are widest in the middle of a patch.
+    float blockWidth = widthNoise * smoothstep(_BlockStart, _BlockStart + 0.08, damageB);
+    float webWidth = widthNoise * 0.8 * smoothstep(_BlockStart + 0.03, _BlockStart + 0.1, 0.5 * (damage + damageB));
+    float zone = smoothstep(_AlligatorStart, _AlligatorStart + 0.05, damage);
+    float heart = smoothstep(_AlligatorStart, _AlligatorStart + 0.18, damage);
+    float fatigueWidth = widthNoise * lerp(0.8, 1.5, heart) * zone;
+    half fatigueCrack = 0.0h;
+    half rim = 0.0h;
+    wear.sunken = 0.0h;
+    [branch]
+    if (max(max(blockWidth, webWidth), fatigueWidth) > 1e-4)
+    {
+        // The warp bends the cells of all networks. Larger cells get less of it.
+        float2 warp = RoadWarp(positionXZ, pixel);
+        float4 warpGradient = RoadWarpGradient(positionXZ, warp, pixel);
+        open = max(open, RoadCellCracks(positionXZ, _BlockSize, warp * 0.35, warpGradient * 0.35, blockWidth, 0.7,
+            footprint, wear.slope));
+        open = max(open, RoadCellCracks(positionXZ + 37.0, _BlockSize * 0.45, warp * 0.7, warpGradient * 0.7,
+            webWidth, 0.75, footprint, wear.slope));
+        [branch]
+        if (fatigueWidth > 1e-4)
+        {
+            // In the heart of a patch nearly all cracks exist. Toward the border the web opens up.
+            float kept = lerp(0.6, 0.95, heart);
+            RoadCell cell = RoadFindCell(positionXZ / _AlligatorSize + warp);
+            float width = fatigueWidth * RoadCrackShare(cell, kept);
+            float2 normal;
+            float distance = RoadEdgeDistance(cell, _AlligatorSize, warpGradient, normal);
+            fatigueCrack = RoadCrack(distance, width, footprint, -normal, _AlligatorSize, wear.slope);
+            fatigueCrack = RoadNetworkCoverage(fatigueCrack, fatigueWidth * kept, _AlligatorSize, pixel);
+            // The ravelled rim beside the crack: lighter loose aggregate. It fades out before it is two pixels wide,
+            // so far away it does not cancel the dark cracks.
+            float rimPixel = RoadCrackPixel(footprint, normal);
+            rim = RoadBand(distance, width * 3.0, rimPixel) * (1.0h - fatigueCrack) *
+                half(zone) * half(saturate(width * 3.0 / rimPixel - 1.0));
+            // Each block tilts a little, and some blocks sink.
+            float2 tilt = float2(RoadHash(cell.id + 0.37), RoadHash(cell.id + 5.71)) - 0.5;
+            wear.slope += tilt * 2.0 * _AlligatorTilt * heart;
+            wear.sunken = half(step(RoadHash(cell.id + 9.13), 0.18) * heart);
+        }
+    }
     open = max(open, max(fatigueCrack, edgeGap));
 
     // Repairs cover the cracks with new asphalt. A tar seam marks their edge.
-    float seamDistance;
-    half repairAge;
-    half repair = RoadRepairs(across, along, halfWidth, twoLanes, key, pixel, seamDistance, repairAge) *
-        half(isRoad);
-    seal = max(seal * (1.0h - repair), RoadBand(seamDistance, _SealWidth * isRoad, pixel));
-    open *= 1.0h - repair * 0.9h;
-    wear.slope *= 1.0 - repair * 0.9;
+    half repairAge = 0.0h;
+    half repair = 0.0h;
+    [branch]
+    if (_RepairChance > 0.0h)
+    {
+        float seamDistance;
+        repair = RoadRepairs(across, along, halfWidth, twoLanes, key, pixel, seamDistance, repairAge) * half(isRoad);
+        seal = max(seal * (1.0h - repair), RoadBand(seamDistance, _SealWidth * isRoad, pixel));
+        open *= 1.0h - repair * 0.9h;
+        wear.slope *= 1.0 - repair * 0.9;
+    }
 
     wear.crack = open;
     wear.rim = rim * (1.0h - repair);

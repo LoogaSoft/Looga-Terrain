@@ -73,7 +73,8 @@ float2 RoadCellOffset(float2 cell)
 }
 
 #include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadWear.hlsl"
-#if defined(_GROUND_TERRAIN)
+#include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadEdge.hlsl"
+#if defined(_GROUND_TERRAIN) && !defined(_BROKEN_EDGE)
     #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainGround.hlsl"
 #endif
 
@@ -269,10 +270,19 @@ void RoadSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
 #endif
 #if defined(_PATCHES) || defined(_ROAD_WEAR)
     // The second asphalt: noise patches, and the new asphalt of the road wear repairs.
-    float2 patchUV = positionXZ / _PatchSize;
-    half4 patchColor = SAMPLE_TEXTURE2D(_PatchMap, sampler_NormalMap, patchUV);
-    half3 patchNormal = UnpackNormal(SAMPLE_TEXTURE2D(_PatchNormal, sampler_NormalMap, patchUV));
-    half4 patchMask = SAMPLE_TEXTURE2D(_PatchMask, sampler_NormalMap, patchUV);
+    half4 patchColor = 0.0h;
+    half3 patchNormal = half3(0.0h, 0.0h, 1.0h);
+    half4 patchMask = 0.0h;
+#if !defined(_PATCHES)
+    [branch]
+    if (_RepairChance > 0.0h)
+#endif
+    {
+        float2 patchUV = positionXZ / _PatchSize;
+        patchColor = SAMPLE_TEXTURE2D(_PatchMap, sampler_NormalMap, patchUV);
+        patchNormal = UnpackNormal(SAMPLE_TEXTURE2D(_PatchNormal, sampler_NormalMap, patchUV));
+        patchMask = SAMPLE_TEXTURE2D(_PatchMask, sampler_NormalMap, patchUV);
+    }
 #endif
 #if defined(_PATCHES)
     half spread = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, positionXZ / _PatchSpread).g;
@@ -298,25 +308,42 @@ void RoadSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     albedo = lerp(albedo, _AgeColor.rgb * detail, age);
 
     half4 fine = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, positionXZ / 3.0);
+    // The change of world XZ across one pixel to the right (xy) and one pixel up (zw). The camera-relative position has
+    // no rounding steps.
+    float4 footprint = float4(ddx(input.positionRWS.xz), ddy(input.positionRWS.xz));
+#if defined(_BROKEN_EDGE)
+    RoadEdge brokenEdge = RoadEvaluateEdge(input.road, input.joins, positionXZ, input.positionRWS, footprint);
+    clip(brokenEdge.inside);
+    // The cracks get denser toward the broken edge.
+    half edgeDamage = half(1.0 - saturate(RoadEdgePlace(input.road, input.joins) / 1.8)) * 0.07h;
+#else
+    half edgeDamage = 0.0h;
+#endif
     half tracks, oil, dust;
     float edge;
     float2 edgeNormal;
-    RoadWear wear = RoadEvaluateWear(input.road, input.joins.x, positionXZ, noise, fine, tracks, oil, dust, edge,
-        edgeNormal);
+    RoadWear wear = RoadEvaluateWear(input.road, input.joins.x, positionXZ, footprint, noise, fine, edgeDamage,
+        tracks, oil, dust, edge, edgeNormal);
+#if !defined(_BROKEN_EDGE)
     // The outer part of the lip is always ground, so it meets the terrain without a line. In the band border the
     // ground fills the low parts of the asphalt first, so the border is grainy and not a soft gradient.
     dust = max(dust, half(smoothstep(0.35, 0.65, input.joins.y)));
     dust = saturate(dust + dust * (1.0h - dust) * (0.5h - asphaltHeight) * 3.0h);
+#endif
     // Repairs: newer asphalt with few marks of traffic. Each repair has aged part of the way.
-    half3 repairColor = patchColor.rgb * _BaseColor.rgb;
-    half3 repairAverage = SAMPLE_TEXTURE2D_LOD(_PatchMap, sampler_NormalMap, float2(0.5, 0.5), 16.0).rgb *
-        _BaseColor.rgb;
-    half repairDetail = Luminance(repairColor) / max(Luminance(repairAverage), 1e-3h);
-    repairColor = lerp(repairColor, _AgeColor.rgb * repairDetail, age * wear.repairAge);
-    albedo = lerp(albedo, repairColor, wear.repair);
-    normalTS = lerp(normalTS, patchNormal, wear.repair);
-    smoothness = lerp(smoothness, saturate(patchMask.a + _SmoothnessOffset), wear.repair);
-    occlusion = lerp(occlusion, patchMask.g, wear.repair);
+    [branch]
+    if (wear.repair > 0.0h)
+    {
+        half3 repairColor = patchColor.rgb * _BaseColor.rgb;
+        half3 repairAverage = SAMPLE_TEXTURE2D_LOD(_PatchMap, sampler_NormalMap, float2(0.5, 0.5), 16.0).rgb *
+            _BaseColor.rgb;
+        half repairDetail = Luminance(repairColor) / max(Luminance(repairAverage), 1e-3h);
+        repairColor = lerp(repairColor, _AgeColor.rgb * repairDetail, age * wear.repairAge);
+        albedo = lerp(albedo, repairColor, wear.repair);
+        normalTS = lerp(normalTS, patchNormal, wear.repair);
+        smoothness = lerp(smoothness, saturate(patchMask.a + _SmoothnessOffset), wear.repair);
+        occlusion = lerp(occlusion, patchMask.g, wear.repair);
+    }
     tracks *= 1.0h - 0.6h * wear.repair;
     // Polished wheel tracks, oil down the lane centers, dust along the edges.
     albedo *= 1.0h - _TrackDarken * tracks;
@@ -339,9 +366,25 @@ void RoadSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     // The crack grooves and block tilts bend the normal. The tangent frame follows world X and Z.
     normalTS.xy -= half2(wear.slope);
 
+#if defined(_BROKEN_EDGE)
+    // The sides of the pieces are rounded, and each loose piece lies at its own angle and has its own tone.
+    float bevelWidth = max(0.015, RoadPixel(footprint));
+    float bevel = 1.0 - saturate(brokenEdge.inside / bevelWidth);
+    float2 pieceSlope = brokenEdge.normal * (bevel * bevel * 1.2 * saturate(0.03 / bevelWidth));
+    pieceSlope += (float2(brokenEdge.random, frac(brokenEdge.random * 7.31)) - 0.5) * 0.3 * brokenEdge.loose;
+    normalTS.xy += half2(pieceSlope);
+    albedo *= 1.0h + (half(brokenEdge.random) - 0.5h) * 0.3h * brokenEdge.loose;
+    // A broken side faces out of its piece. It gets darker toward the ground.
+    half sideWeight = brokenEdge.side > 0.0h ? 1.0h : 0.0h;
+    normalTS = lerp(normalTS, half3(brokenEdge.normal * 0.8, 0.6), sideWeight);
+    albedo *= 1.0h - sideWeight * (0.05h + 0.2h * brokenEdge.side);
+    occlusion *= 1.0h - sideWeight * (0.05h + 0.4h * brokenEdge.side);
+    smoothness *= 1.0h - 0.5h * sideWeight;
+#endif
+
     // The edge band: the ground beside the road creeps onto it.
     half groundCover = 0.0h;
-#if defined(_GROUND_TERRAIN)
+#if defined(_GROUND_TERRAIN) && !defined(_BROKEN_EDGE)
     float3 positionDx = ddx(input.positionRWS);
     float3 positionDy = ddy(input.positionRWS);
     [branch]
