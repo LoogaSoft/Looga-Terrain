@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New: hardware rays fill the parts of the water reflection that the screen does not show, for example the trees above the picture
+  (`LoogaWaterReflectionFeature.HardwareRays`, on by default). As Lumen in Unreal, a ray that finds nothing on the screen goes on in the
+  ray scene of the Looga global illumination, whose meshes are simplified and have one color for each triangle. It needs that global
+  illumination with hardware rays. Without it, the water reflects the screen and the sky as before. Quality option Water Reflections: Sky
+  (Low), Screen And Rays (High), and Screen for comparisons. Kubera World at 4K in the editor (RTX 5080), three lake views: 0.07 to
+  0.22 ms more GPU time.
 - The compute shading of rock faces has the code for assembly meshes only while a scene has one (keyword `LOOGA_VG_ASSEMBLIES`, set by
   Looga Graphics Pro). The picture is the same and the shading is faster.
 - The ocean waves also pause when the camera sees less than 1/20000 of the screen as ocean (about 400 pixels at 4K). Before, one far pixel

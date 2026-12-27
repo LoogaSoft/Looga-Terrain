@@ -27,10 +27,9 @@ namespace LoogaSoft.Terrain
                 new[] { "25%", "50%", "75%", "100%" }, new[] { 0, 1, 2, 3 }, SetDensity));
             LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.water-reflections", LoogaQualityGroup.Reflections,
                 "Water Reflections",
-                "What the water reflects.\nSky: the sky and the reflection probes.\nScene: also the trees, rocks and buildings on the " +
-                "screen.",
-                new[] { "Sky", "Scene" }, new[] { 0, 1 },
-                level => LoogaWaterReflectionFeature.ScreenSpaceReflectionsOverride = level < 0 ? null : level == 1));
+                "What the water reflects.\nSky: the sky and the reflection probes.\nScreen: also the trees, rocks and buildings on the " +
+                "screen.\nScreen And Rays: also what the screen does not show. It needs ray tracing hardware and the global illumination.",
+                new[] { "Sky", "Screen", "Screen And Rays" }, new[] { 0, 2 }, SetWaterReflections));
             LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.small-object-distance", "Developer",
                 "Small Object Distance",
                 "How far away grass, small plants and small objects draw. Trees, rocks and other objects without a view distance do " +
@@ -47,6 +46,12 @@ namespace LoogaSoft.Terrain
                 "Each Pixel: each pixel alone, in compute (faster, the same picture).\n" +
                 "Shared (default): pixels that look alike share one calculation, as the plants do (fastest, the ground is a little softer).",
                 new[] { "Off", "Each Pixel", "Shared" }, SetGroundShading));
+        }
+
+        private static void SetWaterReflections(int level)
+        {
+            LoogaWaterReflectionFeature.ScreenSpaceReflectionsOverride = level < 0 ? null : level > 0;
+            LoogaWaterReflectionFeature.HardwareRays = level != 1;
         }
 
         private static void SetGroundShading(int level)

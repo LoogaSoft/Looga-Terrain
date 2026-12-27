@@ -1,3 +1,4 @@
+using LoogaSoft.GlobalIllumination;
 using LoogaSoft.Instancing;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
@@ -40,6 +41,7 @@ namespace LoogaSoft.Terrain.Water
         private const string ComputeName = "LoogaWaterDepthPyramid";
         private const string ColorComputeName = "LoogaWaterReflectionColor";
         private const string TraceComputeName = "LoogaWaterReflectionTrace";
+        private const string RaysComputeName = "LoogaWaterReflectionRays";
         // Mip levels of the reflection texture (level 0 = half the camera resolution).
         private const int ReflectionLevels = 5;
         // Level 0 has half the camera resolution. Level 4 (1/32) is wider than any water reflection cone needs.
@@ -88,6 +90,7 @@ namespace LoogaSoft.Terrain.Water
         private static readonly int MotionId = Shader.PropertyToID("_Motion");
         private static readonly int MotionInputId = Shader.PropertyToID("_MotionInput");
         private static readonly int CurrentId = Shader.PropertyToID("_Current");
+        private static readonly int RaysFollowId = Shader.PropertyToID("_RaysFollow");
         private static readonly int TraceHistoryId = Shader.PropertyToID("_History");
         private static readonly int StableViewProjectionId = Shader.PropertyToID("_StableViewProjection");
         private static readonly int TemporalId = Shader.PropertyToID("_Temporal");
@@ -148,6 +151,12 @@ namespace LoogaSoft.Terrain.Water
         /// Replaces <see cref="ScreenSpaceReflections"/> of all features while it is set (a graphics option). It is not saved.
         /// </summary>
         public static bool? ScreenSpaceReflectionsOverride { get; set; }
+
+        /// <summary>
+        /// True (default): hardware rays find what the screen does not show, for example the trees above the picture. They need the global
+        /// illumination of Looga Graphics Pro with hardware rays. False, or without it: the reflection probes and the sky fill these parts.
+        /// </summary>
+        public static bool HardwareRays { get; set; } = true;
 
         /// <summary>
         /// The reflection reads the anti-aliased color of the previous frame. Off = the opaque color of the current
@@ -221,6 +230,7 @@ namespace LoogaSoft.Terrain.Water
                     _colorPass.AntiAliasedColor = _antiAliasedColor;
                     renderer.EnqueuePass(_colorPass);
                     _tracePass.Shader = traceShader;
+                    _tracePass.RaysShader = Resources.Load<ComputeShader>(RaysComputeName);
                     _tracePass.DepthMaterial = _surfaceDepthMaterial;
                     _tracePass.Settings = _pyramidPass.Settings;
                     _tracePass.MergeSurfaceDepth = surfaceDepth && MergeDepthDraws && CalmDepthBlends;
@@ -578,10 +588,12 @@ namespace LoogaSoft.Terrain.Water
         private sealed class TracePass : ScriptableRenderPass
         {
             internal ComputeShader Shader;
+            internal ComputeShader RaysShader;
             internal Material DepthMaterial;
             internal Vector4 Settings;
             // Draw the water depth once for the trace and for Surface Depth (MergedSurfaceDepth).
             internal bool MergeSurfaceDepth;
+            private static readonly ProfilingSampler RaysSampler = new("Looga Water.Reflection Rays");
             private readonly ShaderTagId _depthTag;
 
             public TracePass()
@@ -678,6 +690,10 @@ namespace LoogaSoft.Terrain.Water
                     profilingSampler);
                 data.Shader = Shader;
                 data.TraceKernel = Shader.FindKernel("Trace");
+                data.RaysShader = RaysShader;
+                data.RaysKernel = HardwareRays && RaysShader && LoogaGiReflections.IsReady(camera.camera) && RaysShader.HasKernel("TraceRays")
+                    ? RaysShader.FindKernel("TraceRays") : -1;
+                if (data.RaysKernel >= 0 && !RaysShader.IsSupported(data.RaysKernel)) data.RaysKernel = -1;
                 data.DownsampleKernel = Shader.FindKernel("Downsample");
                 data.ResolveKernel = Shader.FindKernel("Resolve");
                 data.WaterDepth = waterDepth;
@@ -837,24 +853,20 @@ namespace LoogaSoft.Terrain.Water
                 CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(context.cmd);
                 ComputeShader shader = pass.Shader;
                 int kernel = pass.TraceKernel;
-                cmd.SetComputeMatrixParam(shader, ViewProjectionId, pass.ViewProjection);
-                cmd.SetComputeMatrixParam(shader, InverseViewProjectionId, pass.InverseViewProjection);
-                cmd.SetComputeMatrixParam(shader, ViewId, pass.View);
-                cmd.SetComputeVectorParam(shader, CameraPositionId, pass.CameraPosition);
-                cmd.SetComputeVectorParam(shader, ProjectionTermsId, pass.ProjectionTerms);
-                cmd.SetComputeVectorParam(shader, HiZSizeId, pass.HiZSize);
-                cmd.SetComputeVectorParam(shader, TraceId, pass.Trace);
-                cmd.SetComputeVectorParam(shader, ColorLevelsId, new Vector4(pass.ColorLevels, 0, 0, 0));
-                SetInts(cmd, shader, SizeId, pass.Width, pass.Height, pass.CameraWidth, pass.CameraHeight);
-                cmd.SetComputeTextureParam(shader, kernel, WaterDepthId, pass.WaterDepth);
-                cmd.SetComputeTextureParam(shader, kernel, SceneDepthId, pass.SceneDepth);
-                cmd.SetComputeTextureParam(shader, kernel, HiZId, pass.HiZ);
-                cmd.SetComputeTextureParam(shader, kernel, TraceColorId, pass.Color);
-                cmd.SetComputeMatrixParam(shader, StableViewProjectionId, pass.StableViewProjection);
-                cmd.SetComputeMatrixParam(shader, PreviousViewProjectionId, pass.PreviousViewProjection);
-                cmd.SetComputeTextureParam(shader, kernel, DestinationId, pass.Current, 0);
-                cmd.SetComputeTextureParam(shader, kernel, MotionId, pass.Motion, 0);
+                bool hasRays = pass.RaysKernel >= 0;
+                cmd.SetComputeIntParam(shader, RaysFollowId, hasRays ? 1 : 0);
+                SetTrace(cmd, shader, kernel, pass);
                 cmd.DispatchCompute(shader, kernel, (pass.Width + 7) / 8, (pass.Height + 7) / 8, 1);
+                if (hasRays)
+                {
+                    using (new ProfilingScope(cmd, RaysSampler))
+                    {
+                        SetTrace(cmd, pass.RaysShader, pass.RaysKernel, pass);
+                        LoogaGiReflections.Bind(context.cmd, pass.RaysShader, pass.RaysKernel, pass.CameraPosition);
+                        cmd.DispatchCompute(pass.RaysShader, pass.RaysKernel, (pass.Width + 7) / 8, (pass.Height + 7) / 8, 1);
+                        LoogaGiReflections.Finish(context.cmd, pass.CameraPosition);
+                    }
+                }
 
                 // Temporal accumulation into level 0, then the history for the next frame.
                 kernel = pass.ResolveKernel;
@@ -889,6 +901,27 @@ namespace LoogaSoft.Terrain.Water
                 cmd.SetGlobalVector(ScreenReflectionParamsId, new Vector4(pass.Levels, 1, pass.Width, pass.Height));
             }
 
+            private static void SetTrace(CommandBuffer cmd, ComputeShader shader, int kernel, TraceData pass)
+            {
+                cmd.SetComputeMatrixParam(shader, ViewProjectionId, pass.ViewProjection);
+                cmd.SetComputeMatrixParam(shader, InverseViewProjectionId, pass.InverseViewProjection);
+                cmd.SetComputeMatrixParam(shader, ViewId, pass.View);
+                cmd.SetComputeVectorParam(shader, CameraPositionId, pass.CameraPosition);
+                cmd.SetComputeVectorParam(shader, ProjectionTermsId, pass.ProjectionTerms);
+                cmd.SetComputeVectorParam(shader, HiZSizeId, pass.HiZSize);
+                cmd.SetComputeVectorParam(shader, TraceId, pass.Trace);
+                cmd.SetComputeVectorParam(shader, ColorLevelsId, new Vector4(pass.ColorLevels, 0, 0, 0));
+                SetInts(cmd, shader, SizeId, pass.Width, pass.Height, pass.CameraWidth, pass.CameraHeight);
+                cmd.SetComputeTextureParam(shader, kernel, WaterDepthId, pass.WaterDepth);
+                cmd.SetComputeTextureParam(shader, kernel, SceneDepthId, pass.SceneDepth);
+                cmd.SetComputeTextureParam(shader, kernel, HiZId, pass.HiZ);
+                cmd.SetComputeTextureParam(shader, kernel, TraceColorId, pass.Color);
+                cmd.SetComputeMatrixParam(shader, StableViewProjectionId, pass.StableViewProjection);
+                cmd.SetComputeMatrixParam(shader, PreviousViewProjectionId, pass.PreviousViewProjection);
+                cmd.SetComputeTextureParam(shader, kernel, DestinationId, pass.Current, 0);
+                cmd.SetComputeTextureParam(shader, kernel, MotionId, pass.Motion, 0);
+            }
+
             private sealed class DepthData
             {
                 internal Material Material;
@@ -900,6 +933,8 @@ namespace LoogaSoft.Terrain.Water
             {
                 internal ComputeShader Shader;
                 internal int TraceKernel;
+                internal ComputeShader RaysShader;
+                internal int RaysKernel;
                 internal int DownsampleKernel;
                 internal int ResolveKernel;
                 internal TextureHandle WaterDepth;

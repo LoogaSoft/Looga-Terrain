@@ -2,6 +2,7 @@
   "name": "LoogaSoft.Terrain.Water",
   "rootNamespace": "LoogaSoft.Terrain.Water",
   "references": [
+    "LoogaSoft.GlobalIllumination.Runtime",
     "LoogaSoft.Instancing.Runtime",
     "LoogaSoft.Terrain.Runtime",
     "LoogaSoft.Terrain.Stamps",

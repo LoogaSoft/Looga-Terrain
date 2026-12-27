@@ -1,0 +1,103 @@
+// The part of the water reflection that the screen does not show. As Lumen in Unreal, a ray that found nothing on the screen goes on as
+// a hardware ray from the place where the screen lost it. It hits the simplified meshes of the Looga global illumination, and the light
+// at the hit comes from the sun, the lamps and the stored light of that system. A ray without a hit leaves the texel to the reflection
+// probes and the sky of the water shader.
+#pragma only_renderers d3d11 playstation xboxseries vulkan ps5 switch2
+#pragma kernel TraceRays UNIFIED_RT_BACKEND_HARDWARE
+#pragma require inlineraytracing : UNIFIED_RT_BACKEND_HARDWARE
+
+#define UNIFIED_RT_GROUP_SIZE_X 8
+#define UNIFIED_RT_GROUP_SIZE_Y 8
+#define UNIFIED_RT_GROUP_SIZE_Z 1
+#define PATCH_UTIL_USE_RW_PATCH_IRRADIANCE_BUFFER
+
+#include "Packages/com.loogasoft.loogaterrain/Runtime/Water/Shaders/Surface/LoogaWaterReflectionCommon.hlsl"
+#include "Packages/com.loogasoft.loogagraphicspro/GlobalIllumination/ShaderLibrary/LoogaGiCommon.hlsl"
+#include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Color.hlsl"
+#include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Random.hlsl"
+#include "Packages/com.unity.render-pipelines.core/Runtime/UnifiedRayTracing/Bindings.hlsl"
+#include "Packages/com.unity.render-pipelines.core/Runtime/UnifiedRayTracing/TraceRayInline.hlsl"
+#include "Packages/com.loogasoft.loogagraphicspro/GlobalIllumination/ShaderLibrary/LoogaGiHitLight.hlsl"
+
+// The ray starts this far before the place where the screen lost it, in meters and as a part of the distance (PullbackBias of Unreal).
+#define PULL_BACK 0.5
+#define PULL_BACK_PART 0.02
+// A hit this near to the drawn surface takes the color of the screen (SampleSceneColorAtHit of Unreal). The simplified meshes are up to
+// 0.75 m away from the drawn ones.
+#define SCREEN_DEPTH 0.75
+#define SCREEN_DEPTH_PART 0.01
+// The ground of the ray scene ends 640 m from the camera (GiTerrainSource).
+#define SCENE_END 640.0
+#define SCENE_FADE 480.0
+// One of this many texels on each axis asks for the missing light patches of its hit in a frame.
+#define REQUEST_STEP 8u
+#define MAXIMUM_RADIANCE 40.0
+
+bool LoadScreenColor(float3 hitWS, float rayLength, out float3 color)
+{
+    color = 0;
+    float3 place = ComputeNormalizedDeviceCoordinatesWithZ(hitWS, _ViewProjection);
+    if (mul(_View, float4(hitWS, 1)).z > -_ProjectionTerms.z || any(place.xy <= 0) || any(place.xy >= 1)) return false;
+
+    float hitDepth = EyeDepth(place.z);
+    float sceneDepth = EyeDepth(_SceneDepth.Load(int3(place.xy * _Size.zw, 0)));
+    if (abs(hitDepth - sceneDepth) > SCREEN_DEPTH + hitDepth * SCREEN_DEPTH_PART) return false;
+
+    color = HitColor(place.xy, rayLength, hitDepth);
+    return true;
+}
+
+[numthreads(UNIFIED_RT_GROUP_SIZE_X, UNIFIED_RT_GROUP_SIZE_Y, UNIFIED_RT_GROUP_SIZE_Z)]
+void TraceRays(uint3 id : SV_DispatchThreadID, uint local : SV_GroupIndex)
+{
+    int2 texel = (int2)id.xy;
+    if (any(texel >= _Size.xy)) return;
+
+    float4 screen = _Destination[texel];
+    // No water, or a full hit on the screen.
+    if (screen.a == 0 || screen.a > 0.99) return;
+
+    float start = 0;
+    if (screen.a < 0)
+    {
+        start = max(screen.r * (1 - PULL_BACK_PART) - PULL_BACK, 0);
+        screen = 0;
+    }
+    _Destination[texel] = screen;
+
+    float3 positionWS;
+    UnifiedRT::Ray ray;
+    if (!LoadWater(texel, positionWS, ray.direction)) return;
+
+    UnifiedRT::RayTracingAccelStruct accel = UNIFIED_RT_GET_ACCEL_STRUCT(_GiAccel);
+    ray.origin = positionWS;
+    ray.tMin = start;
+    ray.tMax = _GiRayLength;
+    GiSurface surface = (GiSurface)0;
+    float rayLength = 0;
+    bool found = false;
+    // The simplified ground can be above the water at the shore. The ray leaves such a mesh through its back.
+    [loop] for (int index = 0; index < 3 && !found; index++)
+    {
+        UnifiedRT::Hit hit = UnifiedRT::TraceRayInline(id.x, local, accel, 0xFFu, ray, UnifiedRT::kRayFlagForceOpaque);
+        if (!hit.IsValid()) return;
+
+        surface = GiLoadSurface(hit, ray);
+        rayLength = hit.hitDistance;
+        ray.tMin = hit.hitDistance + 0.01;
+        found = !surface.inside;
+    }
+    float weight = (1 - screen.a) * (1 - smoothstep(SCENE_FADE, SCENE_END, distance(surface.position, _CameraPosition.xyz)));
+    if (!found || weight <= 0) return;
+
+    float3 color;
+    if (!LoadScreenColor(surface.position, rayLength, color))
+    {
+        uint2 step = (id.xy + _FrameIdx * uint2(5, 3)) % REQUEST_STEP;
+        float random = InterleavedGradientNoise(id.xy, _FrameIdx % 64u);
+        color = GiHitRadiance(id.x, local, accel, surface, GiVolume(), all(step == 0u), random);
+        color *= min(1, MAXIMUM_RADIANCE / max(Max3(color.r, color.g, color.b), 1e-4));
+    }
+    _Destination[texel] = float4(screen.rgb + color * weight, screen.a + weight);
+    if (weight > 0.5) _Motion[texel] = PreviousPlace(texel, MirrorImage(surface.position, positionWS.y));
+}
