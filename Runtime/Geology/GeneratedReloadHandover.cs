@@ -63,6 +63,8 @@ namespace LoogaSoft.Terrain.Geology
                     "Geology/CaveLight.cs", "Geology/LoogaCaveChamber.cs", "Geology/LoogaCaveMouth.cs",
                     "Geology/LoogaCavePassage.cs", "Geology/LoogaCaveShaft.cs"
                 }),
+            new("CaveLining", new[] { nameof(LoogaCaveRockLining) },
+                new[] { "Geology/LoogaCaveRockLining.cs", "Geology/CaveRockLiningBuilder.cs" }),
             new("CliffWall", new[] { nameof(LoogaCliffWall) }, new[] { "Geology/CliffWallBuilder.cs" }),
             new("Formation", new[] { nameof(LoogaRockFormation) },
                 new[] { "Geology/RockKitFormationBuilder.cs", "Geology/RockMesaBuilder.cs" }),

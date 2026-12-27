@@ -19,7 +19,7 @@ Piece models must use +Z as the run direction. All pieces of one set must have t
 |---|---|
 | Piece Offset | Pivot position of a piece relative to the segment centre on the ground (X right, Y up, Z along). |
 | Post Offset | Pivot position of a post relative to its joint on the ground. |
-| Slope Mode | Step keeps each piece level at the lower end height. Follow tilts each piece, up to Maximum Pitch. |
+| Slope Mode | Step keeps each piece level at the lower end height. Follow tilts each piece along the slope, up to Maximum Pitch. Align also tilts it across the slope, so it lies flat on the ground: use it for concrete road barriers. |
 | Stretch To Fit | Scales pieces along the run so the joints meet the spline exactly. Off: the run ends early. |
 | Yaw Jitter | Random turn of each piece around the vertical axis. |
 | Gate | Gate model for the gates of a run. Empty: a gate is an opening of Gate Width. |

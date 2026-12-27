@@ -270,7 +270,8 @@ namespace LoogaSoft.Terrain.Geology
             return hash;
         }
 
-        private static Hash128 StateKey(Component owner, Hash128 extra)
+        /// <summary>The key of a generator with an own value for its other inputs, without the terrain.</summary>
+        public static Hash128 StateKey(Component owner, Hash128 extra)
         {
             var hash = new Hash128();
             hash.Append(FormatVersion);

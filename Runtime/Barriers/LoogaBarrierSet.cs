@@ -10,7 +10,10 @@ namespace LoogaSoft.Terrain.Barriers
         /// <summary>The piece stays level at the lower end height. Use it for walls and blocks.</summary>
         Step,
         /// <summary>The piece tilts along the slope, up to the maximum pitch. Use it for fences.</summary>
-        Follow
+        Follow,
+        /// <summary>The piece lies flat on the ground: it tilts along the slope and across it, up to the maximum pitch. Use
+        /// it for loose blocks, for example concrete road barriers.</summary>
+        Align
     }
 
     public enum BarrierColliderMode
@@ -62,9 +65,10 @@ namespace LoogaSoft.Terrain.Barriers
         [SerializeField] private Vector3 _postOffset;
 
         [Header("Placement")]
-        [Tooltip("Step keeps pieces level. Follow tilts pieces along the slope.")]
+        [Tooltip("Step keeps pieces level. Follow tilts pieces along the slope. " +
+                 "Align also tilts them across the slope, so they lie flat on the ground.")]
         [SerializeField] private BarrierSlopeMode _slopeMode = BarrierSlopeMode.Step;
-        [Tooltip("Largest tilt in Follow mode, in degrees.")]
+        [Tooltip("Largest tilt in the Follow and Align modes, in degrees.")]
         [Range(0f, 45f)]
         [SerializeField] private float _maximumPitch = 20f;
         [Tooltip("Scales each piece along the run so that the joints meet the spline exactly. " +

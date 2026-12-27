@@ -23,6 +23,8 @@ namespace LoogaSoft.Terrain.Geology
         // Step back of a block that stands in an opening, in meters, and the number of steps.
         private const float OpeningStep = 0.5f;
         private const int OpeningSteps = 14;
+        // Distance of the points in a block that the cave test reads, in meters.
+        private const float CaveTestStep = 2f;
         // Distance of the front of a block past the proud limit, in meters, where the terrain face is uneven.
         private const float UnevenReach = 2f;
         // Score of a square meter of block that shows the same side again nearby.
@@ -36,11 +38,19 @@ namespace LoogaSoft.Terrain.Geology
         // Overlap of the stacks and rows on a tall face. The edges of large blocks lie far behind their front.
         private const float TallStackOverlap = 0.36f;
         private const float TallRowOverlap = 0.2f;
+        // A block that comes out of the ground behind the rim goes down by this much at most, in meters. The ground counts from
+        // the reach behind the rim. The blocks stay the cover below it, because their detailed mesh is rougher than the
+        // tested points. The slack is the height that can stay.
+        private const float LargestLowering = 2.5f;
+        private const float RimGroundReach = 0.75f;
+        private const float RimGroundCover = 0.3f;
+        private const float RimGroundSlack = 0.1f;
+        private const int RimGroundSteps = 6;
         // Steps of the search for the column at a point.
         private const int ColumnSearchSteps = 12;
 
         private static void FillStacked(FaceMap map, Column[] columns, CliffWallKit kit, List<CliffWallKitPiece> pieces,
-            IReadOnlyList<RockFaceOpening> openings, List<Placement> result, CancellationToken cancel)
+            KitClearance clearance, List<Placement> result, CancellationToken cancel)
         {
             List<CliffWallKitPiece> blocks = pieces.FindAll(piece => piece.Uprights.Length > 0);
             if (blocks.Count == 0) return;
@@ -56,11 +66,11 @@ namespace LoogaSoft.Terrain.Geology
             {
                 int end = start + 1;
                 while (end < columns.Length && columns[end].Section == columns[start].Section) end++;
-                AddSection(map, columns, kit, blocks, openings, start, end, width, placed);
+                AddSection(map, columns, kit, blocks, clearance, start, end, width, placed);
                 start = end;
             }
-            CloseGaps(map, columns, kit, blocks, openings, FillStride, 0, placed, cancel);
-            CloseGaps(map, columns, kit, blocks, openings, FillStride, FillStride / 2, placed, cancel);
+            CloseGaps(map, columns, kit, blocks, clearance, FillStride, 0, placed, cancel);
+            CloseGaps(map, columns, kit, blocks, clearance, FillStride, FillStride / 2, placed, cancel);
             foreach (Candidate candidate in placed)
             {
                 AddPlacement(candidate, result);
@@ -70,7 +80,7 @@ namespace LoogaSoft.Terrain.Geology
         // Adds the stacks of a section at even distances along the foot of the face. On a convex corner the foot is longer
         // than the spline.
         private static void AddSection(FaceMap map, Column[] columns, CliffWallKit kit, List<CliffWallKitPiece> blocks,
-            IReadOnlyList<RockFaceOpening> openings, int start, int end, float width, List<Candidate> placed)
+            KitClearance clearance, int start, int end, float width, List<Candidate> placed)
         {
             var lengths = new float[end - start];
             float scale = 0f;
@@ -95,7 +105,7 @@ namespace LoogaSoft.Terrain.Geology
                 int index = System.Array.BinarySearch(lengths, along);
                 index = start + Mathf.Clamp(index < 0 ? ~index : index, 0, end - start - 1);
                 if (!columns[index].Active) continue;
-                AddStack(map, columns, kit, blocks, openings, index, random, first, placed);
+                AddStack(map, columns, kit, blocks, clearance, index, random, first, placed);
             }
         }
 
@@ -164,7 +174,7 @@ namespace LoogaSoft.Terrain.Geology
 
         // Adds blocks from the rim down to the foot. The block at the first index is the first one of the section.
         private static void AddStack(FaceMap map, Column[] columns, CliffWallKit kit, List<CliffWallKitPiece> blocks,
-            IReadOnlyList<RockFaceOpening> openings, int index, System.Random random, int first, List<Candidate> placed)
+            KitClearance clearance, int index, System.Random random, int first, List<Candidate> placed)
         {
             Column column = columns[index];
             float top = column.RimHeight + Range(random, kit.RimRise);
@@ -183,7 +193,7 @@ namespace LoogaSoft.Terrain.Geology
                     float shift = Range(random, new Vector2(-0.3f, 0.3f)) * share * scale * (piece.Max.x - piece.Min.x);
                     int place = map.Column(index + Mathf.RoundToInt(shift / ColumnSpacing));
                     if (place < 0 || !columns[place].Active) place = index;
-                    Candidate candidate = TestBlock(map, columns, kit, piece, scale, place, top, proud, openings, random, first,
+                    Candidate candidate = TestBlock(map, columns, kit, piece, scale, place, top, proud, clearance, random, first,
                         placed);
                     if (candidate.Score > best.Score)
                     {
@@ -204,7 +214,7 @@ namespace LoogaSoft.Terrain.Geology
         // Closes the open cells of the map with small blocks that stand further back than the stacks. The offset gives the
         // tested cell of each square.
         private static void CloseGaps(FaceMap map, Column[] columns, CliffWallKit kit, List<CliffWallKitPiece> blocks,
-            IReadOnlyList<RockFaceOpening> openings, int stride, int offset, List<Candidate> placed,
+            KitClearance clearance, int stride, int offset, List<Candidate> placed,
             CancellationToken cancel)
         {
             int baseRow = Mathf.RoundToInt(map.Bottom / CellSize);
@@ -238,7 +248,7 @@ namespace LoogaSoft.Terrain.Geology
                         float top = height + Range(random, new Vector2(0.3f, 0.7f)) * (piece.Max.y - piece.Min.y) * scale;
                         top = Mathf.Min(top, columns[index].RimHeight + kit.RimRise.x);
                         Candidate candidate = TestBlock(map, columns, kit, piece, scale, index, top,
-                            kit.ProudRange.x * Range(random, new Vector2(0.4f, 1f)), openings, random, placed.Count, placed);
+                            kit.ProudRange.x * Range(random, new Vector2(0.4f, 1f)), clearance, random, placed.Count, placed);
                         if (candidate.NewArea >= smallest && candidate.Score > best.Score)
                         {
                             best = candidate;
@@ -295,7 +305,7 @@ namespace LoogaSoft.Terrain.Geology
         // Sets a random side of an upright block at the column with its top at the height. The middle of its front stands
         // the proud distance in front of the face, or further where the terrain would show through.
         private static Candidate TestBlock(FaceMap map, Column[] columns, CliffWallKit kit, CliffWallKitPiece piece,
-            float scale, int index, float top, float proud, IReadOnlyList<RockFaceOpening> openings, System.Random random,
+            float scale, int index, float top, float proud, KitClearance clearance, System.Random random,
             int first, List<Candidate> placed)
         {
             var result = new Candidate { Score = float.MinValue };
@@ -373,7 +383,16 @@ namespace LoogaSoft.Terrain.Geology
             move = Mathf.Min(move, ProudLimit(column, kit) + UnevenReach * TallFactor(column, kit) - outermost);
             move = Mathf.Min(move, -kit.BackDepth - backs[Mathf.FloorToInt((backs.Count - 1) * (1f - ProudShare))]);
             depth += move;
-            if (!ClearOpenings(openings, view, frame, scale, column, pivotHeight, stride, ref depth)) return result;
+            if (clearance.RimGround != null)
+            {
+                float above = AboveRimGround(clearance.RimGround, kit, view, frame, scale, column, depth, pivotHeight, stride);
+                if (above > LargestLowering) return result;
+                pivotHeight -= above;
+            }
+            float clear = depth;
+            if (!ClearOpenings(clearance, piece, view, frame, scale, column, pivotHeight, stride, ref depth)) return result;
+            if (clearance.RimGround != null && depth < clear && AboveRimGround(clearance.RimGround, kit, view, frame, scale,
+                    column, depth, pivotHeight, stride) > RimGroundSlack) return result;
 
             pivot = column.Origin + column.Outward * depth;
             int fresh = 0;
@@ -505,11 +524,43 @@ namespace LoogaSoft.Terrain.Geology
             return sum.sqrMagnitude > 1e-4f ? sum.normalized : columns[index].Outward;
         }
 
-        // Moves a block back until it is under the height limit of all openings. False when it cannot clear them.
-        private static bool ClearOpenings(IReadOnlyList<RockFaceOpening> openings, CliffWallKitPiece.View view,
+        // Largest height of a block over the level ground behind the rim, in meters. 0 = the block stays in the ground there.
+        private static float AboveRimGround(TerrainHeightSampler ground, CliffWallKit kit, CliffWallKitPiece.View view,
+            Quaternion frame, float scale, Column column, float depth, float pivotHeight, int stride)
+        {
+            Vector3 position = column.Origin + column.Outward * depth + Vector3.up * pivotHeight;
+            Vector3 edge = column.Outward * RimGroundReach;
+            // Ground that falls more than this toward the face is the brow. The wall covers the brow.
+            float brow = RimGroundReach * Mathf.Tan(kit.ShoulderAngle * Mathf.Deg2Rad);
+            // Ground below the middle of the face is in front of the wall.
+            float lowest = (column.RimHeight + column.FootHeight) * 0.5f;
+            float above = 0f;
+            for (int point = 0; point < view.Front.Length; point += stride)
+            {
+                Vector3 front = position + frame * (view.Front[point] * scale);
+                Vector3 back = position + frame * (view.Back[point] * scale);
+                if (Mathf.Max(front.y, back.y) < lowest) continue;
+                for (int step = 0; step <= RimGroundSteps; step++)
+                {
+                    Vector3 inside = Vector3.Lerp(front, back, step / (float)RimGroundSteps);
+                    if (!ground.TrySampleHeight(inside.x, inside.z, out float height) || height < lowest ||
+                        inside.y - height + RimGroundCover <= above ||
+                        !ground.TrySampleHeight(inside.x + edge.x, inside.z + edge.z, out float outer) ||
+                        height - outer > brow) continue;
+                    above = inside.y - height + RimGroundCover;
+                }
+            }
+            return above;
+        }
+
+        // Moves a block back until it is under the height limit of all openings and out of the caves. False when it cannot
+        // clear them.
+        private static bool ClearOpenings(KitClearance clearance, CliffWallKitPiece piece, CliffWallKitPiece.View view,
             Quaternion frame, float scale, Column column, float pivotHeight, int stride, ref float depth)
         {
-            if (openings == null || openings.Count == 0) return true;
+            Vector3 center = column.Origin + column.Outward * depth + Vector3.up * pivotHeight;
+            bool caves = clearance.HasCaveNear(center, piece.Longest * scale + OpeningSteps * OpeningStep);
+            if (!caves && (clearance.Openings == null || clearance.Openings.Count == 0)) return true;
             for (int step = 0; step <= OpeningSteps; step++)
             {
                 Vector3 position = column.Origin + column.Outward * depth + Vector3.up * pivotHeight;
@@ -521,15 +572,27 @@ namespace LoogaSoft.Terrain.Geology
                     Vector3 back = position + frame * (view.Back[point] * scale);
                     Vector3 middle = (front + back) * 0.5f;
                     tested++;
-                    if (front.y > HeightLimit(openings, front.x, front.z) ||
-                        middle.y > HeightLimit(openings, middle.x, middle.z) ||
-                        back.y > HeightLimit(openings, back.x, back.z))
+                    if (front.y > HeightLimit(clearance.Openings, front.x, front.z) ||
+                        middle.y > HeightLimit(clearance.Openings, middle.x, middle.z) ||
+                        back.y > HeightLimit(clearance.Openings, back.x, back.z) ||
+                        caves && CrossesCave(clearance, front, back))
                     {
                         blocked++;
                     }
                 }
                 if (blocked <= tested * BlockedShare) return true;
                 depth -= OpeningStep;
+            }
+            return false;
+        }
+
+        // Tests the depth of a block at steps shorter than the narrowest passage.
+        private static bool CrossesCave(KitClearance clearance, Vector3 front, Vector3 back)
+        {
+            int steps = Mathf.CeilToInt(Vector3.Distance(front, back) / CaveTestStep);
+            for (int step = 0; step <= steps; step++)
+            {
+                if (clearance.InCave(Vector3.Lerp(front, back, step / (float)Mathf.Max(1, steps)))) return true;
             }
             return false;
         }

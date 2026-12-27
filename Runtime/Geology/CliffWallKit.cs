@@ -101,6 +101,9 @@ namespace LoogaSoft.Terrain.Geology
         [Range(0f, 0.7f)] public float RowOverlap = 0.18f;
         [Tooltip("Smallest and largest height of the top of a stack above the rim, in meters.")]
         public Vector2 RimRise = new(0.3f, 2.2f);
+        [Tooltip("The blocks do not come out of the level ground behind the rim, for example on a quarry bench where " +
+                 "people walk.")]
+        public bool KeepRimGroundClear;
         [Tooltip("Smallest and largest step of a block in front of the block above it, in meters. A negative step gives " +
                  "an overhang.")]
         public Vector2 LedgeStep = new(-0.6f, 1.6f);
@@ -117,6 +120,11 @@ namespace LoogaSoft.Terrain.Geology
         [Tooltip("Share of the height of a foot boulder that is below the ground.")]
         [Range(0f, 0.9f)] public float FootSink = 0.35f;
         public int Seed = 1;
+
+        [Header("Ground")]
+        [Tooltip("The ground rise and the rock ground stamps change the ground around these rocks. Off keeps the ground as " +
+                 "it is.")]
+        public bool ChangesGround = true;
 
         internal CliffWallKit Copy()
         {

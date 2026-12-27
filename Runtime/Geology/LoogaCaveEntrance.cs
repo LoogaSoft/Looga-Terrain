@@ -70,6 +70,12 @@ namespace LoogaSoft.Terrain.Geology
         // The terrain shader blends the hole mask between texels, so a hole shows up to about half a texel into its
         // neighbours. Rock stays below the cover within this many texels of a hole.
         private const int HoleRockMargin = 1;
+        // The space for a rock lining starts this far behind the object and has its full depth after the slope, at the latest
+        // this far before the inner edge of the box, in meters. The opening itself keeps its size. A long slope would hide
+        // the rocks of the lining behind the generated wall.
+        private const float LiningStart = 1f;
+        private const float LiningSlope = 1.5f;
+        private const float LiningEnd = 0.5f;
         // A vertex this close to the terrain height lies on the terrain surface, in meters.
         private const float OnTerrainReach = 0.3f;
 
@@ -435,6 +441,27 @@ namespace LoogaSoft.Terrain.Geology
         }
 
         /// <summary>
+        /// True when a cliff wall has kit rocks in the box. The entrance takes no surface from them: the rocks stand in
+        /// front of its mesh.
+        /// </summary>
+        internal bool HasKitFrame()
+        {
+            if (!isActiveAndEnabled) return false;
+            Bounds box = WorldBox();
+            foreach (LoogaCliffWall wall in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaCliffWall>())
+            {
+                if (wall.isActiveAndEnabled && wall.HasKitRockIn(box)) return true;
+            }
+            return false;
+        }
+
+        private Bounds WorldBox()
+        {
+            float half = 0.5f * _width;
+            return WorldBounds(Frame(), new Vector3(-half, -_below, -_inside), new Vector3(half, _height, _outside));
+        }
+
+        /// <summary>
         /// World bounds of the boxes of the active entrances, with the reach of the rays. Cliff walls and rock faces
         /// keep the CPU copy of their finest meshes there, so the entrances copy the full wall shape and not the
         /// coarser collider. Main thread.
@@ -445,9 +472,7 @@ namespace LoogaSoft.Terrain.Geology
             foreach (LoogaCaveEntrance entrance in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaCaveEntrance>())
             {
                 if (!entrance.isActiveAndEnabled) continue;
-                float half = 0.5f * entrance._width;
-                Bounds bounds = WorldBounds(entrance.Frame(), new Vector3(-half, -entrance._below, -entrance._inside),
-                    new Vector3(half, entrance._height, entrance._outside));
+                Bounds bounds = entrance.WorldBox();
                 bounds.Expand(2f * (RayStart + entrance._cellSize));
                 areas.Add(bounds);
             }
@@ -501,7 +526,8 @@ namespace LoogaSoft.Terrain.Geology
                     Segments = segmentArray, Heights = heightArray, WallDepths = wallArray, Rock = rock,
                     Frame = frame, Min = min, Max = max, Step = step, Samples = samples,
                     BumpScale = system.BumpSize, Roughness = system.Roughness,
-                    RoughnessScale = system.RoughnessScale, Band = _edgeBand, Inset = EdgeInset
+                    RoughnessScale = system.RoughnessScale, Band = _edgeBand, Inset = EdgeInset,
+                    Lining = LiningRange()
                 }.Schedule(count, 1024);
                 new EntranceMeshJob
                 {
@@ -509,7 +535,8 @@ namespace LoogaSoft.Terrain.Geology
                     Positions = positions, Normals = normals, Indices = indices
                 }.Schedule(field).Complete();
                 if (indices.Length == 0) return;
-                CreateOutput(system, segments.ToArray(), frame, min, step, samples, heights, wallRenderers.Count > 0,
+                CreateOutput(system, segmentArray, frame, min, step, samples, heights,
+                    wallRenderers.Count > 0 || HasKitFrame(),
                     wallColliders.Colliders, positions.AsArray(), normals.AsArray(), indices.AsArray());
             }
             finally
@@ -528,6 +555,13 @@ namespace LoogaSoft.Terrain.Geology
             _boxMax = max;
             Built.Add(this);
             UploadBoxes();
+        }
+
+        // Frame z where the space for a rock lining starts and where it has its full depth.
+        private float2 LiningRange()
+        {
+            float full = Mathf.Max(-LiningStart - LiningSlope, -_inside + _edgeBand + LiningEnd);
+            return new float2(-LiningStart, Mathf.Min(-LiningStart - 0.5f, full));
         }
 
         // Terrain height of each grid column (x, z).
@@ -752,9 +786,31 @@ namespace LoogaSoft.Terrain.Geology
             public Vector2 Shade;
         }
 
-        // rockFrame: cliff walls or rock faces frame the opening. Steep ground there is rock, as the walls beside it.
+        // How far a point takes its ground from in front of itself, in meters: to a fixed distance past the foot of the
+        // rock above it. The steep terrain of a cut face has rock layers, also a little in front of its foot. A floor
+        // there moves out of them too.
+        private static float FloorGroundShift(float[] heights, int3 samples, float step, int column, int depth,
+            float height, float facing)
+        {
+            bool UnderRock(int row) => heights[row * samples.x + column] - height > UnderRockDepth;
+
+            if (UnderRock(depth))
+            {
+                int foot = depth;
+                while (foot + 1 < samples.z && UnderRock(foot + 1)) foot++;
+                return (foot - depth) * step + FloorGroundReach;
+            }
+            int reach = Mathf.CeilToInt(FloorGroundReach / step);
+            for (int back = 1; back <= reach && back <= depth; back++)
+            {
+                if (UnderRock(depth - back)) return Mathf.Max(0f, FloorGroundReach - back * step) * facing;
+            }
+            return 0f;
+        }
+
+        // rockFrame: cliff walls, rock faces or kit rocks frame the opening. Steep ground there is rock, as the walls beside it.
         // Without them, for example at a river bank, the terrain keeps its own look and only the cave cut is rock.
-        private void CreateOutput(LoogaCaveSystem system, CaveSegment[] segments, Matrix4x4 frame, Vector3 min,
+        private void CreateOutput(LoogaCaveSystem system, NativeArray<CaveSegment> segments, Matrix4x4 frame, Vector3 min,
             float step, int3 samples, float[] heights, bool rockFrame, HashSet<Collider> wallColliders,
             NativeArray<float3> positions, NativeArray<float3> normals, NativeArray<int> indices)
         {
@@ -783,9 +839,9 @@ namespace LoogaSoft.Terrain.Geology
                 // Without a rock frame the terrain ground goes on into the opening on the walls too, as the terrain lip
                 // of the cave: a natural mouth in a bank. A mined portal in a rock face keeps rock walls.
                 float cover = (rockFrame ? facing : 1f) * daylight;
-                float caveDistance = CaveField.Evaluate(segments, (float3)world, system.BumpSize, system.Roughness,
-                    system.RoughnessScale);
                 float terrain = heights[depth * samples.x + column];
+                float caveDistance = EntranceFieldJob.Cave(segments, world, local.z, terrain - world.y, LiningRange(),
+                    system.BumpSize, system.Roughness, system.RoughnessScale);
                 // Without a rock frame, a surface on intact terrain shows the terrain, also on the rim of a shaft.
                 if (!rockFrame && (caveDistance > CaveSurfaceReach ||
                         Mathf.Abs(terrain - world.y) < OnTerrainReach && !NearHole(world, holes, terrains, 0)))
@@ -793,12 +849,8 @@ namespace LoogaSoft.Terrain.Geology
                     cover = 1f;
                 }
                 // A floor under the rock shows the ground in front of the opening, not the ground above the rock.
-                Vector2 offset = Vector2.zero;
-                if (local.z < 0f && terrain - world.y > UnderRockDepth)
-                {
-                    Vector3 reach = forward * (-local.z + FloorGroundReach);
-                    offset = new Vector2(reach.x, reach.z);
-                }
+                Vector3 reach = forward * FloorGroundShift(heights, samples, step, column, depth, world.y, facing);
+                var offset = new Vector2(reach.x, reach.z);
                 // On a wall surface the mesh shows the wall: its cavity and its ground cover, for example a soil cap.
                 // The wall offset shows the ground beside the rock, not the rock layers of the terrain under it. Open
                 // flat ground keeps its own cover where a buried wall foot has less, also a floor cut below the
@@ -1135,6 +1187,21 @@ namespace LoogaSoft.Terrain.Geology
         public float RoughnessScale;
         public float Band;
         public float Inset;
+        // Frame z where the space for a rock lining starts (x) and where it has its full depth (y).
+        public float2 Lining;
+
+        // The cave with the space for a rock lining. The space goes to 0 toward the opening, and it has its full depth where
+        // the cave mesh goes on, so the two meshes meet. ground = terrain height above the point.
+        public static float Cave(NativeArray<CaveSegment> segments, float3 world, float depth, float ground, float2 lining,
+            float bumpScale, float roughness, float roughnessScale)
+        {
+            float cave = CaveField.Evaluate(segments, world, bumpScale, roughness, roughnessScale);
+            float weight = math.saturate(math.unlerp(lining.x, lining.y, depth));
+            if (weight <= 0f) return cave;
+            float lined = CaveField.EvaluateLined(segments, world, bumpScale, roughness, roughnessScale, ground);
+            // Both are the largest value far from the cave.
+            return cave > 1e6f || lined > 1e6f ? math.min(cave, lined) : math.lerp(cave, lined, weight);
+        }
 
         public void Execute(int index)
         {
@@ -1148,7 +1215,7 @@ namespace LoogaSoft.Terrain.Geology
             float wall = wallDepth > -5e3f ? wallDepth - local.z : wallDepth;
             float solid = math.max(ground, wall);
             float cave = Segments.Length > 0
-                ? CaveField.Evaluate(Segments, world, BumpScale, Roughness, RoughnessScale)
+                ? Cave(Segments, world, local.z, ground, Lining, BumpScale, Roughness, RoughnessScale)
                 : float.MaxValue;
             float edge = math.min(math.min(local.x - Min.x, Max.x - local.x), math.min(local.z - Min.z, Max.z - local.z));
             edge = math.min(edge, Max.y - local.y);

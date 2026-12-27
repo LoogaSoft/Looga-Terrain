@@ -1262,6 +1262,10 @@ namespace LoogaSoft.Terrain.Surface
                     name = name + " (Mesh)",
                     hideFlags = HideFlags.HideAndDontSave
                 };
+                // The cover lies in front of its rock. In a depth prepass it hid the rock where the color pass cuts the
+                // cover away, and the background showed there. The G-buffer pass writes the depth of the cover.
+                _meshMaterial.SetShaderPassEnabled("DepthOnly", false);
+                _meshMaterial.SetShaderPassEnabled("DepthNormals", false);
                 ApplyTo(_meshMaterial);
                 return _meshMaterial;
             }

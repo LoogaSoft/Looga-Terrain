@@ -330,6 +330,48 @@ namespace LoogaSoft.Terrain.Geology
             return nearest;
         }
 
+        /// <summary>Copies of the cave space in an area, for builders on worker threads. Main thread.</summary>
+        internal static List<CaveSpace> CopySpaces(Rect area)
+        {
+            var spaces = new List<CaveSpace>();
+            foreach (LoogaCaveSystem system in Enabled)
+            {
+                CaveSpace near = system.CopySpace().Near(new Vector3(area.xMin, float.MinValue, area.yMin),
+                    new Vector3(area.xMax, float.MaxValue, area.yMax));
+                if (near.Segments.Length > 0) spaces.Add(near);
+            }
+            return spaces;
+        }
+
+        internal CaveSpace CopySpace() => new((CaveSegment[])_segments.Clone(), _bumpSize);
+
+        /// <summary>Copies of the cave parts with space for a rock lining and of the parts near them.</summary>
+        internal CaveSpace CopyLinedSpace(out Bounds bounds)
+        {
+            bounds = default;
+            bool any = false;
+            foreach (CaveSegment segment in _segments)
+            {
+                if (segment.Lining <= 0f) continue;
+                var own = new Bounds();
+                own.SetMinMax(segment.BoundsMin, segment.BoundsMax);
+                if (any)
+                {
+                    bounds.Encapsulate(own);
+                }
+                else
+                {
+                    bounds = own;
+                }
+                any = true;
+            }
+            bounds.Expand(any ? 30f : 0f);
+            return any ? CopySpace().Near(bounds.min, bounds.max) : new CaveSpace(Array.Empty<CaveSegment>(), _bumpSize);
+        }
+
+        /// <summary>A value that changes with the cave shape. 0 = no shape yet.</summary>
+        internal ulong ShapeValue => _shapeHash;
+
         /// <summary>Builds the cave now. Main thread.</summary>
         [ContextMenu("Rebuild")]
         public void Rebuild()
@@ -727,6 +769,7 @@ namespace LoogaSoft.Terrain.Geology
                 Add((float)segment.Shape);
                 Add(segment.NoiseAmplitude);
                 Add(segment.StartPlane.x); Add(segment.StartPlane.y);
+                if (segment.Lining > 0f) Add(segment.Lining);
             }
             Add(_bumpSize);
             Add(_roughness);
@@ -1154,7 +1197,8 @@ namespace LoogaSoft.Terrain.Geology
                 }.Schedule(JobHandle.CombineDependencies(handles));
                 JobHandle visible = new CaveVisibilityJob
                 {
-                    Air = air, Distance = distance, Visibility = visibility, Reach = _daylightReach, Darkness = _darkness
+                    Air = air, Distance = distance, Visibility = visibility, Size = size,
+                    Reach = _daylightReach, Darkness = _darkness
                 }.Schedule(count, 4096, lit);
                 for (int index = 0; index < chunkJobs.Count; index++)
                 {
@@ -1345,7 +1389,7 @@ namespace LoogaSoft.Terrain.Geology
                 Segments = job.Segments, Heights = heights, Cave = job.Cave, Ground = job.Ground,
                 Origin = apronOrigin, Step = step, Samples = samples, HeightOffset = columnOffset,
                 HeightWidth = width, BumpScale = _bumpSize, Roughness = _roughness,
-                RoughnessScale = _roughnessScale
+                RoughnessScale = _roughnessScale, Lined = segments.Exists(segment => segment.Lining > 0f)
             };
             job.Mesh = new CaveMeshJob
             {
@@ -1801,6 +1845,11 @@ namespace LoogaSoft.Terrain.Geology
                 }
             }
             _rockShapes.Clear();
+            // Kit rocks give no surface to the entrances, only the rock frame.
+            for (int index = 0; index < _entrances.Count; index++)
+            {
+                if (_entrances[index] && _entrances[index].HasKitFrame()) hash = unchecked(hash + (index + 1) * 486187739);
+            }
             return hash;
         }
 
@@ -1880,7 +1929,7 @@ namespace LoogaSoft.Terrain.Geology
             }
             if (_buildQueued && Time.realtimeSinceStartupAsDouble >= _buildTime && GroundIsSettled()) Rebuild();
             // A queued build reads the rock meshes again. Rock that waits for its build is not the rock cover.
-            if (!_buildQueued && !RockWaits()) CheckRockCover();
+            if (!_buildQueued && !RockWaits() && LiveWork.CountPending(LiveWork.KitWalls) == 0) CheckRockCover();
             foreach (LoogaCaveEntrance entrance in _entrances)
             {
                 if (entrance) entrance.RefreshDestroyedGround();

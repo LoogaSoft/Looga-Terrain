@@ -39,6 +39,8 @@ namespace LoogaSoft.Terrain.Geology
         // Height of the rock bumps on the walls and the roof, in meters. The bumps fade out over the lowest meters of
         // the walls, so the floor stays walkable. The cave system sets their size.
         public float NoiseAmplitude;
+        // Depth of the space for a rock lining behind the walls and the roof, in meters. Only the mesh reads it.
+        public float Lining;
         // Unit XZ normals of the end planes. A point is in the segment between the planes:
         // dot(p - Start, StartPlane) >= 0 and dot(p - End, EndPlane) <= 0.
         public float2 StartPlane;
@@ -63,6 +65,15 @@ namespace LoogaSoft.Terrain.Geology
         // Rise of the floor and drop of the roof per meter past an inner joint of a passage. It is larger than the
         // change of slope between two segments.
         private const float JointPinch = 1f;
+        // The space for a rock lining keeps this much rock to the cave parts without a lining, to the terrain surface and
+        // under each cave floor, in meters.
+        private const float LiningWall = 0.75f;
+        private const float LiningCover = 1.5f;
+        private const float LiningFloor = 1.5f;
+        // Thickness of the rock that stays between two cave parts that lie side by side, in meters, and the step of its
+        // direction test.
+        internal const float LiningBetween = 0.9f;
+        private const float DirectionStep = 0.2f;
 
         /// <summary>
         /// Signed distance to one segment without its noise. <paramref name="floorHeight"/> is the height of the point
@@ -238,6 +249,113 @@ namespace LoogaSoft.Terrain.Geology
             return AddRoughness(distance, point, roughness, roughnessScale);
         }
 
+        /// <summary>
+        /// The cave of the mesh: <see cref="Evaluate(NativeArray{CaveSegment}, float3, float, float, float)"/> with the
+        /// space for the rock lining. <paramref name="ground"/> is the terrain height above the point.
+        /// </summary>
+        public static float EvaluateLined(NativeArray<CaveSegment> segments, float3 point, float bumpScale,
+            float roughness, float roughnessScale, float ground)
+        {
+            float distance = float.MaxValue;
+            float lined = float.MaxValue;
+            float unlined = float.MaxValue;
+            float floor = float.MinValue;
+            float bumps = 0f;
+            bool sampled = false;
+            for (int index = 0; index < segments.Length; index++)
+            {
+                CaveSegment segment = segments[index];
+                if (math.any(point < segment.BoundsMin) || math.any(point > segment.BoundsMax)) continue;
+                float own = WithBumps(segment, point, bumpScale, ref bumps, ref sampled);
+                distance = math.min(distance, own);
+                floor = math.max(floor, UnderFloor(segment, point));
+                if (segment.Lining <= 0f)
+                {
+                    unlined = math.min(unlined, own);
+                    continue;
+                }
+                lined = math.min(lined, WithBumps(Grow(segment), point, bumpScale, ref bumps, ref sampled));
+            }
+            if (lined < distance)
+            {
+                lined = math.max(lined, math.max(floor, math.max(LiningWall - unlined, LiningCover - ground)));
+                if (lined < distance)
+                {
+                    lined = math.max(lined, Between(segments, point));
+                }
+                distance = math.min(distance, lined);
+            }
+            return AddRoughness(distance, point, roughness, roughnessScale);
+        }
+
+        // The segment with its walls and its roof moved out by the lining depth. The floor stays.
+        private static CaveSegment Grow(CaveSegment segment)
+        {
+            float depth = segment.Lining;
+            if (segment.Shape >= CaveShape.MinedRoom)
+            {
+                segment.StartSize += 2f * depth;
+                segment.EndSize += depth;
+                return segment;
+            }
+            float2 growth = segment.Shape == CaveShape.Shaft ? 2f * depth : new float2(2f * depth, depth);
+            segment.StartSize += growth;
+            segment.EndSize += growth;
+            return segment;
+        }
+
+        // Positive in the middle of the rock between two cave parts that lie side by side. Without it, the spaces for the
+        // rock lining met there and made a hole from one part to the other.
+        private static float Between(NativeArray<CaveSegment> segments, float3 point)
+        {
+            int first = -1;
+            float nearest = float.MaxValue;
+            for (int index = 0; index < segments.Length; index++)
+            {
+                CaveSegment segment = segments[index];
+                if (math.any(point < segment.BoundsMin) || math.any(point > segment.BoundsMax)) continue;
+                float own = Segment(segment, point, out _);
+                if (own >= nearest) continue;
+                nearest = own;
+                first = index;
+            }
+            if (first < 0) return float.MinValue;
+            float3 away = Away(segments[first], point, nearest);
+            float rock = float.MinValue;
+            for (int index = 0; index < segments.Length; index++)
+            {
+                CaveSegment segment = segments[index];
+                if (index == first || math.any(point < segment.BoundsMin) || math.any(point > segment.BoundsMax)) continue;
+                float own = Segment(segment, point, out _);
+                float middle = (own - nearest) * 0.5f;
+                if (middle >= LiningBetween * 0.5f) continue;
+                // The parts lie on opposite sides of the point. At a bend or over a junction they lie on the same side.
+                float opposite = math.saturate(math.unlerp(-0.3f, -0.65f, math.dot(away, Away(segment, point, own))));
+                if (opposite <= 0f) continue;
+                rock = math.max(rock, math.lerp(-1f, LiningBetween * 0.5f, opposite) - middle);
+            }
+            return rock;
+        }
+
+        // Unit direction away from the space of a segment.
+        private static float3 Away(in CaveSegment segment, float3 point, float distance)
+        {
+            var next = new float3(Segment(segment, point + new float3(DirectionStep, 0f, 0f), out _),
+                Segment(segment, point + new float3(0f, DirectionStep, 0f), out _),
+                Segment(segment, point + new float3(0f, 0f, DirectionStep), out _));
+            return math.normalizesafe(next - distance);
+        }
+
+        // Positive in the rock close under the floor of a segment, so the lining of a lower part does not open it.
+        private static float UnderFloor(in CaveSegment segment, float3 point)
+        {
+            if (segment.Shape == CaveShape.Shaft) return float.MinValue;
+            Segment(segment, point, out float height);
+            if (height >= 0f || height <= -LiningFloor) return float.MinValue;
+            var above = new float3(point.x, point.y - height + 0.5f, point.z);
+            return Segment(segment, above, out _) < 0.5f ? math.min(LiningFloor + height, -height) : float.MinValue;
+        }
+
         // The segment distance with its wall bumps. The bump noise is the same field for all segments, so it is read
         // once per point.
         private static float WithBumps(in CaveSegment segment, float3 point, float bumpScale, ref float bumps,
@@ -289,6 +407,8 @@ namespace LoogaSoft.Terrain.Geology
         public float BumpScale;
         public float Roughness;
         public float RoughnessScale;
+        // True when a segment has space for a rock lining.
+        public bool Lined;
 
         public void Execute(int index)
         {
@@ -296,8 +416,11 @@ namespace LoogaSoft.Terrain.Geology
             int y = index / Samples % Samples;
             int z = index / (Samples * Samples);
             float3 point = Origin + new float3(x, y, z) * Step;
-            Cave[index] = CaveField.Evaluate(Segments, point, BumpScale, Roughness, RoughnessScale);
-            Ground[index] = Heights[(HeightOffset.y + z) * HeightWidth + HeightOffset.x + x] - point.y;
+            float ground = Heights[(HeightOffset.y + z) * HeightWidth + HeightOffset.x + x] - point.y;
+            Cave[index] = Lined
+                ? CaveField.EvaluateLined(Segments, point, BumpScale, Roughness, RoughnessScale, ground)
+                : CaveField.Evaluate(Segments, point, BumpScale, Roughness, RoughnessScale);
+            Ground[index] = ground;
         }
     }
 

@@ -54,6 +54,10 @@ namespace LoogaSoft.Terrain.Geology
         [SerializeField, Min(0f)] private float _cornerRadius = 0.5f;
         [Tooltip("Optional width and height for each knot of the spline. The values blend between knots.")]
         [SerializeField] private List<CavePassageKnot> _knots = new();
+        [Tooltip("Depth of the space for a rock lining behind the walls and the roof, in meters. The generated walls and " +
+                 "roof move back, and the floor stays. A Cave Rock Lining on the cave system fills the space with rocks. " +
+                 "0 = no lining.")]
+        [SerializeField, Range(0f, 4f)] private float _liningDepth;
 
         public SplineContainer Spline => _spline ? _spline : GetComponent<SplineContainer>();
         public CavePassageShape Shape => _shape;
@@ -61,6 +65,7 @@ namespace LoogaSoft.Terrain.Geology
         public float Width => _width;
         public float Height => _height;
         public float CornerRadius => _cornerRadius;
+        public float LiningDepth => _liningDepth;
         public List<CavePassageKnot> Knots => _knots;
 
         #region Built-in
@@ -86,6 +91,13 @@ namespace LoogaSoft.Terrain.Geology
             _width = Mathf.Max(0.5f, width);
             _height = Mathf.Max(0.5f, height);
             _cornerRadius = Mathf.Max(0f, cornerRadius);
+            RequestBuild();
+        }
+
+        /// <summary>Sets the depth of the space for a rock lining and builds the cave again. 0 = no lining.</summary>
+        public void SetLiningDepth(float depth)
+        {
+            _liningDepth = Mathf.Max(0f, depth);
             RequestBuild();
         }
 
@@ -126,10 +138,10 @@ namespace LoogaSoft.Terrain.Geology
                 // A natural cross-section bulges to 1.1 times the width.
                 float widthScale = natural ? 0.55f : 0.5f;
                 float reach = math.max(sizes[index].x, sizes[index + 1].x) * widthScale + JointOverlap + bumps +
-                    margin;
+                    _liningDepth + margin;
                 float3 min = math.min(points[index], points[index + 1]) - new float3(reach, margin, reach);
                 float3 max = math.max(points[index], points[index + 1]) +
-                    new float3(reach, math.max(sizes[index].y, sizes[index + 1].y) + bumps + margin, reach);
+                    new float3(reach, math.max(sizes[index].y, sizes[index + 1].y) + bumps + _liningDepth + margin, reach);
                 segments.Add(new CaveSegment
                 {
                     Start = points[index],
@@ -139,6 +151,7 @@ namespace LoogaSoft.Terrain.Geology
                     CornerRadius = _cornerRadius,
                     Shape = natural ? CaveShape.Natural : CaveShape.Cut,
                     NoiseAmplitude = bumps,
+                    Lining = _liningDepth,
                     StartPlane = math.normalizesafe(before + along, along),
                     EndPlane = math.normalizesafe(along + after, along),
                     StartOverlap = index > 0 ? JointOverlap : 0f,

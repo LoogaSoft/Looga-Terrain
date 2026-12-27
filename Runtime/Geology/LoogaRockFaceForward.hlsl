@@ -1295,8 +1295,10 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     // of the rock, and keeps the rock normal. A renderer without terrain control maps has no layers and keeps the rock.
     // Dust Reach keeps the upper part of the blend height clean. 0.5 = the lower half of the blend height.
     half reach = saturate(1.0h - (1.0h - groundWeight) / max(_GroundDustReach, 0.05h));
+    // The floor of a cave is ground, not rock with dust, so each layer covers it fully.
+    bool caveFloor = _LoogaCaveShade > 0.5h;
     [branch]
-    if (reach > 0.001h && _GroundLayerCount > 0.5 && _GroundDustAmount > 0.001h)
+    if (reach > 0.001h && _GroundLayerCount > 0.5 && (caveFloor || _GroundDustAmount > 0.001h))
     {
         half3 groundAlbedo;
         half3 groundNormal;
@@ -1308,7 +1310,7 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
         half objectDust;
         LoogaSampleTerrainGround(positionWS, positionWS.xz + input.groundOffset, positionDx, positionDy,
             geometryNormal, groundAlbedo, groundNormal, groundSmoothness, coverStrength, groundOcclusion, objectDust);
-        half dustWeight = reach * objectDust;
+        half dustWeight = caveFloor ? reach : reach * objectDust;
         [branch]
         if (dustWeight > 0.001h)
         {
@@ -1328,11 +1330,15 @@ void RockSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
                                  RockValueNoise(positionWS * 6.3 + 5.7) * 0.4) - 0.5h;
             half dust = saturate((dustWeight - 0.5h + grains * 0.6h - (textureBrightness - 0.4h) * 0.3h -
                                   ((half)mask.b - 0.5h) * _GroundHeightBlend) / _GroundContrast + 0.5h);
-            dust *= _GroundDustAmount;
+            dust *= caveFloor ? 1.0h : _GroundDustAmount;
             albedo = lerp(albedo, groundAlbedo * _GroundColor.rgb, dust);
             smoothness = lerp(smoothness, groundSmoothness, dust);
-            // A dust film fills the fine relief of the rock a little. The rock shape stays.
-            normalWS = normalize(lerp(normalWS, geometryNormal, dust * 0.5h));
+            // A dust film fills the fine relief of the rock a little. The rock shape stays. A cave floor has the relief of
+            // the ground.
+            normalWS = normalize(caveFloor
+                ? lerp(normalWS, groundNormal, dust)
+                : lerp(normalWS, geometryNormal, dust * 0.5h));
+            occlusion = caveFloor ? lerp(occlusion, groundOcclusion, dust) : occlusion;
         }
     }
 #endif

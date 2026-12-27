@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- New: `LoogaCaveRockLining` covers the walls and the roof of a cave with kit rocks, large rocks first, then a few fillers. Passages and
+  chambers have a Lining Depth: the cave rock moves back by this depth, and the rocks fill the space up to the old wall. The floor, the
+  width and the head room stay. The rocks follow each change of the cave.
+- Changed: stacked cliff kit walls that keep the rim ground clear now cover a round ground edge behind the rim. The ground counts as
+  brow from the shoulder angle of the kit.
+- New: `BarrierSlopeMode.Align`. The pieces of a barrier set lie flat on the ground, tilted along and across the slope. Step keeps them
+  upright and buries the high end.
+- Changed: the floors of a cave show the ground of the Floor Ground point fully, for example gravel, with its relief. Before, the rock
+  showed, with a thin dust film from the layers that leave dust.
+- Fixed: a strip of rock ground across the floor of a `LoogaCaveEntrance`, below the steep terrain of the cut face. The floor takes its
+  ground from in front of the foot of the rock.
+- Kit walls (`LoogaCliffWall`, Kit style) keep their rocks out of the caves and build again when a cave near them changes.
+- New: `CliffWallKit.KeepRimGroundClear`. The blocks of a kit wall do not come out of the level ground behind the rim, for example on a
+  quarry bench where people walk.
+- `LoogaCaveEntrance` has the space for a rock lining too. It starts behind the opening, so the opening keeps its shape.
+- Kit rocks count as the rock frame of a `LoogaCaveEntrance`, as mesh walls do. Before, the entrance drew terrain ground on the cut face
+  between the rocks and the opening.
+- Fixed: thin blue slits and holes along the ground cover of caves, cave entrances and rock faces. A full depth prepass drew the cover also
+  where the color pass cuts it away, so nothing was visible there but the background. The cover has no prepass now.
+- New: `CliffWallKit.ChangesGround`. Off, the rocks do not raise the ground or change the plants around them.
+- Fixed: bright patches on rocks that stand partly in a cave wall. The sky visibility had no value inside the rock, which counted as open
+  sky. Rock cells next to cave air now have the value of that air.
 - Changed: the water reflection does no work while the camera sees almost no water (less than 1/65536 of the pixels, about 130 pixels at
   4K). The graphics card counts the visible water pixels in the same frame, so the reflection never comes late. That little water reflects
   the probes and the sky. `LoogaWaterReflectionFeature.SkipHiddenWater`, on by default. The draw of the water depth also no longer copies

@@ -223,6 +223,9 @@ namespace LoogaSoft.Terrain.Geology
             _output?.GetRenderers(level, result);
         }
 
+        /// <summary>True when the center of a kit rock of the wall is in the area.</summary>
+        internal bool HasKitRockIn(Bounds area) => _kitOutput != null && _kitOutput.HasRockIn(area);
+
         /// <summary>
         /// Adds the vertex count and the bounds of the generated meshes of one LOD level, without a read of the virtual
         /// geometry meshes, for checks that see whether the rock changed.
@@ -407,11 +410,14 @@ namespace LoogaSoft.Terrain.Geology
             List<CliffWallKitPiece> footPieces = CliffWallKitPiece.Read(kit.FootBoulders);
             var placements = new List<CliffWallKitBuilder.Placement>();
             KitCoverage = CliffWallKitBuilder.Build(points, sections, _spline.Spline.Closed, _settings.Copy(), kit, pieces,
-                footPieces, _openings, terrain, placements);
+                footPieces, new KitClearance(_openings, LoogaCaveSystem.CopySpaces(_buildArea))
+                {
+                    RimGround = kit.KeepRimGroundClear ? terrain : null
+                }, terrain, placements);
             SetKit(placements);
 #if UNITY_EDITOR
             if (Application.isPlaying) return;
-            _groundHash = terrain.Hash();
+            _groundHash = GroundHash(terrain, _buildArea);
             CheckGroundLater(!TerrainBaseHeights.AreSettled);
             WriteKit(KitKey());
 #endif
@@ -419,7 +425,7 @@ namespace LoogaSoft.Terrain.Geology
 
         private void SetKit(List<CliffWallKitBuilder.Placement> placements)
         {
-            _kitOutput = RockKitOutput.Create(this, placements, _settings.Colliders);
+            _kitOutput = RockKitOutput.Create(this, placements, _settings.Colliders, _kit.ChangesGround);
             KitPieceCount = _kitOutput.Count;
         }
 
@@ -438,7 +444,7 @@ namespace LoogaSoft.Terrain.Geology
                 KitCoverage = reader.ReadSingle();
                 _buildArea = new Rect(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
                 _groundHash = Hash128.Parse(reader.ReadString());
-            });
+            }, _kit.ChangesGround);
             if (_kitOutput == null) return false;
             KitPieceCount = _kitOutput.Count;
             _buildQueued = false;
@@ -488,7 +494,7 @@ namespace LoogaSoft.Terrain.Geology
                 if (!_groundRead.IsReady) return;
                 try
                 {
-                    if (_groundRead.Hash() != _groundHash) QueueBuild();
+                    if (GroundHash(_groundRead, _buildArea) != _groundHash) QueueBuild();
                 }
                 catch (System.InvalidOperationException)
                 {
@@ -518,7 +524,18 @@ namespace LoogaSoft.Terrain.Geology
         {
             if (_groundChange < 0.0 && _groundRead == null || !TerrainBaseHeights.AreSettled) return false;
             using var terrain = new TerrainHeightSampler(_buildArea);
-            return terrain.Hash() != _groundHash;
+            return GroundHash(terrain, _buildArea) != _groundHash;
+        }
+
+        // The terrain heights and the caves that the blocks stand clear of.
+        private static Hash128 GroundHash(TerrainHeightSampler terrain, Rect area)
+        {
+            Hash128 hash = terrain.Hash();
+            foreach (CaveSpace cave in LoogaCaveSystem.CopySpaces(area))
+            {
+                cave.AppendTo(ref hash);
+            }
+            return hash;
         }
 
         // One build of the stacked layout on a worker thread. The old blocks stay until it ends.
@@ -557,17 +574,20 @@ namespace LoogaSoft.Terrain.Geology
                 Key = KitKey()
             };
             build.Terrain = new TerrainHeightSampler(build.Area);
-            build.GroundHash = build.Terrain.Hash();
+            build.GroundHash = GroundHash(build.Terrain, build.Area);
             CheckGroundLater(!TerrainBaseHeights.AreSettled);
             CliffWallKit kit = _kit.Copy();
             RockFaceSettings settings = _settings.Copy();
             bool closed = _spline.Spline.Closed;
-            var openings = new List<RockFaceOpening>(_openings);
+            var clearance = new KitClearance(new List<RockFaceOpening>(_openings), LoogaCaveSystem.CopySpaces(build.Area))
+            {
+                RimGround = kit.KeepRimGroundClear ? build.Terrain : null
+            };
             List<CliffWallKitPiece> pieces = CliffWallKitPiece.Read(kit.Pieces);
             List<CliffWallKitPiece> footPieces = CliffWallKitPiece.Read(kit.FootBoulders);
             CancellationToken cancel = build.Cancel.Token;
             build.Task = Task.Run(() => CliffWallKitBuilder.Build(points, sections, closed, settings, kit, pieces, footPieces,
-                openings, build.Terrain, build.Placements, cancel));
+                clearance, build.Terrain, build.Placements, cancel));
             _kitBuild = build;
             _kitBuilds++;
         }
@@ -727,7 +747,16 @@ namespace LoogaSoft.Terrain.Geology
         private void OnCaveShapeChanged(Bounds bounds)
         {
             var area = Rect.MinMaxRect(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z);
-            if (_buildArea.Overlaps(area)) QueueBuild();
+            if (!_buildArea.Overlaps(area)) return;
+#if UNITY_EDITOR
+            // The caves also start with a scene load. The check builds again only when the shape differs.
+            if (_style == CliffWallStyle.Kit)
+            {
+                CheckGroundLater(true);
+                return;
+            }
+#endif
+            QueueBuild();
         }
 
         private void WatchGround(RockFaceGroundSource source)

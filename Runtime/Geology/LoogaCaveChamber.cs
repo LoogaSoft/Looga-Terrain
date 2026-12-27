@@ -28,11 +28,16 @@ namespace LoogaSoft.Terrain.Geology
         [SerializeField, Min(0f)] private float _cornerRadius = 1f;
         [Tooltip("Height of the rock bumps on the walls and the roof of a natural room, in meters.")]
         [SerializeField, Min(0f)] private float _bumpHeight = 1.5f;
+        [Tooltip("Depth of the space for a rock lining behind the walls and the roof, in meters. The generated walls and " +
+                 "roof move back, and the floor stays. A Cave Rock Lining on the cave system fills the space with rocks. " +
+                 "0 = no lining.")]
+        [SerializeField, Range(0f, 4f)] private float _liningDepth;
 
         public CavePassageShape Shape => _shape;
         public float Width => _width;
         public float Depth => _depth;
         public float Height => _height;
+        public float LiningDepth => _liningDepth;
 
         #region Built-in
         private void OnEnable()
@@ -50,6 +55,13 @@ namespace LoogaSoft.Terrain.Geology
             RequestBuild();
         }
         #endregion
+
+        /// <summary>Sets the depth of the space for a rock lining and builds the cave again. 0 = no lining.</summary>
+        public void SetLiningDepth(float depth)
+        {
+            _liningDepth = Mathf.Max(0f, depth);
+            RequestBuild();
+        }
 
         /// <summary>Sets the room shape and size and builds the cave again.</summary>
         public void SetShape(CavePassageShape shape, float width, float depth, float height, float cornerRadius,
@@ -72,7 +84,7 @@ namespace LoogaSoft.Terrain.Geology
             Vector3 right = transform.right;
             float2 axis = math.normalizesafe(new float2(right.x, right.z), new float2(1f, 0f));
             float reach = math.length(new float2(_width, _depth)) * 0.5f * (natural ? NaturalBulge : 1f) + bumps +
-                margin;
+                _liningDepth * 1.5f + margin;
             segments.Add(new CaveSegment
             {
                 Start = floor,
@@ -82,10 +94,11 @@ namespace LoogaSoft.Terrain.Geology
                 CornerRadius = _cornerRadius,
                 Shape = natural ? CaveShape.NaturalRoom : CaveShape.MinedRoom,
                 NoiseAmplitude = bumps,
+                Lining = _liningDepth,
                 StartPlane = axis,
                 EndPlane = axis,
                 BoundsMin = floor - new float3(reach, margin, reach),
-                BoundsMax = floor + new float3(reach, _height + bumps + margin, reach)
+                BoundsMax = floor + new float3(reach, _height + bumps + _liningDepth + margin, reach)
             });
         }
 

@@ -70,6 +70,8 @@ namespace LoogaSoft.Terrain.Barriers
         private const string GeneratedName = "Generated Barrier";
         // Ground differences below this need no build (m).
         private const float GroundTolerance = 0.02f;
+        // The ground beside a piece at this distance from its middle gives the roll of the piece, in meters.
+        private const float AlignHalfWidth = 0.5f;
         // Gate posts nearer than this distance in meters are one post.
         private const float SharedPostDistance = 0.01f;
 
@@ -585,11 +587,22 @@ namespace LoogaSoft.Terrain.Barriers
             if (flatLength < 1e-4f)
                 return;
 
+            float alongScale = _set.StretchToFit ? (end - start).magnitude / _set.Step : 1f;
             float startHeight = GroundHeight(start);
             float endHeight = GroundHeight(end);
             Quaternion rotation;
             float height;
-            if (_set.SlopeMode == BarrierSlopeMode.Follow)
+            if (_set.SlopeMode == BarrierSlopeMode.Align)
+            {
+                height = AlignToGround(start, end, out rotation);
+                // The piece lies along the slope, so it needs the slope length to reach both joints.
+                if (_set.StretchToFit)
+                {
+                    float rise = (rotation * Vector3.forward).y;
+                    alongScale = flatLength / Mathf.Sqrt(1f - rise * rise) / _set.Step;
+                }
+            }
+            else if (_set.SlopeMode == BarrierSlopeMode.Follow)
             {
                 float pitch = Mathf.Clamp(Mathf.Atan2(endHeight - startHeight, flatLength) * Mathf.Rad2Deg, -_set.MaximumPitch, _set.MaximumPitch);
                 rotation = Quaternion.LookRotation(flat / flatLength) * Quaternion.Euler(-pitch, 0f, 0f);
@@ -604,11 +617,34 @@ namespace LoogaSoft.Terrain.Barriers
 
             Vector3 centre = (start + end) * 0.5f;
             centre.y = height;
-            float alongScale = _set.StretchToFit ? (end - start).magnitude / _set.Step : 1f;
             Transform piece = Spawn(prefab, centre + rotation * (_set.PieceOffset * _set.Scale), rotation,
                 new Vector3(_set.Scale, _set.Scale, _set.Scale * alongScale));
             AddColliders(piece);
             PieceCount++;
+        }
+
+        // Pitch and roll of the ground under a piece, from the ground beside both ends. The height of the piece centre
+        // puts the lowest corner on the ground, so no corner floats.
+        private float AlignToGround(Vector3 start, Vector3 end, out Quaternion rotation)
+        {
+            Vector3 along = end - start;
+            along.y = 0f;
+            float length = along.magnitude;
+            Quaternion heading = Quaternion.LookRotation(along / length);
+            Vector3 side = heading * Vector3.right * AlignHalfWidth;
+            float startLeft = GroundHeight(start - side), startRight = GroundHeight(start + side);
+            float endLeft = GroundHeight(end - side), endRight = GroundHeight(end + side);
+            float rise = (endLeft + endRight - startLeft - startRight) * 0.5f;
+            float tilt = (startRight + endRight - startLeft - endLeft) * 0.5f;
+            float limit = Mathf.Tan(_set.MaximumPitch * Mathf.Deg2Rad);
+            rise = Mathf.Clamp(rise, -limit * length, limit * length);
+            tilt = Mathf.Clamp(tilt, -limit * 2f * AlignHalfWidth, limit * 2f * AlignHalfWidth);
+            Vector3 forward = heading * new Vector3(0f, rise, length);
+            Vector3 right = heading * new Vector3(2f * AlignHalfWidth, tilt, 0f);
+            rotation = Quaternion.LookRotation(forward, Vector3.Cross(forward, right));
+            return Mathf.Min(
+                Mathf.Min(startLeft + (rise + tilt) * 0.5f, startRight + (rise - tilt) * 0.5f),
+                Mathf.Min(endLeft + (tilt - rise) * 0.5f, endRight - (rise + tilt) * 0.5f));
         }
 
         private void PlacePost(Vector3 joint, Vector3 direction)

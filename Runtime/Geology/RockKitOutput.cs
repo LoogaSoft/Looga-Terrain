@@ -28,9 +28,9 @@ namespace LoogaSoft.Terrain.Geology
         // Renderers that do not draw, for the tools that read the rock meshes. Made at the first call.
         private GameObject _tools;
 
-        /// <summary>The outputs that draw now. Tools read them, for example to find the ground around the rocks.</summary>
+        /// <summary>The outputs that change the ground around their rocks.</summary>
         public static IReadOnlyList<RockKitOutput> Outputs => Live;
-        /// <summary>Runs after an output starts or stops to draw.</summary>
+        /// <summary>Runs after an output that changes the ground starts or stops to draw.</summary>
         public static event Action OutputsChanged;
 
         /// <summary>The wall or the formation that made the rocks.</summary>
@@ -42,7 +42,8 @@ namespace LoogaSoft.Terrain.Geology
         /// <summary>World bounds of the placed prefabs.</summary>
         public Bounds Bounds { get; }
 
-        private RockKitOutput(Component owner, Dictionary<GameObject, List<InstanceSet.Placement>> placements, bool colliders)
+        private RockKitOutput(Component owner, Dictionary<GameObject, List<InstanceSet.Placement>> placements, bool colliders,
+            bool changesGround)
         {
             _owner = owner;
             _placements = placements;
@@ -63,12 +64,29 @@ namespace LoogaSoft.Terrain.Geology
                 }
             }
             Bounds = bounds;
+            if (!changesGround) return;
             Live.Add(this);
             OutputsChanged?.Invoke();
         }
 
+        /// <summary>True when the center of a rock is in the area.</summary>
+        public bool HasRockIn(Bounds area)
+        {
+            if (!Bounds.Intersects(area)) return false;
+            foreach (List<InstanceSet.Placement> placements in _placements.Values)
+            {
+                foreach (InstanceSet.Placement placement in placements)
+                {
+                    if (area.Contains(placement.Position)) return true;
+                }
+            }
+            return false;
+        }
+
         /// <summary>Draws the placements. The result is never null.</summary>
-        public static RockKitOutput Create(Component owner, List<CliffWallKitBuilder.Placement> placements, bool colliders)
+        /// <param name="changesGround">False keeps the ground stamps away from the rocks (<see cref="Outputs"/>).</param>
+        public static RockKitOutput Create(Component owner, List<CliffWallKitBuilder.Placement> placements, bool colliders,
+            bool changesGround = true)
         {
             var byPrefab = new Dictionary<GameObject, List<InstanceSet.Placement>>();
             foreach (CliffWallKitBuilder.Placement placement in placements)
@@ -85,14 +103,14 @@ namespace LoogaSoft.Terrain.Geology
                     Scale = Vector3.one * placement.Scale
                 });
             }
-            return new RockKitOutput(owner, byPrefab, colliders);
+            return new RockKitOutput(owner, byPrefab, colliders, changesGround);
         }
 
         /// <summary>Reads a cache file and draws it. Returns null when there is no file with this key.</summary>
         /// <param name="prefabs">Prefabs of the kit. The file holds their places in this list.</param>
         /// <param name="readMeta">Reads the values that the owner wrote.</param>
         public static RockKitOutput Load(Component owner, string path, Hash128? key, IReadOnlyList<GameObject> prefabs,
-            bool colliders, Action<BinaryReader> readMeta)
+            bool colliders, Action<BinaryReader> readMeta, bool changesGround = true)
         {
             using BinaryReader reader = GeneratedMeshCache.OpenFile(path, key);
             if (reader == null || reader.ReadInt32() != Format) return null;
@@ -117,7 +135,7 @@ namespace LoogaSoft.Terrain.Geology
                 }
                 placements.Add(prefab, list);
             }
-            return new RockKitOutput(owner, placements, colliders);
+            return new RockKitOutput(owner, placements, colliders, changesGround);
         }
 
 #if UNITY_EDITOR

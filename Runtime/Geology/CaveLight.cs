@@ -211,8 +211,9 @@ namespace LoogaSoft.Terrain.Geology
     /// <summary>
     /// Sky visibility of each grid cell for the Looga sky visibility volume (LoogaSoft.Lighting.LoogaSkyVisibility):
     /// RG8 per cell, r = visibility x air weight, g = air weight. Rock cells have weight 0, so the trilinear filter of
-    /// the shader reads only the air around a point, as <see cref="CaveShadeJob"/> does. Visibility is 1 minus the
-    /// cave shade: 1 - darkness x (1 - daylight).
+    /// the shader reads only the air around a point, as <see cref="CaveShadeJob"/> does. Rock cells next to air have the
+    /// mean value of that air with a small weight: the shader takes weight 0 as open sky, so rocks that stand partly in
+    /// the cave wall were bright there. Visibility is 1 minus the cave shade: 1 - darkness x (1 - daylight).
     /// </summary>
     [BurstCompile]
     internal struct CaveVisibilityJob : IJobParallelFor
@@ -221,22 +222,53 @@ namespace LoogaSoft.Terrain.Geology
         [ReadOnly] public NativeArray<float> Distance;
         // Low byte = r, high byte = g (the byte order of an RG16 texel).
         [WriteOnly] public NativeArray<ushort> Visibility;
+        public int3 Size;
         public float Reach;
         public float Darkness;
 
+        // Weight of a rock cell next to air, of 255. Low, so any air cell around a point decides.
+        private const int RockWeight = 16;
+
         public void Execute(int index)
         {
-            byte air = Air[index];
-            if (air == 0)
+            if (Air[index] == 0)
             {
-                Visibility[index] = 0;
+                Visibility[index] = NearAir(index);
                 return;
             }
 
+            Visibility[index] = (ushort)((int)math.round(Value(index) * 255f) | 255 << 8);
+        }
+
+        private float Value(int index)
+        {
             float distance = Distance[index];
-            float light = air == 2 ? 1f : distance == float.MaxValue ? 0f : math.exp(-distance / Reach);
-            float visibility = 1f - Darkness * (1f - light);
-            Visibility[index] = (ushort)((int)math.round(math.saturate(visibility) * 255f) | 255 << 8);
+            float light = Air[index] == 2 ? 1f : distance == float.MaxValue ? 0f : math.exp(-distance / Reach);
+            return math.saturate(1f - Darkness * (1f - light));
+        }
+
+        private ushort NearAir(int index)
+        {
+            var cell = new int3(index % Size.x, index / Size.x % Size.y, index / (Size.x * Size.y));
+            int3 low = math.max(cell - 1, 0);
+            int3 high = math.min(cell + 1, Size - 1);
+            float sum = 0f;
+            int count = 0;
+            for (int z = low.z; z <= high.z; z++)
+            {
+                for (int y = low.y; y <= high.y; y++)
+                {
+                    for (int x = low.x; x <= high.x; x++)
+                    {
+                        int near = (z * Size.y + y) * Size.x + x;
+                        if (Air[near] == 0) continue;
+                        sum += Value(near);
+                        count++;
+                    }
+                }
+            }
+            if (count == 0) return 0;
+            return (ushort)((int)math.round(sum / count * RockWeight) | RockWeight << 8);
         }
     }
 

@@ -25,12 +25,13 @@ namespace LoogaSoft.Terrain.Geology
         public const string RockGround = "Rock ground masks";
         public const string AreaMasks = "Area masks";
         public const string Caves = "Caves";
+        public const string CaveLinings = "Cave rock linings";
         public const string CliffWalls = "Cliff walls";
         public const string Formations = "Rock formations";
 
         private static readonly string[] AllNames =
         {
-            KitWalls, KitFormations, CliffWalls, Formations, GroundRise, RockGround, AreaMasks, Caves
+            KitWalls, KitFormations, CliffWalls, Formations, GroundRise, RockGround, AreaMasks, Caves, CaveLinings
         };
 
         /// <summary>The kit rock: walls and formations of kit pieces.</summary>

@@ -131,12 +131,12 @@ namespace LoogaSoft.Terrain.Geology
 
         /// <summary>Adds the placements of the wall pieces and the foot boulders along the spline points.</summary>
         /// <param name="sections">Section key of each point, for the stacked layout. Null gives one section.</param>
-        /// <param name="openings">Passages where the pieces stay below a height limit. Scatter ignores them.</param>
+        /// <param name="clearance">Passages and caves that the pieces keep clear. Scatter ignores them.</param>
         /// <param name="cancel">Stops the stacked layout. The result is then not complete.</param>
         /// <returns>The share of the terrain face that the wall pieces cover, from 0 to 1.</returns>
         internal static float Build(Vector3[] points, int[] sections, bool closed, RockFaceSettings settings, CliffWallKit kit,
             List<CliffWallKitPiece> pieces, List<CliffWallKitPiece> footPieces,
-            IReadOnlyList<RockFaceOpening> openings, TerrainHeightSampler terrain, List<Placement> result,
+            KitClearance clearance, TerrainHeightSampler terrain, List<Placement> result,
             CancellationToken cancel = default)
         {
             if (pieces.Count == 0 && footPieces.Count == 0) return 0f;
@@ -149,7 +149,7 @@ namespace LoogaSoft.Terrain.Geology
             {
                 if (kit.Layout == CliffWallKitLayout.Stacked)
                 {
-                    FillStacked(map, columns, kit, pieces, openings, result, cancel);
+                    FillStacked(map, columns, kit, pieces, clearance, result, cancel);
                 }
                 else
                 {
@@ -158,7 +158,7 @@ namespace LoogaSoft.Terrain.Geology
             }
             if (footPieces.Count > 0 && kit.FootSpacing > 0f)
             {
-                PlaceFootBoulders(columns, settings, kit, footPieces, openings, terrain, random, result);
+                PlaceFootBoulders(columns, settings, kit, footPieces, clearance.Openings, terrain, random, result);
             }
             return map.NeededCount > 0 ? (float)map.CoveredCount / map.NeededCount : 0f;
         }
