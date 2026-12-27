@@ -1,0 +1,51 @@
+// Decides on the GPU whether the water reflection has work in this frame (LoogaWaterReflectionFeature.SkipHiddenWater). It counts the
+// pixels where a water surface is visible, and writes the group counts of all later dispatches: 0 groups with almost no visible water.
+#pragma kernel Clear
+#pragma kernel Count
+#pragma kernel WriteGroups
+#pragma target 4.5
+
+#include "Packages/com.loogasoft.loogaterrain/Runtime/Water/Shaders/Surface/LoogaWaterReflectionCommon.hlsl"
+
+RWStructuredBuffer<uint> _WaterPixels;
+RWByteAddressBuffer _Groups;
+// xy: camera size in pixels. z: pixels between the tested pixels on each axis. w: the tested pixels with water that start the reflection.
+int4 _Gate;
+
+groupshared uint g_Pixels;
+
+[numthreads(1, 1, 1)]
+void Clear()
+{
+    _WaterPixels[0] = 0u;
+}
+
+[numthreads(8, 8, 1)]
+void Count(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
+{
+    if (index == 0u) g_Pixels = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    int2 pixel = (int2)id.xy * _Gate.z + (int)((uint)_Gate.z / 2u);
+    if (all(pixel < _Gate.xy))
+    {
+        // As LoadWater.
+        float water = _WaterDepth.Load(int3(pixel, 0));
+        float scene = _SceneDepth.Load(int3(pixel, 0));
+        if (EyeDepth(water) < EyeDepth(scene) - 0.01) InterlockedAdd(g_Pixels, 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (index == 0u && g_Pixels != 0u) InterlockedAdd(_WaterPixels[0], g_Pixels);
+}
+
+// Entry n holds the 8 x 8 groups of a texture with 1 / 2^(n + 1) of the camera size.
+[numthreads(1, 1, 1)]
+void WriteGroups()
+{
+    bool visible = _WaterPixels[0] >= (uint)_Gate.w;
+    [loop] for (uint level = 0u; level < 8u; level++)
+    {
+        uint2 size = max((uint2)_Gate.xy >> (level + 1u), 1u);
+        uint2 groups = visible ? (size + 7u) / 8u : uint2(0u, 0u);
+        _Groups.Store3(level * 12u, uint3(groups, 1u));
+    }
+}

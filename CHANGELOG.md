@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Changed: the water reflection does no work while the camera sees almost no water (less than 1/65536 of the pixels, about 130 pixels at
+  4K). The graphics card counts the visible water pixels in the same frame, so the reflection never comes late. That little water reflects
+  the probes and the sky. `LoogaWaterReflectionFeature.SkipHiddenWater`, on by default. The draw of the water depth also no longer copies
+  the opaque depth into the depth of the calm water. Kubera World at 4K in the editor (RTX 5080), five views: 0.27 to 0.31 ms less GPU time
+  without visible water, 0.05 to 0.07 ms less with a river or a pool in view.
 - New: hardware rays fill the parts of the water reflection that the screen does not show, for example the trees above the picture
   (`LoogaWaterReflectionFeature.HardwareRays`, on by default). As Lumen in Unreal, a ray that finds nothing on the screen goes on in the
   ray scene of the Looga global illumination, whose meshes are simplified and have one color for each triangle. It needs that global
