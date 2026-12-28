@@ -617,8 +617,8 @@ FallSurface EvaluateFall(Varyings input)
 half3 ShadeFall(Varyings input, FallSurface fall)
 {
     Light light = GetMainLight(TransformWorldToShadowCoord(input.positionWS));
-    #if defined(_LOOGA_TRANSPARENT_SHADOW_PAGES)
-    light.shadowAttenuation = LoogaTransparentMainLightShadow(input.positionWS);
+    #if defined(_LOOGA_TRANSPARENT_SHADOW_PAGES) || defined(_LOOGA_TRANSPARENT_SHADOW_RAYS)
+    light.shadowAttenuation = LoogaSurfaceMainLightShadow(input.positionWS, fall.screenUV);
     #endif
     half3 sun = light.color * (light.shadowAttenuation * light.distanceAttenuation);
     half3 normal = fall.normal;

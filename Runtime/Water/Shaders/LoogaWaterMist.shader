@@ -52,7 +52,7 @@ Shader "Looga/Water Mist"
             #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             // Looga Shadows virtual shadow pages without the transparent fallback (LoogaTransparentShadowPages.hlsl).
             // The vertex stage samples shadows too.
-            #pragma multi_compile _ _LOOGA_TRANSPARENT_SHADOW_PAGES
+            #pragma multi_compile _ _LOOGA_TRANSPARENT_SHADOW_PAGES _LOOGA_TRANSPARENT_SHADOW_RAYS
             #pragma multi_compile_fog
             #pragma multi_compile_local _ _WATER_EFFECTS
 
@@ -159,7 +159,10 @@ Shader "Looga/Water Mist"
             // a canyon rim, crossed the mist. -1 with screen space shadows, which have no lookup by world position.
             float MistParticleShadow(float3 centre, float size)
             {
-            #if defined(_MAIN_LIGHT_SHADOWS_SCREEN)
+            #if defined(_LOOGA_TRANSPARENT_SHADOW_RAYS)
+                // The grid of the rays is soft already.
+                return LoogaTransparentMainLightShadow(centre);
+            #elif defined(_MAIN_LIGHT_SHADOWS_SCREEN)
                 return -1;
             #else
                 static const float2 taps[9] =
@@ -320,7 +323,7 @@ Shader "Looga/Water Mist"
                 // the camera side. A surface light on the camera-facing quad left mist with the sun behind it dark.
                 float3 toCamera = normalize(GetCameraPositionWS() - input.positionWS);
                 Light light = GetMainLight(TransformWorldToShadowCoord(input.positionWS));
-            #if defined(_LOOGA_TRANSPARENT_SHADOW_PAGES)
+            #if defined(_LOOGA_TRANSPARENT_SHADOW_PAGES) || defined(_LOOGA_TRANSPARENT_SHADOW_RAYS)
                 light.shadowAttenuation = LoogaTransparentMainLightShadow(input.positionWS);
             #endif
                 half g = _ForwardScatter;

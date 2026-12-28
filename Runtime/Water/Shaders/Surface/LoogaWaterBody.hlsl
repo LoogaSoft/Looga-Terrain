@@ -730,9 +730,9 @@ half3 ShadeBody(BodyInput input, out half alpha, out bool cut)
     // Light.
     float4 shadowCoord = TransformWorldToShadowCoord(positionWS);
     Light light = GetMainLight(shadowCoord);
-    #if defined(_LOOGA_TRANSPARENT_SHADOW_PAGES)
-    // With Looga Shadows pages, the static casters are in the pages, not in the atlas.
-    light.shadowAttenuation = LoogaTransparentMainLightShadow(positionWS);
+    #if defined(_LOOGA_TRANSPARENT_SHADOW_PAGES) || defined(_LOOGA_TRANSPARENT_SHADOW_RAYS)
+    // With Looga Shadows pages, the static casters are in the pages, not in the atlas. With rays, there is no atlas.
+    light.shadowAttenuation = LoogaSurfaceMainLightShadow(positionWS, screenUV);
     #endif
     half3 sun = light.color * (light.shadowAttenuation * light.distanceAttenuation);
     half3 ambient = SampleSH(litNormal);

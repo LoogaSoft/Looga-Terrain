@@ -4,6 +4,8 @@
   "references": [
     "LoogaSoft.GlobalIllumination.Runtime",
     "LoogaSoft.Instancing.Runtime",
+    "LoogaSoft.Shadows.Runtime",
+    "LoogaSoft.SunRays.Runtime",
     "LoogaSoft.Terrain.Runtime",
     "LoogaSoft.Terrain.Stamps",
     "Unity.Burst",

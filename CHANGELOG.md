@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Changed: water, falls and water mist read the sun shadows of Looga Sun Rays when the camera has them. Without the rays, they read the
+  shadow maps as before.
 - New: Broken Edge of the `Looga/Road` shader. The asphalt breaks into chunks and rubble at its edges, and the terrain itself shows
   between the pieces. Near the camera the pieces show their broken sides. It replaces the ground band on the asphalt. Rubble Size and
   Rubble Amount set the rubble, and Edge Band Widest sets how far the road can break inward.

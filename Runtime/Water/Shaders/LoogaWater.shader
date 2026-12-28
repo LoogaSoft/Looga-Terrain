@@ -306,7 +306,8 @@ Shader "Looga/Water"
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             // Looga Shadows virtual shadow pages without the transparent fallback (LoogaTransparentShadowPages.hlsl).
-            #pragma multi_compile_fragment _ _LOOGA_TRANSPARENT_SHADOW_PAGES
+            // With _LOOGA_TRANSPARENT_SHADOW_RAYS, Looga Sun Rays gives the shadow of the water and the camera has no pages.
+            #pragma multi_compile_fragment _ _LOOGA_TRANSPARENT_SHADOW_PAGES _LOOGA_TRANSPARENT_SHADOW_RAYS
             #pragma multi_compile_fragment _ _REFLECTION_PROBE_BLENDING
             #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
             #pragma multi_compile_fragment _ _REFLECTION_PROBE_ATLAS

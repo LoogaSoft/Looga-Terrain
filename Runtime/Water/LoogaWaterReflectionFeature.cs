@@ -1,5 +1,7 @@
 using LoogaSoft.GlobalIllumination;
 using LoogaSoft.Instancing;
+using LoogaSoft.Shadows;
+using LoogaSoft.SunRays;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Profiling;
@@ -190,11 +192,28 @@ namespace LoogaSoft.Terrain.Water
         /// </summary>
         public static bool SkipHiddenWater { get; set; } = true;
 
+        // The camera that starts to render, when this feature draws the water depth for the rays of the sun.
+        private static Camera s_RayShadowCamera;
         private static bool? s_CalmDepthBlends;
         private static bool CalmDepthBlends => s_CalmDepthBlends ??=
             SystemInfo.IsFormatSupported(GraphicsFormat.R32_SFloat, GraphicsFormatUsage.Blend);
 
+        static LoogaWaterReflectionFeature()
+        {
+            // The rays need the depth of the water surface. Without it, the water reads the shadow pages.
+            LoogaShadowPageReaders.Add(static camera => s_RayShadowCamera != camera);
+        }
+
+        // The rays of the sun start at the surface depth, which has the waves and the falls.
+        private bool DrawsRayDepth => _surfaceDepth && MergeDepthDraws && CalmDepthBlends && SystemInfo.supportsComputeShaders &&
+            LoogaSunRays.Rays > 0 && LoogaSunRays.IsSupported;
+
         #region Built-in
+        public override void OnCameraPreCull(ScriptableRenderer renderer, in CameraData cameraData)
+        {
+            s_RayShadowCamera = DrawsRayDepth && RequireSurfaceDepthMaterial() ? cameraData.camera : null;
+        }
+
         public override void Create()
         {
             _waterDepthPass = new WaterDepthPass();
@@ -225,6 +244,8 @@ namespace LoogaSoft.Terrain.Water
             }
             _resetPass.RestoreDepth = false;
             bool surfaceDepth = _surfaceDepth && RequireSurfaceDepthMaterial();
+            bool drawsRayDepth = surfaceDepth && s_RayShadowCamera == renderingData.cameraData.camera;
+            if (drawsRayDepth) EnqueueWaterDepth(renderer, true);
             ComputeShader shader = _depthPyramid ? _depthPyramid : Resources.Load<ComputeShader>(ComputeName);
             if ((ScreenSpaceReflectionsOverride ?? _screenSpaceReflections) && shader && SystemInfo.supportsComputeShaders)
             {
@@ -235,14 +256,8 @@ namespace LoogaSoft.Terrain.Water
                 ComputeShader traceShader = _reflectionTrace ? _reflectionTrace :
                     Resources.Load<ComputeShader>(TraceComputeName);
                 bool traces = colorShader && traceShader && RequireSurfaceDepthMaterial();
-                if (traces)
-                {
-                    // Before the pyramids: the visible water decides whether they have work.
-                    _waterDepthPass.DepthMaterial = _surfaceDepthMaterial;
-                    _waterDepthPass.MergeSurfaceDepth = surfaceDepth && MergeDepthDraws && CalmDepthBlends;
-                    _waterDepthPass.GateShader = SkipHiddenWater ? Resources.Load<ComputeShader>(GateComputeName) : null;
-                    renderer.EnqueuePass(_waterDepthPass);
-                }
+                // Before the pyramids: the visible water decides whether they have work.
+                if (traces && !drawsRayDepth) EnqueueWaterDepth(renderer, surfaceDepth && MergeDepthDraws && CalmDepthBlends);
                 renderer.EnqueuePass(_pyramidPass);
                 if (traces)
                 {
@@ -276,6 +291,14 @@ namespace LoogaSoft.Terrain.Water
             _oceanVisibilityPass?.Release();
         }
         #endregion
+
+        private void EnqueueWaterDepth(ScriptableRenderer renderer, bool mergesSurfaceDepth)
+        {
+            _waterDepthPass.DepthMaterial = _surfaceDepthMaterial;
+            _waterDepthPass.MergeSurfaceDepth = mergesSurfaceDepth;
+            _waterDepthPass.GateShader = SkipHiddenWater ? Resources.Load<ComputeShader>(GateComputeName) : null;
+            renderer.EnqueuePass(_waterDepthPass);
+        }
 
         // groups: the group counts of WaterDepthPass. An invalid handle = the dispatch always runs. entry: 0 = half the camera size.
         private static void Dispatch(CommandBuffer cmd, ComputeShader shader, int kernel, BufferHandle groups, int entry, int width,
@@ -338,7 +361,13 @@ namespace LoogaSoft.Terrain.Water
                 shared.WaterDepth = MergeSurfaceDepth && sceneDescription.width == width && sceneDescription.height == height
                     ? RecordMergedDepth(graph, frame, camera, rendering, sceneDepth, width, height)
                     : RecordWaterDepth(graph, camera, rendering, sceneDepth, width, height);
-                if (GateShader) shared.Groups = RecordGate(graph, camera, shared.WaterDepth, sceneDepth, width, height);
+                // The surface depth also has the falls.
+                TextureHandle surface = frame.Contains<MergedSurfaceDepth>() ? frame.Get<MergedSurfaceDepth>().Depth : TextureHandle.nullHandle;
+                if (GateShader)
+                {
+                    shared.Groups = RecordGate(graph, camera, surface.IsValid() ? surface : shared.WaterDepth, sceneDepth, width, height);
+                }
+                LoogaSunRays.RecordSurface(graph, frame, surface, shared.Groups);
             }
 
             private BufferHandle RecordGate(RenderGraph graph, UniversalCameraData camera, TextureHandle waterDepth,
