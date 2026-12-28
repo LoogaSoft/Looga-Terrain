@@ -194,6 +194,8 @@ namespace LoogaSoft.Terrain.Stamps
         // limit. ReleaseSnapshots releases the copies.
         private readonly Dictionary<UnityEngine.Terrain, Dictionary<LoogaHeightSnapshot, RenderTexture>>
             _carriedSnapshots = new();
+        // The area of each modifier of the open pass, or null outside a pass. See BeginPass.
+        private Dictionary<LoogaHeightModifier, Rect> _passAreas;
 
         /// <summary>Spline distance fields with their cache.</summary>
         internal SplineDistanceField DistanceFields => _distanceField;
@@ -228,6 +230,33 @@ namespace LoogaSoft.Terrain.Stamps
             _computeTarget = new ComputeTarget(_compute);
             _rasterMaterial = new Material(rasterShader) { hideFlags = HideFlags.HideAndDontSave };
             _rasterTarget = new MaterialTarget(_rasterMaterial);
+        }
+
+        /// <summary>
+        /// Starts a pass over tiles and segments in which no modifier changes. Until <see cref="EndPass"/>, the evaluator
+        /// calculates the area of each modifier one time. The area of a spline stamp reads the complete spline. Before, each
+        /// segment of each tile calculated the areas again (Kubera World: 0.24 of 0.3 s for each tile).
+        /// </summary>
+        internal void BeginPass()
+        {
+            _passAreas = new Dictionary<LoogaHeightModifier, Rect>();
+        }
+
+        internal void EndPass()
+        {
+            _passAreas = null;
+        }
+
+        /// <summary>The world XZ area that a modifier can change. A pass uses one mapping, so it keeps one area.</summary>
+        internal Rect AreaOf(LoogaHeightModifier modifier, HeightMapping mapping)
+        {
+            if (_passAreas == null) return modifier.GetCullRect(mapping);
+            if (!_passAreas.TryGetValue(modifier, out Rect area))
+            {
+                area = modifier.GetCullRect(mapping);
+                _passAreas.Add(modifier, area);
+            }
+            return area;
         }
 
         public void Dispose()
@@ -694,7 +723,7 @@ namespace LoogaSoft.Terrain.Stamps
                     CopySnapshot(snapshot, source);
                     continue;
                 }
-                if (!StampMapping.Touches(modifier.GetCullRect(HeightMapping.MicroVerseParity), tileRect)) continue;
+                if (!StampMapping.Touches(AreaOf(modifier, HeightMapping.MicroVerseParity), tileRect)) continue;
                 if (modifier is LoogaHeightStamp stamp)
                 {
                     SetStampParameters(_rasterTarget, tile, stamp,
@@ -794,7 +823,7 @@ namespace LoogaSoft.Terrain.Stamps
                     CopySnapshot(snapshot, work);
                     continue;
                 }
-                if (!StampMapping.Touches(modifier.GetCullRect(HeightMapping.WorldAligned), tileRect)) continue;
+                if (!StampMapping.Touches(AreaOf(modifier, HeightMapping.WorldAligned), tileRect)) continue;
                 if (modifier is LoogaHeightStamp stamp)
                 {
                     Matrix4x4 tileToStamp = StampMapping.TileToStamp(tile, stamp.transform, HeightMapping.WorldAligned);
@@ -903,7 +932,7 @@ namespace LoogaSoft.Terrain.Stamps
                     _seenSnapshots.Add(snapshot);
                 }
                 else if (modifiers[i] is LoogaSnapshotLimit limit && limit.Snapshot &&
-                         StampMapping.Touches(limit.GetCullRect(mapping), tileRect))
+                         StampMapping.Touches(AreaOf(limit, mapping), tileRect))
                 {
                     if (_seenSnapshots.Contains(limit.Snapshot))
                     {

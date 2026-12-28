@@ -117,9 +117,9 @@ namespace LoogaSoft.Terrain.Stamps
         {
             RockGroundMask.Grid grid = FootprintGrid;
             var seeds = new Dictionary<Vector2Int, List<Vector3>>();
+            RockGroundMask.FindMissingSeeds(rocks, grid, ground);
             foreach (RockGroundMask.Rocks source in rocks)
             {
-                source.Seeds ??= RockGroundMask.FindSeeds(source, grid, ground);
                 foreach (RockGroundMask.Seed seed in source.Seeds)
                 {
                     int x = seed.Cell % grid.Width - Half;

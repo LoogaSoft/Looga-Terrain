@@ -29,8 +29,10 @@ namespace LoogaSoft.Terrain.Stamps
         private const float AreaStep = 256f;
         // Seconds without a source change before the build.
         private const double Settle = 1.0;
-        // Seconds after which the stamp asks for the placements that it waits for.
-        private const double PlacementWait = 10.0;
+        // Seconds after which the stamp asks for the placements that it waits for: the normal time, and the time while a stamp
+        // still waits for its source texture. The placements would be made again when that texture comes.
+        private const double PlacementWait = 0.5;
+        private const double SourceWait = 10.0;
         // Most seconds that the first build after a load waits for complete heights.
         private const double FirstWait = 120.0;
 
@@ -536,7 +538,8 @@ namespace LoogaSoft.Terrain.Stamps
         {
             double now = UnityEditor.EditorApplication.timeSinceStartup;
             if (_waitStart <= 0.0) _waitStart = now;
-            if (now - _waitStart < PlacementWait || _world.IsUpdating || _world.HasRequestedUpdate) return;
+            if (now - _waitStart < PlacementWait || _world.IsUpdating || _world.HasRequestedUpdate ||
+                now - _waitStart < SourceWait && _world.SourceTexturesWait) return;
             _waitStart = now;
             _world.RequestUpdate(new Rect(_area.center, Vector2.one));
         }

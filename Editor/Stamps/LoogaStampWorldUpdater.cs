@@ -709,7 +709,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         {
             if (!_worlds.TryGetValue(world, out WorldState state) || !state.Captured) return false;
 
-            return !world.IsUpdating && !world.PlacementsPending && !world.HasRequestedUpdate &&
+            return !world.IsUpdating && !world.PlacementsPending && !world.HasRequestedUpdate && !world.BaseHeightChecksOpen &&
                 !world.HasMissedSources && world.HeightsSynchronized && !state.SyncPending && !state.Placements.Region.HasValue &&
                 !state.Started.Region.HasValue && state.SourceWaitsAtLoad.Count == 0 &&
                 !state.LoadTextures.HasValue && !state.LoadPlacements.Region.HasValue && !state.CheckActive &&

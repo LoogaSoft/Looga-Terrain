@@ -85,12 +85,18 @@ namespace LoogaSoft.Terrain.Stamps
         internal static byte[] Build(List<Rocks> all, Grid grid, Band band, float[] heights, Rect? refresh,
             TerrainHeightSampler ground)
         {
-            foreach (Rocks rocks in all)
-            {
-                rocks.Seeds ??= FindSeeds(rocks, grid, ground);
-            }
+            FindMissingSeeds(all, grid, ground);
             if (refresh.HasValue) ReadHeights(heights, grid, refresh.Value, ground);
             return Fill(all, grid, band, heights);
+        }
+
+        /// <summary>
+        /// Finds the seeds of all rocks that have none, on all cores. Each group of rocks is independent, and the ground is
+        /// only read. Worker thread.
+        /// </summary>
+        internal static void FindMissingSeeds(List<Rocks> all, Grid grid, TerrainHeightSampler ground)
+        {
+            Parallel.ForEach(all, rocks => rocks.Seeds ??= FindSeeds(rocks, grid, ground));
         }
 
         private static void ReadHeights(float[] heights, Grid grid, Rect area, TerrainHeightSampler ground)
