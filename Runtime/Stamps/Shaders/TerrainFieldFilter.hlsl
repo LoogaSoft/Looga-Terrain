@@ -15,6 +15,10 @@ Texture2D<float4> _TerrainFieldWater;
 Texture2D<float> _TerrainFieldWaterSmooth;
 // TerrainField.FlowAreaSmooth.
 #define LOOGA_FIELD_FLOW_AREA_SMOOTH 13
+// Height difference of the ground within 8 m, in metres. It has the resolution of the shape map.
+Texture2D<float> _TerrainFieldRelief;
+// TerrainField.Relief.
+#define LOOGA_FIELD_RELIEF 14
 // R canopy, G object foot distance (metres), B undergrowth, from the placements of the field sources (PlacementFieldMaps.cs).
 Texture2D<float4> _TerrainFieldPlacements;
 // For each filter: x = 1 if enabled, y = field index (TerrainField), z = weight, w = noise type.
@@ -37,6 +41,10 @@ float TerrainFieldValue(int field, float2 tileUv)
     if (field == LOOGA_FIELD_FLOW_AREA_SMOOTH)
     {
         value = _TerrainFieldWaterSmooth.SampleLevel(looga_linear_clamp_sampler, tileUv, 0);
+    }
+    else if (field == LOOGA_FIELD_RELIEF)
+    {
+        value = _TerrainFieldRelief.SampleLevel(looga_linear_clamp_sampler, tileUv, 0);
     }
     return value;
 }

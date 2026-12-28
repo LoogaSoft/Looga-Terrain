@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -185,6 +186,69 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             int placed = _world.UpdatePlacementRegion(new Rect(2500f, 500f, 1f, 1f));
             Assert.That(placed, Is.EqualTo(TileCount));
             AssertStoredEqualsFull();
+        }
+
+        [Test]
+        public void FirstEvaluationPrunesFieldSourcesAsARegionUpdate()
+        {
+            (LoogaObjectStamp giants, LoogaObjectStamp trees, LoogaObjectStamp ferns) = AddPrunedFieldSource();
+            _world.RebuildPlacements();
+            int kept = _world.StoredPlacements.Get(trees, 0).Count;
+            Assert.That(_world.StoredPlacements.Get(giants, 0).Count, Is.GreaterThan(0), "giants");
+            Assert.That(kept, Is.GreaterThan(0), "trees outside the giants");
+            List<Vector3> first = Sorted(_world.StoredPlacements.Get(ferns, 0));
+            AssertFernsStandAtTheKeptTrees(ferns, trees);
+
+            _world.UpdatePlacementRegion(ferns.GetCullRect(HeightMapping.MicroVerseParity),
+                modifier => modifier == ferns);
+            Assert.That(Sorted(_world.StoredPlacements.Get(ferns, 0)), Is.EqualTo(first), "ferns placed again");
+        }
+
+        [Test]
+        public void PrunerChangeUpdatesTheReadersOfTheFieldSource()
+        {
+            (LoogaObjectStamp giants, LoogaObjectStamp trees, LoogaObjectStamp ferns) = AddPrunedFieldSource();
+            _world.RebuildPlacements();
+            int before = _world.StoredPlacements.Get(ferns, 0).Count;
+            Rect old = giants.GetCullRect(HeightMapping.MicroVerseParity);
+            giants.transform.position += new Vector3(200f, 0f, 0f);
+            _world.UpdatePlacementRegion(Union(old, giants.GetCullRect(HeightMapping.MicroVerseParity)),
+                modifier => modifier == giants);
+            Assert.That(_world.StoredPlacements.Get(ferns, 0).Count, Is.Not.EqualTo(before), "ferns follow the giants");
+            AssertFernsStandAtTheKeptTrees(ferns, trees);
+            AssertStoredEqualsFull();
+
+            giants.enabled = false;
+            _world.UpdatePlacementRegion(giants.GetCullRect(HeightMapping.MicroVerseParity),
+                modifier => modifier == giants);
+            AssertFernsStandAtTheKeptTrees(ferns, trees);
+            AssertStoredEqualsFull();
+        }
+
+        // The ferns have the candidates of the trees, so one stands at each kept tree and none at a pruned one. Both tiles
+        // place the candidates on their common edge. The pruning keeps one of two trees there, but the ferns do not prune.
+        private void AssertFernsStandAtTheKeptTrees(LoogaObjectStamp ferns, LoogaObjectStamp trees)
+        {
+            Assert.That(Sorted(_world.StoredPlacements.Get(ferns, 0)).Distinct(),
+                Is.EqualTo(Sorted(_world.StoredPlacements.Get(trees, 0))), "ferns at the kept trees");
+        }
+
+        // Giants that are no field source prune the trees on a part of their area. The trees give the foot distance
+        // that the ferns read. All three stamps have the same candidates.
+        private (LoogaObjectStamp Giants, LoogaObjectStamp Trees, LoogaObjectStamp Ferns) AddPrunedFieldSource()
+        {
+            LoogaObjectStamp giants = AddObjectStamp(new Vector3(700f, 0f, 500f));
+            giants.name = "Giants";
+            giants.SetPruning(PlacementPruning.Crown);
+            LoogaObjectStamp trees = AddObjectStamp(new Vector3(1000f, 0f, 500f));
+            trees.name = "Trees";
+            trees.SetPruning(PlacementPruning.Crown);
+            trees.SetFieldSource(PlacementFieldSource.CanopyAndFootprint);
+            LoogaObjectStamp ferns = AddObjectStamp(new Vector3(1000f, 0f, 500f));
+            ferns.name = "Ferns";
+            ferns.FieldFilter.Set(true, TerrainField.ObjectFootDistance, new Vector2(-1f, 4f), Vector2.zero);
+            ferns.MarkChanged();
+            return (giants, trees, ferns);
         }
 
         private void AssertStoredEqualsFull()

@@ -61,6 +61,13 @@ namespace LoogaSoft.Terrain.Stamps
         [Tooltip("Base radius in prefab units for the ground fit. 0 = the largest horizontal distance from the pivot " +
             "of the lowest 5 % of the LOD 0 mesh vertices. A player build needs readable meshes for the automatic radius.")]
         [SerializeField, Min(0f)] private float _groundFitRadius;
+        [Tooltip("On: the object lies on the ground under its whole length and width, for example a fallen log. Its tilt and " +
+            "height come from all this ground, and its underside, not its pivot, is at the sink depth. It replaces the slope " +
+            "alignment and the ground fit. It needs readable meshes in a player build.")]
+        [SerializeField] private bool _layOnGround;
+        [Tooltip("Lay On Ground only: largest bump or hollow in metres of the ground under the object. The stamp places " +
+            "nothing on ground that is more uneven. 0 = no limit.")]
+        [SerializeField, Min(0f)] private float _layUnevenness = 0.3f;
 
         /// <summary>The prefab. The first read loads it in the editor.</summary>
         public GameObject Prefab => _unsavedPrefab ? _unsavedPrefab : _prefab.asset;
@@ -84,6 +91,8 @@ namespace LoogaSoft.Terrain.Stamps
         public Vector2 Sink => _sink;
         public float GroundFit => _groundFit;
         public float GroundFitRadius => _groundFitRadius;
+        public bool LayOnGround => _layOnGround;
+        public float LayUnevenness => _layUnevenness;
 
         public ObjectPrototype(GameObject prefab)
         {
@@ -133,6 +142,16 @@ namespace LoogaSoft.Terrain.Stamps
         {
             _groundFit = Mathf.Clamp01(groundFit);
             _groundFitRadius = Mathf.Max(0f, radius);
+        }
+
+        /// <summary>
+        /// Lays the object on the ground under its whole length. The unevenness is the largest bump or hollow of this ground
+        /// in metres (0 = no limit).
+        /// </summary>
+        public void SetLayOnGround(bool layOnGround, float unevenness)
+        {
+            _layOnGround = layOnGround;
+            _layUnevenness = Mathf.Max(0f, unevenness);
         }
     }
 

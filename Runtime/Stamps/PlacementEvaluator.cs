@@ -34,6 +34,9 @@ namespace LoogaSoft.Terrain.Stamps
         private const int TextureFilterLayers = 32;
         private const int DensityByWeightFlag = 1;
         private const int DisabledFlag = 2;
+        private const int LayFlag = 4;
+        // Slices along an object that lies on the ground. The middle of their lowest points is its underside.
+        private const int UndersideSlices = 12;
         // The evaluator completes the open readbacks when they reach this size.
         private const long ReadbackBudget = 64L * 1024 * 1024;
         // Each readback creates a GPU staging buffer (about 0.13 ms of main thread each), so the object stamps of a tile
@@ -139,7 +142,24 @@ namespace LoogaSoft.Terrain.Stamps
             public float GroundFit;
             // Base radius in prefab units. 0 turns the ground fit off.
             public float GroundRadius;
+            // The area of an object that lies on the ground: centre XZ and half size XZ, in prefab units.
+            public Vector4 LayArea;
+            public float LayUnderside;
+            public float LayUnevenness;
             public int Flags;
+        }
+
+        // The area (centre XZ, half size XZ) and the height of the underside of a prefab, in prefab units.
+        private readonly struct Underside
+        {
+            public readonly Vector4 Area;
+            public readonly float Height;
+
+            public Underside(Vector4 area, float height)
+            {
+                Area = area;
+                Height = height;
+            }
         }
 
         // A GPU readback of one tile. When it is done, it adds its result to the output. A null output drops the result.
@@ -315,6 +335,7 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly List<RenderTexture> _idleAtlases = new();
         // Measured ground fit base radii of the prefabs. A prefab edit takes effect after a domain reload.
         private readonly Dictionary<GameObject, float> _baseRadii = new();
+        private readonly Dictionary<GameObject, Underside> _undersides = new();
         // Object candidates of the current tile that are not read back yet, and the candidate rows still to come.
         private ObjectReadback _batch;
         private int _rowsLeft;
@@ -746,7 +767,7 @@ namespace LoogaSoft.Terrain.Stamps
             float totalWeight = 0f;
             for (int i = 0; i < prototypes.Count; i++)
             {
-                data[i] = ToData(prototypes[i], GroundFitRadius(prototypes[i]));
+                data[i] = ToData(prototypes[i], GroundFitRadius(prototypes[i]), GetUnderside(prototypes[i]));
                 totalWeight += prototypes[i].Weight + 1;
             }
             _material.SetInteger(PrototypeCountId, prototypes.Count);
@@ -836,11 +857,75 @@ namespace LoogaSoft.Terrain.Stamps
             return radius;
         }
 
+        // The underside of a prototype that lies on the ground. An empty area turns Lay On Ground off.
+        private Underside GetUnderside(ObjectPrototype prototype)
+        {
+            if (!prototype.LayOnGround || !prototype.HasPrefab) return default;
+            if (!_undersides.TryGetValue(prototype.Prefab, out Underside underside))
+            {
+                underside = MeasureUnderside(prototype.Prefab, out bool keep);
+                if (keep)
+                {
+                    _undersides.Add(prototype.Prefab, underside);
+                }
+            }
+            return underside;
+        }
+
+        // The height is the median of the lowest points of slices along the longer side, so one end that bends up or one
+        // root that points down does not lift the whole object.
+        private static Underside MeasureUnderside(GameObject prefab, out bool keep)
+        {
+            List<Vector3> points = ReadPoints(prefab, out keep);
+            if (points.Count == 0) return default;
+
+            Vector3 minimum = points[0], maximum = points[0];
+            foreach (Vector3 point in points)
+            {
+                minimum = Vector3.Min(minimum, point);
+                maximum = Vector3.Max(maximum, point);
+            }
+            Vector3 size = maximum - minimum;
+            int axis = size.x > size.z ? 0 : 2;
+            var lowest = new float[UndersideSlices];
+            Array.Fill(lowest, float.MaxValue);
+            foreach (Vector3 point in points)
+            {
+                float share = (point[axis] - minimum[axis]) / Mathf.Max(size[axis], 1e-4f);
+                int slice = Mathf.Min((int)(share * UndersideSlices), UndersideSlices - 1);
+                lowest[slice] = Mathf.Min(lowest[slice], point.y);
+            }
+            Array.Sort(lowest);
+            int filled = Array.FindLastIndex(lowest, height => height < float.MaxValue) + 1;
+            Vector3 centre = (minimum + maximum) * 0.5f;
+            return new Underside(new Vector4(centre.x, centre.z, Mathf.Max(size.x * 0.5f, 0.01f), Mathf.Max(size.z * 0.5f, 0.01f)),
+                lowest[filled / 2]);
+        }
+
         // The largest horizontal distance from the pivot of the lowest 5 % of the LOD 0 mesh vertices, in prefab units.
         // A player cannot read the vertices of a mesh without Read/Write, so the radius is then 0 (no ground fit).
-        // keep is false when the editor refused a read (PlacementFieldMaps.TryReadVertices): the next call measures
-        // again.
         private static float MeasureBaseRadius(GameObject prefab, out bool keep)
+        {
+            List<Vector3> points = ReadPoints(prefab, out keep);
+            if (points.Count == 0) return 0f;
+            float bottom = float.MaxValue, top = float.MinValue;
+            foreach (Vector3 point in points)
+            {
+                bottom = Mathf.Min(bottom, point.y);
+                top = Mathf.Max(top, point.y);
+            }
+            float limit = bottom + 0.05f * (top - bottom);
+            float radius = 0f;
+            foreach (Vector3 point in points)
+            {
+                if (point.y <= limit) radius = Mathf.Max(radius, new Vector2(point.x, point.z).magnitude);
+            }
+            return radius;
+        }
+
+        // The LOD 0 mesh vertices in prefab units. keep is false when the editor refused a read
+        // (PlacementFieldMaps.TryReadVertices): the next call measures again.
+        private static List<Vector3> ReadPoints(GameObject prefab, out bool keep)
         {
             keep = true;
             var lodGroup = prefab.GetComponentInChildren<LODGroup>();
@@ -864,25 +949,13 @@ namespace LoogaSoft.Terrain.Stamps
                     points.Add(toLocal.MultiplyPoint3x4(vertex));
                 }
             }
-            if (points.Count == 0) return 0f;
-            float bottom = float.MaxValue, top = float.MinValue;
-            foreach (Vector3 point in points)
-            {
-                bottom = Mathf.Min(bottom, point.y);
-                top = Mathf.Max(top, point.y);
-            }
-            float limit = bottom + 0.05f * (top - bottom);
-            float radius = 0f;
-            foreach (Vector3 point in points)
-            {
-                if (point.y <= limit) radius = Mathf.Max(radius, new Vector2(point.x, point.z).magnitude);
-            }
-            return radius;
+            return points;
         }
 
-        private static PrototypeData ToData(ObjectPrototype prototype, float groundRadius)
+        private static PrototypeData ToData(ObjectPrototype prototype, float groundRadius, Underside underside)
         {
-            int flags = (prototype.DensityByWeight ? DensityByWeightFlag : 0) | (prototype.Enabled ? 0 : DisabledFlag);
+            int flags = (prototype.DensityByWeight ? DensityByWeightFlag : 0) | (prototype.Enabled ? 0 : DisabledFlag) |
+                (underside.Area.z > 0f ? LayFlag : 0);
             return new PrototypeData
             {
                 Weight = prototype.Weight,
@@ -900,6 +973,9 @@ namespace LoogaSoft.Terrain.Stamps
                 ScaleAtBoundaries = prototype.ScaleAtBoundaries,
                 GroundFit = prototype.GroundFit,
                 GroundRadius = groundRadius,
+                LayArea = underside.Area,
+                LayUnderside = underside.Height,
+                LayUnevenness = prototype.LayUnevenness,
                 Flags = flags
             };
         }

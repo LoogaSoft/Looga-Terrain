@@ -92,6 +92,7 @@ Shader "Hidden/Looga/PlacementRaster"
             // Values must agree with PlacementEvaluator.PrototypeData.
             #define LOOGA_PROTOTYPE_DENSITY_BY_WEIGHT 1
             #define LOOGA_PROTOTYPE_DISABLED 2
+            #define LOOGA_PROTOTYPE_LAY 4
             // Agrees with PlacementEvaluator.HeightSteps.
             #define LOOGA_HEIGHT_STEPS 1024.0
 
@@ -113,6 +114,10 @@ Shader "Hidden/Looga/PlacementRaster"
                 float groundFit;
                 // Base radius in prefab units. 0 turns the ground fit off.
                 float groundRadius;
+                // Lay On Ground: centre XZ and half size XZ, the height of the underside, and the largest unevenness.
+                float4 layArea;
+                float layUnderside;
+                float layUnevenness;
                 int flags;
             };
 
@@ -255,6 +260,58 @@ Shader "Hidden/Looga/PlacementRaster"
                 return float4(q2.xyz * q1.w + q1.xyz * q2.w + cross(q1.xyz, q2.xyz), q1.w * q2.w - dot(q1.xyz, q2.xyz));
             }
 
+            // Lays an object on the plane that fits the ground under its whole area best (least squares over 9 x 3 points).
+            // height: ground height for the pivot in heightmap units, without the sink. tilt: from upright to the plane.
+            // Returns false when the ground is too uneven, or when the object crosses the tile edge.
+            bool LayOnGround(PrototypeData prototype, float2 uv, float yaw, float3 scale, out float height, out float4 tilt)
+            {
+                float2 right, forward;
+                sincos(yaw, forward.x, forward.y);
+                right = float2(forward.y, -forward.x);
+                float2 centre = prototype.layArea.xy * scale.xz;
+                float2 halfSize = prototype.layArea.zw * scale.xz;
+                bool alongX = halfSize.x > halfSize.y;
+                // The vertices of the terrain are at the texel centres.
+                float2 texels = _Heightmap_TexelSize.zw;
+                float grounds[27];
+                float mean = 0;
+                float2 slope = 0;
+                bool inside = true;
+                int i;
+                [unroll]
+                for (i = 0; i < 27; ++i)
+                {
+                    float2 grid = float2((i / 9) - 1, (i % 9) * 0.25 - 1);
+                    grid = alongX ? grid.yx : grid;
+                    float2 local = centre + grid * halfSize;
+                    float2 at = uv + (right * local.x + forward * local.y) / _TerrainSizeXZ;
+                    inside = inside && all(at >= 0) && all(at <= 1);
+                    float ground = _Heightmap.SampleLevel(looga_linear_clamp_sampler, (at * (texels - 1) + 0.5) / texels, 0) *
+                        _RealHeight;
+                    grounds[i] = ground;
+                    mean += ground;
+                    slope += grid * ground;
+                }
+                mean /= 27;
+                // Sums of the squares of the grid values: 9 x 2 across, 3 x 3.75 along.
+                float2 squares = alongX ? float2(11.25, 18) : float2(18, 11.25);
+                slope /= squares;
+                float uneven = 0;
+                [unroll]
+                for (i = 0; i < 27; ++i)
+                {
+                    float2 grid = float2((i / 9) - 1, (i % 9) * 0.25 - 1);
+                    grid = alongX ? grid.yx : grid;
+                    uneven = max(uneven, abs(grounds[i] - mean - dot(slope, grid)));
+                }
+                slope /= halfSize;
+                float2 gradient = right * slope.x + forward * slope.y;
+                float3 up = normalize(float3(-gradient.x, 1, -gradient.y));
+                tilt = normalize(float4(up.z, 0, -up.x, 1 + up.y));
+                height = (mean - dot(slope, centre) - prototype.layUnderside * scale.y / up.y) / _RealHeight;
+                return inside && (prototype.layUnevenness <= 0 || uneven <= prototype.layUnevenness);
+            }
+
             CandidateOutput frag(FragmentInput input)
             {
                 #if defined(LOOGA_BLUE_NOISE_LAYOUT)
@@ -379,7 +436,8 @@ Shader "Hidden/Looga/PlacementRaster"
                         float scaleX = lerp(prototype.scaleX.x, prototype.scaleX.y, randomValues.y);
                         float scaleY = lerp(prototype.scaleY.x, prototype.scaleY.y, randomValues.z);
                         float scaleZ = lerp(prototype.scaleZ.x, prototype.scaleZ.y, randomValues.w);
-                        height -= lerp(prototype.sink.x, prototype.sink.y, randomValues.x) / _RealHeight;
+                        float sink = lerp(prototype.sink.x, prototype.sink.y, randomValues.x) / _RealHeight;
+                        height -= sink;
 
                         // Locks: 1 xy, 2 xz, 3 yz, 4 xyz.
                         if (prototype.rotationLock == 1)
@@ -442,6 +500,16 @@ Shader "Hidden/Looga/PlacementRaster"
                             prototype.slopeAlignment);
                         slopeAlign = radians(slopeAlign);
                         float4 slopeRotation = EulerToQuaternion(slopeAlign);
+                        if (!_FloatsOnWater && prototype.flags & LOOGA_PROTOTYPE_LAY)
+                        {
+                            float layHeight;
+                            if (!LayOnGround(prototype, uv, radians(rotationY), float3(scaleX, scaleY, scaleZ) * scaleByWeight,
+                                layHeight, slopeRotation))
+                            {
+                                return (CandidateOutput)0;
+                            }
+                            height = layHeight - sink;
+                        }
                         float3 rotation = float3(rotationX, rotationY, rotationZ);
                         rotation = radians(rotation);
                         output.rotation = MultiplyQuaternions(slopeRotation, EulerToQuaternion(rotation));

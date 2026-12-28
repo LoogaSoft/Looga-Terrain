@@ -231,6 +231,60 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(checkedCount, Is.GreaterThan(100));
         }
 
+        // A 10 m long beam on a plane that rises 0.1 m per metre: its underside, 1 m below the pivot, lies on the plane.
+        [Test]
+        public void LayOnGroundPutsTheUndersideOnTheGround()
+        {
+            SetHeights((x, z) => 0.25f + 0.5f * x);
+            LoogaObjectStamp stamp = AddObjectStamp(1f, false);
+            stamp.SetPrototypes(new[] { Beam(10f, 30f, 0.05f) });
+            IReadOnlyList<StampPlacements.Placement> placements = _world.EvaluatePlacements().Get(stamp, 0);
+
+            Vector3 up = new Vector3(-0.1f, 1f, 0f).normalized;
+            Assert.That(placements.Count, Is.GreaterThan(Candidates / 2));
+            foreach (StampPlacements.Placement placement in placements)
+            {
+                float ground = 50f + 0.1f * placement.Position.x;
+                Assert.That(placement.Position.y - ground, Is.EqualTo(1f / up.y).Within(0.1f));
+                Assert.That(Vector3.Angle((Quaternion)placement.Rotation * Vector3.up, up), Is.LessThan(0.5f));
+            }
+        }
+
+        // Ridges of 3 m under a beam of 200 m: a limit of 0.5 m rejects each candidate, and no limit keeps them.
+        [TestCase(0.5f, false)]
+        [TestCase(0f, true)]
+        public void LayOnGroundRejectsUnevenGround(float unevenness, bool places)
+        {
+            SetHeights((x, z) => Mathf.RoundToInt(z * 32f) % 2 == 0 ? 0.25f : 0.265f);
+            LoogaObjectStamp stamp = AddObjectStamp(1f, false);
+            stamp.SetPrototypes(new[] { Beam(200f, 0f, unevenness) });
+            Assert.That(_world.EvaluatePlacements().Get(stamp, 0).Count > 0, Is.EqualTo(places));
+        }
+
+        private void SetHeights(System.Func<float, float, float> height)
+        {
+            const int resolution = 33;
+            var heights = new float[resolution, resolution];
+            for (int z = 0; z < resolution; z++)
+            {
+                for (int x = 0; x < resolution; x++)
+                {
+                    heights[z, x] = height(x / (resolution - 1f), z / (resolution - 1f));
+                }
+            }
+            _data.SetHeights(0, 0, heights);
+        }
+
+        private ObjectPrototype Beam(float length, float yaw, float unevenness)
+        {
+            var prototype = new ObjectPrototype(_prefab);
+            prototype.SetPick(true, 0f, Vector2.zero, false);
+            prototype.SetScale(new Vector2(2f, 2f), new Vector2(2f, 2f), new Vector2(length, length), AxisLock.None, 1f);
+            prototype.SetRotation(Vector2.zero, new Vector2(yaw, yaw), Vector2.zero, AxisLock.None, 0f);
+            prototype.SetLayOnGround(true, unevenness);
+            return prototype;
+        }
+
         [Test]
         public void WriteFillsTheInstanceSet()
         {

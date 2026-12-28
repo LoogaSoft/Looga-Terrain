@@ -61,7 +61,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 if (prototype == null || !prototype.Enabled || !prototype.Prefab) continue;
                 if (names.Contains(prototype.Prefab.name)) continue;
                 float tilt = Mathf.Max(MaxAbs(prototype.RotationX), MaxAbs(prototype.RotationZ)) +
-                    prototype.SlopeAlignment * maxSlope;
+                    (prototype.LayOnGround ? 1f : prototype.SlopeAlignment) * maxSlope;
                 foreach (MeshFilter filter in prototype.Prefab.GetComponentsInChildren<MeshFilter>(true))
                 {
                     // Collider proxies and other meshes without an enabled renderer are not visible.

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- New: Lay On Ground of the object stamp prefabs, for long objects such as fallen logs. The object lies on the ground under its whole
+  length and width: tilt and height come from all this ground, and its underside is at the sink depth. Lay Unevenness sets the largest
+  bump or hollow under the object. More uneven ground gets no placement. Off by default, so other placements stay the same.
+- New: the terrain field Relief 8 m (`TerrainField.Relief`), the height difference of the ground within 8 m. A stamp can tell a tall cliff
+  from a small bank with the same steepness, for example to put rock only on cliffs.
+- Fixed: a full placement rebuild gave more placements than a live update for stamps that read a placement field, for example ferns
+  at tree feet. The fields of a rebuild did not know the stamps that prune the field source but are no field source themselves. A
+  change of such a stamp now also updates the stamps that read the field.
 - Changed: water, falls and water mist read the sun shadows of Looga Sun Rays when the camera has them. Without the rays, they read the
   shadow maps as before.
 - New: Broken Edge of the `Looga/Road` shader. The asphalt breaks into chunks and rubble at its edges, and the terrain itself shows

@@ -174,6 +174,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             current.Add(second, _b, 1, new Vector3(4.5f, 0f, 0f), Quaternion.identity, Vector3.one);
             current.Add(second, _b, 1, new Vector3(6f, 0f, 0f), Quaternion.identity, Vector3.one);
             var sources = new PlacementFieldSources { Stored = stored, Current = current };
+            sources.Stamps.Add(first);
             sources.Stamps.Add(second);
             sources.CurrentTerrains.Add(_b);
 

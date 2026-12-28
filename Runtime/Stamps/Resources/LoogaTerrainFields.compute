@@ -3,7 +3,7 @@
 // filters read. The ground grid adds _Apron texels on each side and reads the neighbour tiles there.
 // 1. Gather: world heights of the ground grid from the heightmaps of the tile and its eight neighbours.
 // 2. Steepness: the ground grid gets the steepness of each texel in degrees.
-// 3. Fields: two RGBA maps per tile (see TerrainField in TerrainFieldFilter.cs for the channels). The face search
+// 3. Fields: two RGBA maps and the relief map per tile (see TerrainField in TerrainFieldFilter.cs). The face search
 //    turns its directions by a hash of the world texel, so its rays do not draw star patterns around small faces.
 // 4. BlurFaces: a 5 x 5 blur of the face map smooths the noise of the turned rays.
 // SurfaceFields reads the ground grid and the flow map and writes the field map of the terrain surface. It replaces
@@ -18,6 +18,7 @@
 // Directions of the face search.
 #define FACE_DIRECTIONS 32
 #define RING_SAMPLES 8
+#define RELIEF_SAMPLES 16
 
 int _FieldSize;
 int _Apron;
@@ -50,6 +51,7 @@ SamplerState looga_linear_clamp_sampler;
 RWTexture2D<float4> _Shape;
 RWTexture2D<float4> _Faces;
 Texture2D<float4> _FacesIn;
+RWTexture2D<float> _Relief;
 
 // Ground at least this steep is a face, in degrees.
 float _FaceAngle;
@@ -60,6 +62,8 @@ float _Reach;
 // Radii of the small and the large relative height, in metres.
 float _SmallRadius;
 float _LargeRadius;
+// Radius of the relief, in metres.
+float _ReliefRadius;
 
 // Surface field map (LoogaTerrainSurfaceFields): R wetness 2 to 15, G relative height 4 m from -2 to 2 m, B relative
 // height 20 m from -8 to 8 m, A log10 flow area 0 to 6. Texel i lies at tile UV i / (_SurfaceSize - 1).
@@ -171,6 +175,26 @@ float RelativeHeight(float2 position, float height, float radius)
     return height - sum / (2 * RING_SAMPLES);
 }
 
+// Height difference between the highest and the lowest ground within the radius.
+float Relief(float2 position, float height, float radius)
+{
+    float2 range = height;
+    [unroll]
+    for (int ring = 1; ring <= 4; ring++)
+    {
+        float distance = radius / _Cell * ring * 0.25;
+        float turn = (ring & 1) * LOOGA_PI / RELIEF_SAMPLES;
+        [unroll]
+        for (int sample = 0; sample < RELIEF_SAMPLES; sample++)
+        {
+            float angle = sample * (2 * LOOGA_PI / RELIEF_SAMPLES) + turn;
+            float ground = GroundAt(position + float2(cos(angle), sin(angle)) * distance).x;
+            range = float2(min(range.x, ground), max(range.y, ground));
+        }
+    }
+    return range.y - range.x;
+}
+
 [numthreads(8, 8, 1)]
 void Fields(uint3 id : SV_DispatchThreadID)
 {
@@ -224,6 +248,7 @@ void Fields(uint3 id : SV_DispatchThreadID)
 
     _Shape[id.xy] = float4(here.y, RelativeHeight(position, height, _SmallRadius),
         RelativeHeight(position, height, _LargeRadius), normal.z);
+    _Relief[id.xy] = Relief(position, height, _ReliefRadius);
     _Faces[id.xy] = float4(aboveDistance, atan(aboveTangent) * (180.0 / LOOGA_PI), belowDistance, belowDrop);
 }
 

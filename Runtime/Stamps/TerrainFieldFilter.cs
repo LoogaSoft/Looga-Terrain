@@ -100,7 +100,14 @@ namespace LoogaSoft.Terrain.Stamps
         /// that are only some metres wide get lower values.
         /// </summary>
         [InspectorName("Flow: Upstream Area, Smooth (log10 m2)")]
-        FlowAreaSmooth
+        FlowAreaSmooth,
+
+        /// <summary>
+        /// Height difference between the highest and the lowest ground within 8 m, in metres. A cliff has large values
+        /// from its foot to its rim, and a small bank has small values at the same steepness.
+        /// </summary>
+        [InspectorName("Relief 8 m (metres)")]
+        Relief
     }
 
     /// <summary>

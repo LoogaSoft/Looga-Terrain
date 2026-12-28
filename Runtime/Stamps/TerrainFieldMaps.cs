@@ -33,6 +33,7 @@ namespace LoogaSoft.Terrain.Stamps
         private const float MinimumRise = 1f;
         private const float SmallRadius = 4f;
         private const float LargeRadius = 20f;
+        private const float ReliefRadius = 8f;
         // Field texels are about this size, in whole heightmap samples.
         private const float TargetCell = 1f;
 
@@ -54,6 +55,8 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int ReachId = Shader.PropertyToID("_Reach");
         private static readonly int SmallRadiusId = Shader.PropertyToID("_SmallRadius");
         private static readonly int LargeRadiusId = Shader.PropertyToID("_LargeRadius");
+        private static readonly int ReliefRadiusId = Shader.PropertyToID("_ReliefRadius");
+        private static readonly int ReliefId = Shader.PropertyToID("_Relief");
         private static readonly int SurfaceId = Shader.PropertyToID("_Surface");
         private static readonly int WaterInId = Shader.PropertyToID("_WaterIn");
         private static readonly int SurfaceSizeId = Shader.PropertyToID("_SurfaceSize");
@@ -71,12 +74,13 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int FieldFacesId = Shader.PropertyToID("_TerrainFieldFaces");
         private static readonly int FieldWaterId = Shader.PropertyToID("_TerrainFieldWater");
         private static readonly int FieldWaterSmoothId = Shader.PropertyToID("_TerrainFieldWaterSmooth");
+        private static readonly int FieldReliefId = Shader.PropertyToID("_TerrainFieldRelief");
         private static readonly int FieldPlacementsId = Shader.PropertyToID("_TerrainFieldPlacements");
         private static readonly int FieldFilterSettingsId = Shader.PropertyToID("_FieldFilterSettings");
         private static readonly int FieldFilterRangesId = Shader.PropertyToID("_FieldFilterRanges");
         private static readonly int FieldFilterNoiseId = Shader.PropertyToID("_FieldFilterNoise");
 
-        /// <summary>The two field maps of one tile. See TerrainField for the channels.</summary>
+        /// <summary>The field maps of one tile. See TerrainField for the channels.</summary>
         internal sealed class TileFields
         {
             internal UnityEngine.Terrain Terrain;
@@ -84,6 +88,8 @@ namespace LoogaSoft.Terrain.Stamps
             internal RenderTexture Shape;
             /// <summary>R face above distance, G face above angle, B face below distance, A face below drop.</summary>
             internal RenderTexture Faces;
+            /// <summary>R height difference of the ground within 8 m.</summary>
+            internal RenderTexture Relief;
             /// <summary>R log10 upstream area, G wetness index. Null until a flow field is used.</summary>
             internal Texture2D Water;
             /// <summary>R smooth log10 upstream area. It exists together with Water.</summary>
@@ -93,8 +99,10 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 RenderTexture.ReleaseTemporary(Shape);
                 RenderTexture.ReleaseTemporary(Faces);
+                RenderTexture.ReleaseTemporary(Relief);
                 Shape = null;
                 Faces = null;
+                Relief = null;
                 Water = null;
                 WaterSmooth = null;
             }
@@ -242,6 +250,7 @@ namespace LoogaSoft.Terrain.Stamps
             _compute.SetFloat(ReachId, Reach);
             _compute.SetFloat(SmallRadiusId, SmallRadius);
             _compute.SetFloat(LargeRadiusId, LargeRadius);
+            _compute.SetFloat(ReliefRadiusId, ReliefRadius);
 
             RenderTexture groundHeights = CreateMap(groundSize, GraphicsFormat.R32_SFloat, "Looga Fields Ground Heights");
             RenderTexture ground = CreateMap(groundSize, GraphicsFormat.R32G32_SFloat, "Looga Fields Ground");
@@ -250,7 +259,8 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 Terrain = tile.Terrain,
                 Shape = CreateMap(fieldSize, GraphicsFormat.R16G16B16A16_SFloat, "Looga Fields Shape"),
-                Faces = CreateMap(fieldSize, GraphicsFormat.R16G16B16A16_SFloat, "Looga Fields Faces")
+                Faces = CreateMap(fieldSize, GraphicsFormat.R16G16B16A16_SFloat, "Looga Fields Faces"),
+                Relief = CreateMap(fieldSize, GraphicsFormat.R16_SFloat, "Looga Fields Relief")
             };
             try
             {
@@ -266,6 +276,7 @@ namespace LoogaSoft.Terrain.Stamps
                 _compute.SetTexture(_fieldsKernel, GroundInId, ground);
                 _compute.SetTexture(_fieldsKernel, ShapeId, fields.Shape);
                 _compute.SetTexture(_fieldsKernel, FacesId, rawFaces);
+                _compute.SetTexture(_fieldsKernel, ReliefId, fields.Relief);
                 _compute.Dispatch(_fieldsKernel, fieldGroups, fieldGroups, 1);
 
                 _compute.SetTexture(_blurKernel, FacesInId, rawFaces);
@@ -449,6 +460,7 @@ namespace LoogaSoft.Terrain.Stamps
             material.SetTexture(FieldWaterId, fields != null && fields.Water ? fields.Water : Texture2D.blackTexture);
             material.SetTexture(FieldWaterSmoothId,
                 fields != null && fields.WaterSmooth ? fields.WaterSmooth : Texture2D.blackTexture);
+            material.SetTexture(FieldReliefId, fields != null && fields.Relief ? fields.Relief : Texture2D.blackTexture);
             material.SetTexture(FieldPlacementsId, placements ? placements : Texture2D.blackTexture);
         }
 

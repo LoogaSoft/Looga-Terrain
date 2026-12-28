@@ -14,12 +14,13 @@ namespace LoogaSoft.Terrain.Stamps
     /// </summary>
     internal sealed class PlacementFieldSources
     {
+        // The active field sources and the active stamps that can prune them (LoogaStampWorld.PlacesBeforeFields).
         internal readonly List<LoogaObjectStamp> Stamps = new();
         internal StampPlacements Current;
         internal readonly HashSet<UnityEngine.Terrain> CurrentTerrains = new();
         internal StampPlacements Stored;
-        // The placements of all pruning stamps, merged on the first read of a pruning source. The fields read the
-        // sources only after all of them are placed.
+        // The placements of the pruning stamps in Stamps, merged on the first read of a pruning source. The fields read
+        // them only after all of them are placed.
         private StampPlacements _merged;
 
         /// <summary>The placements of a source on a terrain, one list for each prototype, or null when it has none.</summary>
@@ -34,21 +35,19 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         // A pruning stamp keeps a placement by its neighbours on all terrains and by the earlier pruning stamps, so the
-        // placements of all pruning stamps are pruned together, as the write prunes them: the sources of the current
-        // evaluation on its terrains, the stored placements elsewhere. The other pruning stamps place after the
-        // fields are read, so their stored placements stand for them.
+        // placements of these stamps are pruned together, as the write prunes them: the placements of the current
+        // evaluation on its terrains, the stored placements elsewhere. The stored placements of other stamps have no
+        // effect, so a full evaluation and a region update give the same fields.
         private StampPlacements Merged()
         {
             if (_merged != null) return _merged;
 
             _merged = new StampPlacements();
-            var stamps = new HashSet<LoogaObjectStamp>();
-            if (Stored != null) stamps.UnionWith(Stored.PruningStamps());
-            if (Current != null) stamps.UnionWith(Current.PruningStamps());
-            foreach (LoogaObjectStamp stamp in stamps)
+            foreach (LoogaObjectStamp stamp in Stamps)
             {
+                if (!stamp || !stamp.Prunes) continue;
                 _merged.Register(stamp);
-                bool current = stamp.IsFieldSource && Current != null && Current.Contains(stamp);
+                bool current = Current != null && Current.Contains(stamp);
                 if (Stored != null)
                 {
                     foreach (KeyValuePair<UnityEngine.Terrain, List<StampPlacements.Placement>[]> pair in

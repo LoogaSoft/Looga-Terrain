@@ -2578,7 +2578,7 @@ namespace LoogaSoft.Terrain.Stamps
                 if (modifier is LoogaObjectStamp stamp)
                 {
                     stamps.Add(stamp);
-                    sourceChanged |= stamp.IsFieldSource;
+                    sourceChanged |= PlacesBeforeFields(stamp);
                 }
                 details |= modifier is LoogaDetailStamp;
             }
@@ -2701,7 +2701,7 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 foreach (LoogaObjectStamp stamp in update.Stamps)
                 {
-                    sources |= !stamp || stamp.IsFieldSource;
+                    sources |= !stamp || PlacesBeforeFields(stamp);
                 }
             }
             if (!sources) return;
@@ -2766,7 +2766,7 @@ namespace LoogaSoft.Terrain.Stamps
             GetPlacementModifiers(modifiers);
             foreach (LoogaPlacementModifier modifier in modifiers)
             {
-                if (modifier is LoogaObjectStamp { IsFieldSource: true } stamp)
+                if (modifier is LoogaObjectStamp stamp && PlacesBeforeFields(stamp))
                 {
                     sources.Stamps.Add(stamp);
                 }
@@ -2789,6 +2789,17 @@ namespace LoogaSoft.Terrain.Stamps
                 LoogaClearStamp stamp => TerrainFieldMaps.UsesPlacements(stamp.FieldFilter, stamp.FieldFilter2),
                 _ => false
             };
+        }
+
+        /// <summary>
+        /// True when an evaluation places the modifier before it builds the placement fields: a field source, or a stamp
+        /// that can prune a field source. A pruning stamp that reads placement fields must place after them, so the
+        /// fields do not take its pruning into account.
+        /// </summary>
+        internal static bool PlacesBeforeFields(LoogaPlacementModifier modifier)
+        {
+            return modifier is LoogaObjectStamp stamp &&
+                (stamp.IsFieldSource || (stamp.Prunes && !stamp.PruneSelfOnly && !ReadsPlacementFields(stamp)));
         }
 
         /// <summary>
@@ -3276,8 +3287,9 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly bool _wait;
         // The placement fields of the run, or null when no stamp of the run reads them.
         private readonly PlacementFieldSources _fieldSources;
-        // The first pass places the field sources on all terrains, with the clears that do not read placement fields.
-        // The second pass places the other stamps and reads the placements of the first. Null without a second pass.
+        // The first pass places the field sources and the stamps that prune them (PlacesBeforeFields) on all terrains, with
+        // the clears that do not read placement fields. The second pass places the other stamps and reads the placements
+        // of the first. Null without a first pass.
         private readonly List<LoogaPlacementModifier> _sources;
         private int _next;
         private int _nextSource;
@@ -3300,7 +3312,7 @@ namespace LoogaSoft.Terrain.Stamps
                 if (modifier is LoogaObjectStamp stamp)
                 {
                     Placements.Register(stamp);
-                    sources |= stamp.IsFieldSource;
+                    sources |= LoogaStampWorld.PlacesBeforeFields(stamp);
                 }
                 else if (modifier is LoogaDetailStamp detail)
                 {
@@ -3312,9 +3324,9 @@ namespace LoogaSoft.Terrain.Stamps
             _fieldSources = fieldSources;
             _fieldSources.Current = Placements;
             if (!sources) return;
-            _sources = modifiers.FindAll(modifier => modifier is LoogaObjectStamp { IsFieldSource: true } ||
+            _sources = modifiers.FindAll(modifier => LoogaStampWorld.PlacesBeforeFields(modifier) ||
                 (modifier is LoogaClearStamp && !LoogaStampWorld.ReadsPlacementFields(modifier)));
-            _modifiers = modifiers.FindAll(modifier => modifier is not LoogaObjectStamp { IsFieldSource: true });
+            _modifiers = modifiers.FindAll(modifier => !LoogaStampWorld.PlacesBeforeFields(modifier));
         }
 
         internal StampPlacements Placements { get; } = new StampPlacements();
