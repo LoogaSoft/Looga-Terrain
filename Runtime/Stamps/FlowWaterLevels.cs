@@ -1,5 +1,9 @@
+using System;
 using System.Collections.Generic;
+using Unity.Burst;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
+using Unity.Jobs;
 using UnityEngine;
 
 namespace LoogaSoft.Terrain.Stamps
@@ -8,21 +12,46 @@ namespace LoogaSoft.Terrain.Stamps
     /// Water surface heights on the flow grid of a tile, from the surface meshes of the active
     /// <see cref="LoogaWaterSource"/> components. <see cref="TerrainFlow"/> uses them to end the flow at standing water.
     /// </summary>
-    internal sealed class FlowWaterLevels
+    internal sealed class FlowWaterLevels : IDisposable
     {
         // World-space triangles of one water surface, kept until the surface changes.
-        private sealed class Surface
+        private sealed class Surface : IDisposable
         {
-            internal Vector3[] Vertices;
-            internal int[] Triangles;
+            internal NativeArray<Vector3> Vertices;
+            internal NativeArray<int> Triangles;
             internal Rect Bounds;
             internal int Signature;
+
+            public void Dispose()
+            {
+                Vertices.Dispose();
+                Triangles.Dispose();
+            }
+        }
+
+        // Geometry of one surface for the fill job. The arrays of the surface own the memory.
+        private unsafe struct SurfaceGeometry
+        {
+            internal Vector3* Vertices;
+            internal int* Triangles;
+            internal int IndexCount;
         }
 
         private readonly Dictionary<LoogaWaterSource, Surface> _surfaces = new();
         private readonly List<LoogaWaterSource> _removed = new();
         private readonly HashSet<LoogaWaterSource> _seen = new();
         private int _signature;
+
+        /// <summary>Releases the triangles. The next Refresh reads them again.</summary>
+        public void Dispose()
+        {
+            foreach (Surface surface in _surfaces.Values)
+            {
+                surface.Dispose();
+            }
+            _surfaces.Clear();
+            _signature = 0;
+        }
 
         /// <summary>
         /// Reads the active water sources. Returns true when a water surface was added, removed or changed since the
@@ -44,6 +73,7 @@ namespace LoogaSoft.Terrain.Stamps
                 signature = unchecked(signature * 31 + own);
                 if (_surfaces.TryGetValue(source, out Surface surface) && surface.Signature == own) continue;
                 _surfaces[source] = Build(mesh, localToWorld, own);
+                surface?.Dispose();
             }
             _removed.Clear();
             foreach (LoogaWaterSource source in _surfaces.Keys)
@@ -52,6 +82,7 @@ namespace LoogaSoft.Terrain.Stamps
             }
             foreach (LoogaWaterSource source in _removed)
             {
+                _surfaces[source].Dispose();
                 _surfaces.Remove(source);
             }
             bool changed = signature != _signature;
@@ -60,32 +91,60 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>
-        /// Writes the highest water surface over each grid cell, or NaN. Cell (x, y) lies at origin + (x, y) * cell in
-        /// world XZ. Returns false when no water covers the grid.
+        /// Starts a job that writes the highest water surface over each grid cell, or NaN. Cell (x, y) lies at
+        /// origin + (x, y) * cell in world XZ. Complete the job before the next Refresh or Dispose.
         /// </summary>
-        internal bool Fill(NativeArray<float> levels, int size, Vector2 origin, float cell)
+        internal unsafe JobHandle Fill(NativeArray<float> levels, int size, Vector2 origin, float cell)
         {
-            for (int i = 0; i < levels.Length; i++)
-            {
-                levels[i] = float.NaN;
-            }
             var grid = new Rect(origin.x - cell, origin.y - cell, (size + 1) * cell, (size + 1) * cell);
-            bool any = false;
+            var surfaces = new NativeArray<SurfaceGeometry>(Mathf.Max(1, _surfaces.Count), Allocator.TempJob);
+            int count = 0;
             foreach (Surface surface in _surfaces.Values)
             {
                 if (!surface.Bounds.Overlaps(grid)) continue;
-                int[] triangles = surface.Triangles;
-                for (int t = 0; t + 2 < triangles.Length; t += 3)
+                surfaces[count++] = new SurfaceGeometry
                 {
-                    any |= Rasterize(levels, size, origin, cell, surface.Vertices[triangles[t]],
-                        surface.Vertices[triangles[t + 1]], surface.Vertices[triangles[t + 2]]);
-                }
+                    Vertices = (Vector3*)surface.Vertices.GetUnsafeReadOnlyPtr(),
+                    Triangles = (int*)surface.Triangles.GetUnsafeReadOnlyPtr(),
+                    IndexCount = surface.Triangles.Length
+                };
             }
-            return any;
+            return new FillJob
+            {
+                Levels = levels, Surfaces = surfaces, SurfaceCount = count, Size = size, Origin = origin, Cell = cell
+            }.Schedule();
         }
 
-        // Writes the surface height of one triangle into the cells whose centres lie in it. Returns true for a written cell.
-        private static bool Rasterize(NativeArray<float> levels, int size, Vector2 origin, float cell, Vector3 a, Vector3 b,
+        [BurstCompile(CompileSynchronously = true, DisableSafetyChecks = true)]
+        private unsafe struct FillJob : IJob
+        {
+            public NativeArray<float> Levels;
+            [ReadOnly, DeallocateOnJobCompletion] public NativeArray<SurfaceGeometry> Surfaces;
+            public int SurfaceCount;
+            public int Size;
+            public Vector2 Origin;
+            public float Cell;
+
+            public void Execute()
+            {
+                for (int i = 0; i < Levels.Length; i++)
+                {
+                    Levels[i] = float.NaN;
+                }
+                for (int s = 0; s < SurfaceCount; s++)
+                {
+                    SurfaceGeometry surface = Surfaces[s];
+                    for (int t = 0; t + 2 < surface.IndexCount; t += 3)
+                    {
+                        Rasterize(Levels, Size, Origin, Cell, surface.Vertices[surface.Triangles[t]],
+                            surface.Vertices[surface.Triangles[t + 1]], surface.Vertices[surface.Triangles[t + 2]]);
+                    }
+                }
+            }
+        }
+
+        // Writes the surface height of one triangle into the cells whose centres lie in it.
+        private static void Rasterize(NativeArray<float> levels, int size, Vector2 origin, float cell, Vector3 a, Vector3 b,
             Vector3 c)
         {
             float minX = Mathf.Min(a.x, Mathf.Min(b.x, c.x));
@@ -96,11 +155,10 @@ namespace LoogaSoft.Terrain.Stamps
             int x1 = Mathf.Min(size - 1, Mathf.FloorToInt((maxX - origin.x) / cell));
             int y0 = Mathf.Max(0, Mathf.CeilToInt((minZ - origin.y) / cell));
             int y1 = Mathf.Min(size - 1, Mathf.FloorToInt((maxZ - origin.y) / cell));
-            if (x0 > x1 || y0 > y1) return false;
+            if (x0 > x1 || y0 > y1) return;
 
             float denominator = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
-            if (Mathf.Abs(denominator) < 1e-8f) return false;
-            bool any = false;
+            if (Mathf.Abs(denominator) < 1e-8f) return;
             for (int y = y0; y <= y1; y++)
             {
                 float pz = origin.y + y * cell;
@@ -115,10 +173,8 @@ namespace LoogaSoft.Terrain.Stamps
                     int i = y * size + x;
                     float current = levels[i];
                     if (float.IsNaN(current) || height > current) levels[i] = height;
-                    any = true;
                 }
             }
-            return any;
         }
 
         private static Surface Build(Mesh mesh, Matrix4x4 localToWorld, int signature)
@@ -139,8 +195,8 @@ namespace LoogaSoft.Terrain.Stamps
             }
             return new Surface
             {
-                Vertices = vertices,
-                Triangles = mesh.triangles,
+                Vertices = new NativeArray<Vector3>(vertices, Allocator.Persistent),
+                Triangles = new NativeArray<int>(mesh.triangles, Allocator.Persistent),
                 Bounds = Rect.MinMaxRect(minX, minZ, maxX, maxZ),
                 Signature = signature
             };

@@ -356,35 +356,76 @@ namespace LoogaSoft.Terrain.Stamps
             RenderTexture.active = previous;
         }
 
-        // A path field keeps only the curves that can reach the tile. The shader tests a curve only when the texel is
-        // within the search limit of the curve control points, and a path does not count crossings, so the other
-        // curves have no effect. The kept curves keep their spline index for the knot position. An area keeps all
-        // curves: curves outside the tile still change the crossing parity.
+        // A field keeps only the curves that can reach the tile. The shader measures the distance to a curve only when the
+        // texel is within the search limit of the curve control points, so the other curves give no distance. The kept
+        // curves keep their spline index for the knot position.
+        // An area also counts the curve crossings left of each texel. Far curves below, above or right of the tile have
+        // none. A far curve on the left counts when its end points are on different sides of the texel row, so a chain
+        // of such curves counts the same as one line from its first point to its last point.
         private void KeepCurves(bool areaMode, float searchLimit)
         {
             _keptCurves.Clear();
             _curveIndices.Clear();
+            float margin = ReachMargin(searchLimit);
+            bool hasChain = false;
+            Vector3 chainStart = default;
+            Vector3 chainEnd = default;
+            // Largest x of the chain curves on the left, or the minimum value without one.
+            float chainX = float.MinValue;
             for (int i = 0; i < _curves.Count; i++)
             {
                 WorldCurve curve = _curves[i];
-                if (!areaMode)
+                float minX = Mathf.Min(Mathf.Min(curve.P0.x, curve.P1.x), Mathf.Min(curve.P2.x, curve.P3.x));
+                float maxX = Mathf.Max(Mathf.Max(curve.P0.x, curve.P1.x), Mathf.Max(curve.P2.x, curve.P3.x));
+                float minZ = Mathf.Min(Mathf.Min(curve.P0.z, curve.P1.z), Mathf.Min(curve.P2.z, curve.P3.z));
+                float maxZ = Mathf.Max(Mathf.Max(curve.P0.z, curve.P1.z), Mathf.Max(curve.P2.z, curve.P3.z));
+                if (Reaches(minX, maxX, minZ, maxZ, searchLimit))
                 {
-                    float minX = Mathf.Min(Mathf.Min(curve.P0.x, curve.P1.x), Mathf.Min(curve.P2.x, curve.P3.x));
-                    float maxX = Mathf.Max(Mathf.Max(curve.P0.x, curve.P1.x), Mathf.Max(curve.P2.x, curve.P3.x));
-                    float minZ = Mathf.Min(Mathf.Min(curve.P0.z, curve.P1.z), Mathf.Min(curve.P2.z, curve.P3.z));
-                    float maxZ = Mathf.Max(Mathf.Max(curve.P0.z, curve.P1.z), Mathf.Max(curve.P2.z, curve.P3.z));
-                    if (!Reaches(minX, maxX, minZ, maxZ, searchLimit)) continue;
+                    AddChain();
+                    _keptCurves.Add(curve);
+                    _curveIndices.Add(i);
+                    continue;
                 }
-                _keptCurves.Add(curve);
-                _curveIndices.Add(i);
+                if (!areaMode) continue;
+                bool outsideRows = maxZ < _tileRect.yMin - margin || minZ > _tileRect.yMax + margin;
+                if (!outsideRows && minX > _tileRect.xMax + margin)
+                {
+                    AddChain();
+                    continue;
+                }
+                if (hasChain && chainEnd.z != curve.P0.z) AddChain();
+                if (!hasChain) chainStart = curve.P0;
+                hasChain = true;
+                chainEnd = curve.P3;
+                if (!outsideRows) chainX = Mathf.Max(chainX, maxX);
+            }
+            AddChain();
+
+            void AddChain()
+            {
+                if (hasChain && chainX > float.MinValue)
+                {
+                    chainStart.x = chainX;
+                    chainEnd.x = chainX;
+                    _keptCurves.Add(new WorldCurve { P0 = chainStart, P1 = chainStart, P2 = chainEnd, P3 = chainEnd });
+                    _curveIndices.Add(0);
+                }
+                hasChain = false;
+                chainX = float.MinValue;
             }
         }
 
-        // True when a world box grown by the search limit touches the tile. Texel positions reach up to one texel past
-        // the tile; the extra margin only keeps more.
+        // Distance around the tile that the search limit covers. Texel positions reach up to one texel past the tile; the
+        // extra margin only keeps more.
+        private float ReachMargin(float searchLimit)
+        {
+            return searchLimit + 0.01f * Mathf.Max(_tileRect.width, _tileRect.height) + 1f;
+        }
+
+        // True when a world box grown by the search limit touches the tile.
         private bool Reaches(float minX, float maxX, float minZ, float maxZ, float searchLimit)
         {
-            float margin = searchLimit + 0.01f * Mathf.Max(_tileRect.width, _tileRect.height) + 1f;
+            float margin = ReachMargin(searchLimit);
             return maxX >= _tileRect.xMin - margin && minX <= _tileRect.xMax + margin &&
                 maxZ >= _tileRect.yMin - margin && minZ <= _tileRect.yMax + margin;
         }

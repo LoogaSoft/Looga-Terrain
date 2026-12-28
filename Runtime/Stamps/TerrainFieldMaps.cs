@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Unity.Collections;
+using Unity.Jobs;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
@@ -27,6 +28,8 @@ namespace LoogaSoft.Terrain.Stamps
         internal const float FlowReach = 512f;
         // Flow cells are about this size, in whole heightmap samples.
         private const float FlowCell = 2f;
+        // Flow maps that are measured at the same time. Each takes about 45 MB until it is ready.
+        private const int MaximumFlowBuilds = 12;
 
         // Soil slopes can stand at about 50 degrees, so only steeper ground counts as a rock face.
         private const float FaceAngle = 58f;
@@ -116,6 +119,35 @@ namespace LoogaSoft.Terrain.Stamps
             internal Rect Window;
         }
 
+        // A flow map in work: the ground heights come from the GPU, then a job routes the water.
+        private sealed class FlowBuild : IDisposable
+        {
+            internal StampTile Tile;
+            internal int FlowSize;
+            internal int Apron;
+            internal int GroundSize;
+            internal float Cell;
+            internal RenderTexture Ground;
+            internal AsyncGPUReadbackRequest Request;
+            internal JobHandle Job;
+            internal NativeArray<float> GroundHeights;
+            internal NativeArray<float> Levels;
+            internal NativeArray<ushort> Output;
+            internal NativeArray<ushort> Smooth;
+
+            public void Dispose()
+            {
+                // The readback and the job write into the arrays.
+                if (!Request.done) Request.WaitForCompletion();
+                Job.Complete();
+                RenderTexture.ReleaseTemporary(Ground);
+                GroundHeights.Dispose();
+                Levels.Dispose();
+                Output.Dispose();
+                Smooth.Dispose();
+            }
+        }
+
         private readonly ComputeShader _compute;
         private readonly int _gatherKernel;
         private readonly int _steepnessKernel;
@@ -132,6 +164,8 @@ namespace LoogaSoft.Terrain.Stamps
         // Standing water ends the flow. A change of a water surface measures all flow maps again.
         private readonly FlowWaterLevels _waterLevels = new();
         private readonly List<UnityEngine.Terrain> _stale = new();
+        private readonly List<StampTile> _flowTiles = new();
+        private readonly List<FlowBuild> _flowBuilds = new();
 
         internal TerrainFieldMaps()
         {
@@ -150,13 +184,17 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>CPU time of the last measurement, in milliseconds. Timing checks read it.</summary>
         internal static double LastMeasureMilliseconds { get; private set; }
 
-        /// <summary>CPU time of the last flow measurement, with the GPU readback, in milliseconds.</summary>
+        /// <summary>
+        /// CPU time of the last flow measurement, with the GPU readback, in milliseconds. It covers all tiles that were
+        /// measured together.
+        /// </summary>
         internal static double LastFlowMilliseconds { get; private set; }
 
         public void Dispose()
         {
             Release();
             ClearFlow();
+            _waterLevels.Dispose();
         }
 
         /// <summary>The field maps of a tile. The maps stay valid until another tile is measured or Release.</summary>
@@ -347,15 +385,79 @@ namespace LoogaSoft.Terrain.Stamps
             return true;
         }
 
-        // The flow maps of a tile from the cache, or new ones: the heights of the tile and the flow reach around it go
-        // to the CPU on a coarser grid, and TerrainFlow routes the water.
+        /// <summary>
+        /// Measures the missing flow maps of several tiles at the same time. One tile after the other gives the same
+        /// maps, but takes much longer.
+        /// </summary>
+        internal void PrepareFlow(IReadOnlyList<StampTile> tiles, Func<UnityEngine.Terrain, RenderTexture> heights)
+        {
+            if (_waterLevels.Refresh()) ClearFlow();
+            _flowTiles.Clear();
+            foreach (StampTile tile in tiles)
+            {
+                if (FindFlow(tile) == null) _flowTiles.Add(tile);
+            }
+            MeasureFlow(heights);
+        }
+
+        // The flow maps of a tile from the cache, or new ones. Null when the tile has no heights.
         private WaterEntry GetFlow(in StampTile tile, Func<UnityEngine.Terrain, RenderTexture> heights)
         {
             if (_waterLevels.Refresh()) ClearFlow();
-            if (_water.TryGetValue(tile.Terrain, out WaterEntry entry) && entry.Texture && entry.Smooth) return entry;
-            RenderTexture own = heights(tile.Terrain);
-            if (!own) return null;
+            WaterEntry entry = FindFlow(tile);
+            if (entry != null) return entry;
+            _flowTiles.Clear();
+            _flowTiles.Add(tile);
+            MeasureFlow(heights);
+            return FindFlow(tile);
+        }
+
+        private WaterEntry FindFlow(in StampTile tile)
+        {
+            return _water.TryGetValue(tile.Terrain, out WaterEntry entry) && entry.Texture && entry.Smooth ? entry : null;
+        }
+
+        // Measures the flow maps of the tiles in _flowTiles: the heights of a tile and the flow reach around it go to
+        // the CPU on a coarser grid, and TerrainFlow routes the water, one job for each tile.
+        private void MeasureFlow(Func<UnityEngine.Terrain, RenderTexture> heights)
+        {
+            if (_flowTiles.Count == 0) return;
             var timer = System.Diagnostics.Stopwatch.StartNew();
+            for (int start = 0; start < _flowTiles.Count; start += MaximumFlowBuilds)
+            {
+                try
+                {
+                    int end = Mathf.Min(_flowTiles.Count, start + MaximumFlowBuilds);
+                    for (int i = start; i < end; i++)
+                    {
+                        RequestFlowHeights(_flowTiles[i], heights);
+                    }
+                    foreach (FlowBuild build in _flowBuilds)
+                    {
+                        StartFlow(build);
+                    }
+                    foreach (FlowBuild build in _flowBuilds)
+                    {
+                        StoreFlow(build);
+                    }
+                }
+                finally
+                {
+                    foreach (FlowBuild build in _flowBuilds)
+                    {
+                        build.Dispose();
+                    }
+                    _flowBuilds.Clear();
+                }
+            }
+            LastFlowMilliseconds = timer.Elapsed.TotalMilliseconds;
+        }
+
+        // Adds the flow build of a tile that has heights, and starts the readback of its ground heights.
+        private void RequestFlowHeights(in StampTile tile, Func<UnityEngine.Terrain, RenderTexture> heights)
+        {
+            RenderTexture own = heights(tile.Terrain);
+            if (!own) return;
             int step = Mathf.Max(1, Mathf.RoundToInt(FlowCell * (tile.Resolution - 1) / tile.Size.x));
             int flowSize = (tile.Resolution - 1) / step + 1;
             float cell = tile.Size.x / flowSize;
@@ -367,52 +469,61 @@ namespace LoogaSoft.Terrain.Stamps
             _compute.SetInt(ApronId, apron);
             _compute.SetInt(GroundSizeId, groundSize);
             RenderTexture ground = CreateMap(groundSize, GraphicsFormat.R32_SFloat, "Looga Fields Flow Ground");
-            var groundHeights = new NativeArray<float>(groundSize * groundSize, Allocator.Persistent,
-                NativeArrayOptions.UninitializedMemory);
-            var output = new NativeArray<ushort>(flowSize * flowSize * 2, Allocator.Persistent,
-                NativeArrayOptions.UninitializedMemory);
-            var smooth = new NativeArray<ushort>(flowSize * flowSize, Allocator.Persistent,
-                NativeArrayOptions.UninitializedMemory);
-            var levels = new NativeArray<float>(groundSize * groundSize, Allocator.Persistent,
-                NativeArrayOptions.UninitializedMemory);
-            try
+            int groups = Mathf.CeilToInt(groundSize / 8f);
+            _compute.SetTexture(_gatherKernel, GroundHeightsId, ground);
+            _compute.Dispatch(_gatherKernel, groups, groups, 1);
+            var build = new FlowBuild
             {
-                int groups = Mathf.CeilToInt(groundSize / 8f);
-                _compute.SetTexture(_gatherKernel, GroundHeightsId, ground);
-                _compute.Dispatch(_gatherKernel, groups, groups, 1);
-                AsyncGPUReadbackRequest request = AsyncGPUReadback.RequestIntoNativeArray(ref groundHeights, ground, 0);
-                request.WaitForCompletion();
-                if (request.hasError)
-                {
-                    throw new InvalidOperationException("GPU readback of the flow heights failed for " +
-                        tile.Terrain.name + ".");
-                }
-                Rect tileRect = tile.WorldRect;
-                // Ground cell g lies at tile UV (g - apron + 0.5) / flow size, as in the Gather kernel.
-                Vector2 origin = tileRect.min + Vector2.one * ((0.5f - apron) * cell);
-                bool water = _waterLevels.Fill(levels, groundSize, origin, cell);
-                TerrainFlow.Run(groundHeights, groundSize, apron, cell, output, smooth, water ? levels : default);
-                entry = new WaterEntry
-                {
-                    Texture = CreateFlowTexture(flowSize, TextureFormat.RGHalf, "Looga Fields Flow " + tile.Terrain.name,
-                        output),
-                    Smooth = CreateFlowTexture(flowSize, TextureFormat.RHalf,
-                        "Looga Fields Smooth Flow " + tile.Terrain.name, smooth),
-                    Window = Rect.MinMaxRect(tileRect.xMin - FlowReach, tileRect.yMin - FlowReach,
-                        tileRect.xMax + FlowReach, tileRect.yMax + FlowReach)
-                };
-                _water[tile.Terrain] = entry;
-                LastFlowMilliseconds = timer.Elapsed.TotalMilliseconds;
-                return entry;
-            }
-            finally
+                Tile = tile,
+                FlowSize = flowSize,
+                Apron = apron,
+                GroundSize = groundSize,
+                Cell = cell,
+                Ground = ground,
+                GroundHeights = CreateFlowArray<float>(groundSize * groundSize),
+                Levels = CreateFlowArray<float>(groundSize * groundSize),
+                Output = CreateFlowArray<ushort>(flowSize * flowSize * 2),
+                Smooth = CreateFlowArray<ushort>(flowSize * flowSize)
+            };
+            build.Request = AsyncGPUReadback.RequestIntoNativeArray(ref build.GroundHeights, ground, 0);
+            _flowBuilds.Add(build);
+        }
+
+        private void StartFlow(FlowBuild build)
+        {
+            build.Request.WaitForCompletion();
+            if (build.Request.hasError)
             {
-                RenderTexture.ReleaseTemporary(ground);
-                groundHeights.Dispose();
-                output.Dispose();
-                smooth.Dispose();
-                levels.Dispose();
+                throw new InvalidOperationException("GPU readback of the flow heights failed for " +
+                    build.Tile.Terrain.name + ".");
             }
+            // Ground cell g lies at tile UV (g - apron + 0.5) / flow size, as in the Gather kernel.
+            Vector2 origin = build.Tile.WorldRect.min + Vector2.one * ((0.5f - build.Apron) * build.Cell);
+            JobHandle levels = _waterLevels.Fill(build.Levels, build.GroundSize, origin, build.Cell);
+            build.Job = TerrainFlow.Schedule(build.GroundHeights, build.GroundSize, build.Apron, build.Cell, build.Output,
+                build.Smooth, build.Levels, levels);
+            JobHandle.ScheduleBatchedJobs();
+        }
+
+        private void StoreFlow(FlowBuild build)
+        {
+            build.Job.Complete();
+            Rect tileRect = build.Tile.WorldRect;
+            string terrainName = build.Tile.Terrain.name;
+            _water[build.Tile.Terrain] = new WaterEntry
+            {
+                Texture = CreateFlowTexture(build.FlowSize, TextureFormat.RGHalf, "Looga Fields Flow " + terrainName,
+                    build.Output),
+                Smooth = CreateFlowTexture(build.FlowSize, TextureFormat.RHalf,
+                    "Looga Fields Smooth Flow " + terrainName, build.Smooth),
+                Window = Rect.MinMaxRect(tileRect.xMin - FlowReach, tileRect.yMin - FlowReach,
+                    tileRect.xMax + FlowReach, tileRect.yMax + FlowReach)
+            };
+        }
+
+        private static NativeArray<T> CreateFlowArray<T>(int length) where T : struct
+        {
+            return new NativeArray<T>(length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
         }
 
         private static Texture2D CreateFlowTexture(int size, TextureFormat format, string name, NativeArray<ushort> data)

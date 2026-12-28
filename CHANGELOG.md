@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Changed: the ground texture step of a world build is faster, with the same maps. The water flow maps of up to 12 terrains are
+  calculated at the same time on all processor cores. The triangle grid of a water surface uses keys that do not collide. The distance
+  field of a spline area leaves out the curves far from the terrain, and keeps their effect on what is inside the area. Kubera World
+  (49 terrains, no stored fields): 31.6 to 11.6 s.
 - Changed: a world build reuses the finished texture layers for the texture filters of the placements. Before, each terrain made its
   texture layers again for the placements. The placements are the same. A terrain with a texture stamp that reads placements still makes
   its layers again. Kubera World (49 terrains, 542,403 placements): the placement step falls from 17.0 to 5.0 s.

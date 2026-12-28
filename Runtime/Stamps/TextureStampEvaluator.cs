@@ -226,6 +226,18 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
+        /// <summary>True when a texture stamp on the tile reads the water flow of the ground.</summary>
+        internal static bool ReadsFlow(in StampTile tile, IReadOnlyList<LoogaTextureModifier> modifiers)
+        {
+            foreach (LoogaTextureModifier modifier in modifiers)
+            {
+                if (modifier is LoogaTextureStamp stamp &&
+                    TerrainFieldMaps.UsesFlow(stamp.FieldFilter, stamp.FieldFilter2) &&
+                    StampMapping.Touches(stamp.GetCullRect(HeightMapping.MicroVerseParity), tile.WorldRect)) return true;
+            }
+            return false;
+        }
+
         /// <summary>Applies the modifiers to one tile, last modifier first. The caller disposes the result.</summary>
         /// <param name="heights">
         /// Current heights with anisoLevel 0 for a terrain of the world, or null for other terrains. Height and slope

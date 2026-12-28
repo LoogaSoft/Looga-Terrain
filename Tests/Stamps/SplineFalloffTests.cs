@@ -58,6 +58,38 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(edge, Is.GreaterThan(Steps(20f)).And.LessThan(Steps(60f)), "Inside the falloff range");
         }
 
+        // The left side of each area lies far outside the tile, so its curves count only as crossings.
+        [Test]
+        public void FarSidesOfAnAreaStillDecideWhatIsInside()
+        {
+            LoogaSplineArea around = CreateArea(new[] { new float3(-900, 0, -900), new float3(900, 0, -900),
+                new float3(900, 0, 900), new float3(-900, 0, 900), new float3(-700, 0, 65), new float3(-800, 0, 35) });
+            LoogaHeightStamp stamp = AddStamp(HeightCombineMode.Override, 60f, FalloffShape.SplineArea);
+            stamp.Falloff.SetSplineArea(around, 10f, 0f);
+            ushort[] tile = Evaluate();
+            foreach (float z in new[] { 5f, 50f, 95f })
+            {
+                Assert.That(tile[Index(50f, z)], Is.EqualTo(Steps(60f)), "Tile inside the area, z " + z);
+            }
+
+            LoogaSplineArea beside = CreateArea(new[] { new float3(-900, 0, -900), new float3(-500, 0, 40),
+                new float3(-500, 0, 900), new float3(-900, 0, 900), new float3(-700, 0, 65) });
+            stamp.Falloff.SetSplineArea(beside, 10f, 0f);
+            tile = Evaluate();
+            foreach (float z in new[] { 5f, 50f, 95f })
+            {
+                Assert.That(tile[Index(50f, z)], Is.EqualTo(Steps(20f)), "Tile right of the area, z " + z);
+            }
+
+            LoogaSplineArea across = CreateArea(new[] { new float3(-900, 0, 50), new float3(900, 0, 50),
+                new float3(900, 0, 900), new float3(-900, 0, 900), new float3(-700, 0, 80), new float3(-800, 0, 60) });
+            stamp.Falloff.SetSplineArea(across, 10f, 0f);
+            tile = Evaluate();
+            Assert.That(tile[Index(50f, 30f)], Is.EqualTo(Steps(20f)), "Below the edge across the tile");
+            Assert.That(tile[Index(50f, 70f)], Is.EqualTo(Steps(60f)), "Above the edge across the tile");
+            Assert.That(tile[Index(50f, 95f)], Is.EqualTo(Steps(60f)), "Far above the edge across the tile");
+        }
+
         [Test]
         public void SplineAreaEdgeFalloffIsFullAlongTheLineOnBothSides()
         {

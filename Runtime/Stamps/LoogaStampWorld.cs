@@ -1821,6 +1821,8 @@ namespace LoogaSoft.Terrain.Stamps
             PlacementFieldSources fieldSources = null;
             try
             {
+                _fieldMaps.PrepareFlow(tiles.FindAll(tile => TextureStampEvaluator.ReadsFlow(tile, modifiers)),
+                    heights.Get);
                 foreach (int i in NextSweep(tiles.Count))
                 {
                     Texture placementFields = StoredPlacementFields(tiles[i], modifiers, ref fieldSources);

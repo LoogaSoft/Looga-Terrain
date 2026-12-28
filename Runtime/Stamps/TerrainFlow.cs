@@ -50,68 +50,63 @@ namespace LoogaSoft.Terrain.Stamps
         internal static void Run(NativeArray<float> heights, int size, int apron, float cell, NativeArray<ushort> output,
             NativeArray<ushort> smooth, NativeArray<float> waterLevels = default)
         {
-            int count = size * size;
-            bool hasWater = waterLevels.IsCreated && waterLevels.Length == count;
-            var filled = new NativeArray<float>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            var order = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            var area = new NativeArray<float>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            var queued = new NativeArray<byte>(count, Allocator.TempJob);
-            var heap = new NativeArray<ulong>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            var pits = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            var outlets = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            var drains = new NativeArray<byte>(count, Allocator.TempJob);
-            var levels = hasWater ? waterLevels : new NativeArray<float>(1, Allocator.TempJob);
+            bool hasWater = waterLevels.IsCreated && waterLevels.Length == size * size;
+            NativeArray<float> levels = hasWater ? waterLevels : new NativeArray<float>(1, Allocator.TempJob);
             try
             {
-                new FlowJob
-                {
-                    Heights = heights,
-                    Filled = filled,
-                    Order = order,
-                    Area = area,
-                    Queued = queued,
-                    Heap = heap,
-                    Pits = pits,
-                    Outlets = outlets,
-                    Drains = drains,
-                    WaterLevels = levels,
-                    HasWater = hasWater,
-                    Output = output,
-                    Smooth = smooth,
-                    Size = size,
-                    Apron = apron,
-                    Cell = cell
-                }.Run();
+                Schedule(heights, size, apron, cell, output, smooth, levels, default).Complete();
             }
             finally
             {
-                filled.Dispose();
-                order.Dispose();
-                area.Dispose();
-                queued.Dispose();
-                heap.Dispose();
-                pits.Dispose();
-                outlets.Dispose();
-                drains.Dispose();
                 if (!hasWater) levels.Dispose();
             }
+        }
+
+        /// <summary>
+        /// Starts <see cref="Run"/> on a worker thread, so several grids can run at the same time. The caller keeps the
+        /// arrays until the job is complete. Each job takes about 30 bytes of temporary memory for each grid cell.
+        /// </summary>
+        /// <param name="waterLevels">As in Run, or an array of another length for no water.</param>
+        internal static JobHandle Schedule(NativeArray<float> heights, int size, int apron, float cell,
+            NativeArray<ushort> output, NativeArray<ushort> smooth, NativeArray<float> waterLevels, JobHandle dependsOn)
+        {
+            int count = size * size;
+            return new FlowJob
+            {
+                Heights = heights,
+                Filled = new NativeArray<float>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
+                Order = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
+                Area = new NativeArray<float>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
+                Queued = new NativeArray<byte>(count, Allocator.TempJob),
+                Heap = new NativeArray<ulong>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
+                Pits = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
+                Outlets = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
+                Drains = new NativeArray<byte>(count, Allocator.TempJob),
+                WaterLevels = waterLevels,
+                HasWater = waterLevels.Length == count,
+                Output = output,
+                Smooth = smooth,
+                Size = size,
+                Apron = apron,
+                Cell = cell
+            }.Schedule(dependsOn);
         }
 
         [BurstCompile(CompileSynchronously = true, DisableSafetyChecks = true)]
         private struct FlowJob : IJob
         {
             [ReadOnly] public NativeArray<float> Heights;
-            public NativeArray<float> Filled;
-            public NativeArray<int> Order;
-            public NativeArray<float> Area;
-            public NativeArray<byte> Queued;
-            public NativeArray<ulong> Heap;
+            [DeallocateOnJobCompletion] public NativeArray<float> Filled;
+            [DeallocateOnJobCompletion] public NativeArray<int> Order;
+            [DeallocateOnJobCompletion] public NativeArray<float> Area;
+            [DeallocateOnJobCompletion] public NativeArray<byte> Queued;
+            [DeallocateOnJobCompletion] public NativeArray<ulong> Heap;
             // Cells that the fill raised. They leave in arrival order, before the heap (Barnes et al. 2014, Alg. 3).
-            public NativeArray<int> Pits;
+            [DeallocateOnJobCompletion] public NativeArray<int> Pits;
             // For a filled cell, the unfilled cell where its pit drains. -1 for other cells.
-            public NativeArray<int> Outlets;
+            [DeallocateOnJobCompletion] public NativeArray<int> Outlets;
             // 1 for a cell of water below the rim of its basin. The fill starts at these cells too.
-            public NativeArray<byte> Drains;
+            [DeallocateOnJobCompletion] public NativeArray<byte> Drains;
             [ReadOnly] public NativeArray<float> WaterLevels;
             public bool HasWater;
             public NativeArray<ushort> Output;

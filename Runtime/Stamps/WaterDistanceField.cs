@@ -61,7 +61,8 @@ namespace LoogaSoft.Terrain.Stamps
             internal readonly List<Vector2> Heights = new();
             internal readonly List<Vector2> Probes = new();
             internal readonly List<Vector2> Triangles = new();
-            internal Dictionary<long, List<int>> Cells;
+            // Vector2Int keys: the hash of a long is x ^ z, so the cells of a surface nearly all collide.
+            internal Dictionary<Vector2Int, List<int>> Cells;
             internal float CellSize = CoverCell;
         }
 
@@ -272,7 +273,7 @@ namespace LoogaSoft.Terrain.Stamps
         private static void BuildCells(SourceEdges source, Mesh mesh, Matrix4x4 localToWorld)
         {
             source.Triangles.Clear();
-            source.Cells = new Dictionary<long, List<int>>();
+            source.Cells = new Dictionary<Vector2Int, List<int>>();
             if (!mesh.isReadable) return;
             Bounds bounds = mesh.bounds;
             float cellSize = Mathf.Max(CoverCell, Mathf.Max(bounds.size.x, bounds.size.z) / MaxCoverCells);
@@ -299,7 +300,7 @@ namespace LoogaSoft.Terrain.Stamps
                     {
                         for (int x = Mathf.FloorToInt(xMin / cellSize); x <= Mathf.FloorToInt(xMax / cellSize); x++)
                         {
-                            long key = (long)x << 32 | (uint)z;
+                            var key = new Vector2Int(x, z);
                             if (!source.Cells.TryGetValue(key, out List<int> cell))
                             {
                                 cell = new List<int>();
@@ -316,7 +317,7 @@ namespace LoogaSoft.Terrain.Stamps
         private static bool Covers(SourceEdges source, Vector2 point)
         {
             float cellSize = source.CellSize;
-            long key = (long)Mathf.FloorToInt(point.x / cellSize) << 32 | (uint)Mathf.FloorToInt(point.y / cellSize);
+            var key = new Vector2Int(Mathf.FloorToInt(point.x / cellSize), Mathf.FloorToInt(point.y / cellSize));
             if (!source.Cells.TryGetValue(key, out List<int> cell)) return false;
             foreach (int index in cell)
             {
