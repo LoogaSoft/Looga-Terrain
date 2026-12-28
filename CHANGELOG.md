@@ -9,6 +9,9 @@
   - The kept heights without the raised ground are checked in groups of 8 terrains, and the editor does not wait for the GPU.
   - The ground rise asks for missing placements after 0.5 s, not after 10 s, when no stamp waits for its source texture.
   - The search for the ground contact of kit rocks (ground rise, rock ground masks) runs on all processor cores.
+  - The ground rise asks for missing placements when the heights are complete, and does not wait for the checks of all kit rock first.
+    The ground maps, the plants and the checks then run at the same time.
+  - The ground checks of kit walls and kit formations share a time budget in each editor update. Before, one check ran in each update.
 - Changed: the ground texture step of a world build is faster, with the same maps. The water flow maps of up to 12 terrains are
   calculated at the same time on all processor cores. The triangle grid of a water surface uses keys that do not collide. The distance
   field of a spline area leaves out the curves far from the terrain, and keeps their effect on what is inside the area. Kubera World

@@ -415,6 +415,12 @@ namespace LoogaSoft.Terrain.Stamps
             // on part of the rock changed the ground for some seconds, and a quit in that time wrote it to the terrain.
             if (LiveWork.AnyPending(LiveWork.KitRock))
             {
+                // The placements do not need the kit rock. The request starts early, so the ground maps, the plants and
+                // the checks of the kit rock run at the same time.
+                if (!_built && TerrainBaseHeights.AreSettled && HasObjectSources() && _world.StoredPlacements == null)
+                {
+                    RequestPlacements();
+                }
                 _due = UnityEditor.EditorApplication.timeSinceStartup + Settle;
                 return;
             }

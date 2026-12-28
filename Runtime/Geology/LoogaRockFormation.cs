@@ -102,10 +102,10 @@ namespace LoogaSoft.Terrain.Geology
         [System.NonSerialized] private RockFaceGroundSource _watchedSource;
 #if UNITY_EDITOR
         private const double GroundQuietTime = 0.5;
-        private const double GroundCheckInterval = 0.05;
+        private const double GroundReadInterval = 0.05;
         // Metres between the samples of the ground hash.
         private const float GroundHashStep = 1f;
-        private static double _nextGroundCheck;
+        [System.NonSerialized] private double _nextGroundRead;
         [System.NonSerialized] private TerrainBaseHeights.LoadWait _loadWait;
         // True when the ground below the kit has the ground hash: after a build on complete ground, after a check that
         // found the same ground, or after a load that kept the check. A scene save then writes the ground file.
@@ -363,12 +363,15 @@ namespace LoogaSoft.Terrain.Geology
         // Builds the kit again only when the ground that the build read changed.
         private void CheckGround()
         {
-            // The real time starts again at a scene load, so it cannot be a static time.
             double now = UnityEditor.EditorApplication.timeSinceStartup;
             if (_groundChange < 0.0 || _groundPending || _buildQueued || _kitOutput == null ||
-                Time.realtimeSinceStartupAsDouble - _groundChange <= GroundQuietTime || now < _nextGroundCheck) return;
-            _nextGroundCheck = now + GroundCheckInterval;
-            if (_groundSource && !_groundSource.IsReady || !TerrainBaseHeights.AreSettled) return;
+                Time.realtimeSinceStartupAsDouble - _groundChange <= GroundQuietTime || now < _nextGroundRead ||
+                !KitGroundChecks.HasTime()) return;
+            if (_groundSource && !_groundSource.IsReady || !TerrainBaseHeights.AreSettled)
+            {
+                KitGroundChecks.Wait();
+                return;
+            }
             if (!_spline || _spline.Spline == null || !_spline.Spline.Closed)
             {
                 _groundChange = -1.0;
@@ -391,7 +394,11 @@ namespace LoogaSoft.Terrain.Geology
             // A prefetch keeps heights (native memory) before the check reads them. The rock face queue keeps the source,
             // so a script reload or the editor exit before the next check still releases them.
             if (_groundSource) LoogaRockFace.KeepGroundUntilIdle(_groundSource);
-            if (_groundSource && !_groundSource.Prefetch(region)) return;
+            if (_groundSource && !_groundSource.Prefetch(region))
+            {
+                _nextGroundRead = now + GroundReadInterval;
+                return;
+            }
             _groundChange = -1.0;
             if (GroundDiffers(region))
             {

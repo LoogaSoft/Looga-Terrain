@@ -74,4 +74,49 @@ namespace LoogaSoft.Terrain.Geology
             return count;
         }
     }
+
+#if UNITY_EDITOR
+    /// <summary>The main thread time that the ground checks of all kit rock share in one editor update.</summary>
+    internal static class KitGroundChecks
+    {
+        private const double Budget = 0.03;
+        // Slow editor updates, for example while the plants load, give the checks this share of their time.
+        private const double SlowUpdateShare = 0.25;
+        private const double MaximumBudget = 0.15;
+        // One check finds incomplete ground for all kit rock, so no other check runs in this time.
+        private const double Retry = 0.05;
+        private static double _budget = Budget;
+        private static double _lastUpdate;
+        private static double _start = -1.0;
+        private static double _next;
+
+        [UnityEditor.InitializeOnLoadMethod]
+        private static void WatchUpdates()
+        {
+            UnityEditor.EditorApplication.update += () =>
+            {
+                double now = UnityEditor.EditorApplication.timeSinceStartup;
+                double share = _lastUpdate > 0.0 ? (now - _lastUpdate) * SlowUpdateShare : 0.0;
+                _budget = System.Math.Min(System.Math.Max(share, Budget), MaximumBudget);
+                _lastUpdate = now;
+                _start = -1.0;
+            };
+        }
+
+        /// <summary>True while this editor update has time for one more check.</summary>
+        public static bool HasTime()
+        {
+            double now = UnityEditor.EditorApplication.timeSinceStartup;
+            if (now < _next) return false;
+            if (_start < 0.0) _start = now;
+            return now - _start < _budget;
+        }
+
+        /// <summary>Stops the checks for a short time, because the ground is not complete.</summary>
+        public static void Wait()
+        {
+            _next = UnityEditor.EditorApplication.timeSinceStartup + Retry;
+        }
+    }
+#endif
 }

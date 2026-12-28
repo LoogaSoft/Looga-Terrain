@@ -101,8 +101,6 @@ namespace LoogaSoft.Terrain.Geology
         // Hash of the ground that the kit stands on.
         [System.NonSerialized] private Hash128 _groundHash;
 #if UNITY_EDITOR
-        private const double GroundCheckInterval = 0.05;
-        private static double _nextGroundCheck;
         // The ground that a check reads.
         [System.NonSerialized] private TerrainHeightSampler _groundRead;
         // The procedural style does not check the ground of its last build, so it builds only on complete heights.
@@ -503,12 +501,13 @@ namespace LoogaSoft.Terrain.Geology
                 ReleaseGroundRead();
                 return;
             }
-            // The real time starts again at a scene load, so it cannot be a static time.
-            double now = UnityEditor.EditorApplication.timeSinceStartup;
             if (_groundChange < 0.0 || Time.realtimeSinceStartupAsDouble - _groundChange <= GroundQuietTime ||
-                now < _nextGroundCheck) return;
-            _nextGroundCheck = now + GroundCheckInterval;
-            if (_groundSource && !_groundSource.IsReady || !TerrainBaseHeights.AreSettled) return;
+                !KitGroundChecks.HasTime()) return;
+            if (_groundSource && !_groundSource.IsReady || !TerrainBaseHeights.AreSettled)
+            {
+                KitGroundChecks.Wait();
+                return;
+            }
             _groundChange = -1.0;
             _groundRead = new TerrainHeightSampler(_buildArea);
         }
