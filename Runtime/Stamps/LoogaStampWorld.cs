@@ -314,6 +314,8 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 if (pair.Key && pair.Value.Layers && pair.Value.Weights)
                 {
+                    // Without them, the next placements evaluate the layers of the tile again.
+                    pair.Value.ReleaseRawBorders();
                     kept.Add(pair.Value);
                 }
                 else
@@ -1821,8 +1823,13 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 foreach (int i in NextSweep(tiles.Count))
                 {
+                    Texture placementFields = StoredPlacementFields(tiles[i], modifiers, ref fieldSources);
                     layers[i] = _textureEvaluator.EvaluateTile(tiles[i], modifiers, heights.Get, normalResolution,
-                        _fieldMaps, StoredPlacementFields(tiles[i], modifiers, ref fieldSources));
+                        _fieldMaps, placementFields);
+                    if (!placementFields)
+                    {
+                        layers[i].KeepRawBorders();
+                    }
                 }
                 _textureEvaluator.CopyEdges(layers);
                 if (stored != null)
@@ -2473,8 +2480,18 @@ namespace LoogaSoft.Terrain.Stamps
         /// <returns>The number of terrains placed.</returns>
         public int StartPlacementRegion(Rect worldRegion, Predicate<LoogaPlacementModifier> include = null)
         {
+            return StartPlacementRegion(worldRegion, include, false);
+        }
+
+        /// <param name="texturesCurrent">
+        /// True when the textures of the region are up to date with the stamps and heights. The texture filters then read
+        /// the layers of the last texture write. False evaluates the layers of each terrain again.
+        /// </param>
+        internal int StartPlacementRegion(Rect worldRegion, Predicate<LoogaPlacementModifier> include,
+            bool texturesCurrent)
+        {
             WaitForPendingPlacements();
-            PlacementUpdate update = PlaceRegion(worldRegion, include, false);
+            PlacementUpdate update = PlaceRegion(worldRegion, include, false, texturesCurrent);
             if (update == null) return 0;
             _pendingPlacements = update;
             return update.TileCount;
@@ -2550,14 +2567,15 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         // Places the stamps on the terrains that the region touches. Null when it touches no terrain.
-        private PlacementUpdate PlaceRegion(Rect worldRegion, Predicate<LoogaPlacementModifier> include, bool wait)
+        private PlacementUpdate PlaceRegion(Rect worldRegion, Predicate<LoogaPlacementModifier> include, bool wait,
+            bool texturesCurrent = false)
         {
             NoteMissedSources(worldRegion);
             if (_storedPlacements == null)
             {
                 // The rebuild waits for its readbacks: it runs once after a reload, and open readbacks of all terrains
                 // across frames need much more GPU memory.
-                using PlacementRun rebuild = BeginPlacements(null, null, true);
+                using PlacementRun rebuild = BeginPlacements(null, null, true, texturesCurrent);
                 while (!rebuild.Step())
                 {
                 }
@@ -2611,7 +2629,7 @@ namespace LoogaSoft.Terrain.Stamps
 
             PlacementRun run = BeginPlacements(modifier => modifier is LoogaClearStamp ||
                 (modifier is LoogaObjectStamp stamp && stamps.Contains(stamp)) ||
-                (modifier is LoogaDetailStamp && details), tiles, wait);
+                (modifier is LoogaDetailStamp && details), tiles, wait, texturesCurrent);
             var update = new PlacementUpdate
             {
                 Run = run,
@@ -2734,8 +2752,9 @@ namespace LoogaSoft.Terrain.Stamps
         /// <param name="include">Keeps only the modifiers that it accepts. Null keeps all. Path clears always apply.</param>
         /// <param name="tiles">The terrains to place. Null places all.</param>
         /// <param name="wait">False does not wait for the GPU readbacks, see <see cref="StartPlacementRegion"/>.</param>
+        /// <param name="texturesCurrent">See <see cref="StartPlacementRegion(Rect, Predicate{LoogaPlacementModifier}, bool)"/>.</param>
         internal PlacementRun BeginPlacements(Predicate<LoogaPlacementModifier> include, List<StampTile> tiles = null,
-            bool wait = true)
+            bool wait = true, bool texturesCurrent = false)
         {
             var modifiers = new List<LoogaPlacementModifier>();
             GetPlacementModifiers(modifiers);
@@ -2754,7 +2773,7 @@ namespace LoogaSoft.Terrain.Stamps
                 ordered.Add(tiles[i]);
             }
             return new PlacementRun(this, ordered, modifiers, pathClears, textureModifiers, CreateFieldSources(ordered),
-                wait);
+                wait, texturesCurrent);
         }
 
         // The placements that the placement fields read during an evaluation of the tiles. The run sets the evaluated
@@ -2826,11 +2845,12 @@ namespace LoogaSoft.Terrain.Stamps
             return order;
         }
 
-        // Places one tile. The texture layers come from a texture evaluation of the tile without the edge copy. The field
-        // sources give the placement fields; null turns the placement field filters off.
+        // Places one tile. The texture layers come from a texture evaluation of the tile without the edge copy: with
+        // texturesCurrent the one of the last texture write, when the world still has it. The field sources give the
+        // placement fields; null turns the placement field filters off.
         internal void PlaceTile(in StampTile tile, List<LoogaPlacementModifier> modifiers, List<LoogaPathClear> pathClears,
             List<LoogaTextureModifier> textureModifiers, StampPlacements output, PlacementFieldSources fieldSources,
-            bool wait = true)
+            bool wait = true, bool texturesCurrent = false)
         {
             using StampSections.Scope section = StampSections.Measure(StampSection.PlacementTile);
             CreateTextureEvaluator();
@@ -2857,8 +2877,12 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 using (StampSections.Measure(StampSection.PlacementTextureLayers))
                 {
-                    layers = _textureEvaluator.EvaluateTile(tile, textureModifiers, heights.Get, normalResolution,
-                        _fieldMaps);
+                    bool stored = texturesCurrent &&
+                        _textureLayers.TryGetValue(tile.Terrain, out TextureStampEvaluator.TileLayers written) &&
+                        written.HasRawMaps &&
+                        written.Layers.width == TextureStampEvaluator.ControlResolution(tile.Terrain);
+                    layers = stored ? _textureLayers[tile.Terrain].CopyRaw() :
+                        _textureEvaluator.EvaluateTile(tile, textureModifiers, heights.Get, normalResolution, _fieldMaps);
                 }
             }
             if (layers != null)
@@ -3285,6 +3309,7 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly List<LoogaPathClear> _pathClears;
         private readonly List<LoogaTextureModifier> _textureModifiers;
         private readonly bool _wait;
+        private readonly bool _texturesCurrent;
         // The placement fields of the run, or null when no stamp of the run reads them.
         private readonly PlacementFieldSources _fieldSources;
         // The first pass places the field sources and the stamps that prune them (PlacesBeforeFields) on all terrains, with
@@ -3297,10 +3322,11 @@ namespace LoogaSoft.Terrain.Stamps
 
         internal PlacementRun(LoogaStampWorld world, List<StampTile> tiles, List<LoogaPlacementModifier> modifiers,
             List<LoogaPathClear> pathClears, List<LoogaTextureModifier> textureModifiers,
-            PlacementFieldSources fieldSources, bool wait = true)
+            PlacementFieldSources fieldSources, bool wait = true, bool texturesCurrent = false)
         {
             _world = world;
             _wait = wait;
+            _texturesCurrent = texturesCurrent;
             _tiles = tiles;
             _modifiers = modifiers;
             _pathClears = pathClears;
@@ -3342,7 +3368,7 @@ namespace LoogaSoft.Terrain.Stamps
                 if (_nextSource < _tiles.Count)
                 {
                     _world.PlaceTile(_tiles[_nextSource], _sources, _pathClears, _textureModifiers, Placements, null,
-                        _wait);
+                        _wait, _texturesCurrent);
                     _nextSource++;
                     return false;
                 }
@@ -3356,7 +3382,7 @@ namespace LoogaSoft.Terrain.Stamps
             if (_next < _tiles.Count)
             {
                 _world.PlaceTile(_tiles[_next], _modifiers, _pathClears, _textureModifiers, Placements, _fieldSources,
-                    _wait);
+                    _wait, _texturesCurrent);
                 _next++;
             }
             return _next >= _tiles.Count;

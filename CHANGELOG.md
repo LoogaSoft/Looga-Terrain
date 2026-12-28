@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Changed: a world build reuses the finished texture layers for the texture filters of the placements. Before, each terrain made its
+  texture layers again for the placements. The placements are the same. A terrain with a texture stamp that reads placements still makes
+  its layers again. Kubera World (49 terrains, 542,403 placements): the placement step falls from 17.0 to 5.0 s.
 - New: Lay On Ground of the object stamp prefabs, for long objects such as fallen logs. The object lies on the ground under its whole
   length and width: tilt and height come from all this ground, and its underside is at the sink depth. Lay Unevenness sets the largest
   bump or hollow under the object. More uneven ground gets no placement. Off by default, so other placements stay the same.

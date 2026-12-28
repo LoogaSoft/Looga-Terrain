@@ -94,8 +94,81 @@ namespace LoogaSoft.Terrain.Stamps
             internal RenderTexture Layers;
             internal RenderTexture Weights;
 
+            // The outer texels of the maps before the edge copy: the bottom and top rows and the left and right columns,
+            // first of the layers and then of the weights. KeepStoredBorders writes up to two texels deep.
+            private const int BorderTexels = 2;
+            private RenderTexture _rawRows;
+            private RenderTexture _rawColumns;
+
+            /// <summary>True when <see cref="CopyRaw"/> can give the maps before the edge copy.</summary>
+            internal bool HasRawMaps => Layers && Weights && _rawRows && _rawColumns;
+
+            /// <summary>
+            /// Keeps the border texels, which the edge copy changes. Call it before the edge copy, and only for maps
+            /// without stamps that read placement fields: the placements do not read these stamps.
+            /// </summary>
+            internal void KeepRawBorders()
+            {
+                ReleaseRawBorders();
+                RenderTextureDescriptor descriptor = Layers.descriptor;
+                descriptor.enableRandomWrite = false;
+                int width = descriptor.width;
+                int height = descriptor.height;
+                descriptor.height = 4 * BorderTexels;
+                _rawRows = RenderTexture.GetTemporary(descriptor);
+                descriptor.width = 4 * BorderTexels;
+                descriptor.height = height;
+                _rawColumns = RenderTexture.GetTemporary(descriptor);
+                for (int part = 0; part < 4; part++)
+                {
+                    RenderTexture map = part < 2 ? Layers : Weights;
+                    bool far = part % 2 == 1;
+                    Graphics.CopyTexture(map, 0, 0, 0, far ? height - BorderTexels : 0, width, BorderTexels, _rawRows, 0, 0,
+                        0, part * BorderTexels);
+                    Graphics.CopyTexture(map, 0, 0, far ? width - BorderTexels : 0, 0, BorderTexels, height, _rawColumns, 0,
+                        0, part * BorderTexels, 0);
+                }
+            }
+
+            /// <summary>A copy of the maps as they were before the edge copy. The caller disposes it.</summary>
+            internal TileLayers CopyRaw()
+            {
+                RenderTexture previous = RenderTexture.active;
+                var copy = new TileLayers
+                {
+                    Terrain = Terrain,
+                    Layers = CreateMap(Layers.descriptor, "Looga Stamps Layers"),
+                    Weights = CreateMap(Weights.descriptor, "Looga Stamps Weights")
+                };
+                RenderTexture.active = previous;
+                Graphics.CopyTexture(Layers, copy.Layers);
+                Graphics.CopyTexture(Weights, copy.Weights);
+                int width = Layers.width;
+                int height = Layers.height;
+                for (int part = 0; part < 4; part++)
+                {
+                    RenderTexture map = part < 2 ? copy.Layers : copy.Weights;
+                    bool far = part % 2 == 1;
+                    Graphics.CopyTexture(_rawRows, 0, 0, 0, part * BorderTexels, width, BorderTexels, map, 0, 0, 0,
+                        far ? height - BorderTexels : 0);
+                    Graphics.CopyTexture(_rawColumns, 0, 0, part * BorderTexels, 0, BorderTexels, height, map, 0, 0,
+                        far ? width - BorderTexels : 0, 0);
+                }
+                return copy;
+            }
+
+            /// <summary>Releases the border texels. The maps stay.</summary>
+            internal void ReleaseRawBorders()
+            {
+                if (_rawRows) RenderTexture.ReleaseTemporary(_rawRows);
+                if (_rawColumns) RenderTexture.ReleaseTemporary(_rawColumns);
+                _rawRows = null;
+                _rawColumns = null;
+            }
+
             public void Dispose()
             {
+                ReleaseRawBorders();
                 RenderTexture.ReleaseTemporary(Layers);
                 RenderTexture.ReleaseTemporary(Weights);
                 Layers = null;

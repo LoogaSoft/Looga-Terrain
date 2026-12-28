@@ -535,7 +535,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                             {
                                 _step = "placement start " + region + (all ? " (all stamps)" : " (" + changed.Count +
                                     " stamps)");
-                                world.StartPlacementRegion(region, all ? null : changed.Contains);
+                                // The updater writes the textures of each change before it starts the placements.
+                                world.StartPlacementRegion(region, all ? null : changed.Contains, true);
                             }
                             catch (System.InvalidOperationException exception)
                             {
