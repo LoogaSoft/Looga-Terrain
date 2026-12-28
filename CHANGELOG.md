@@ -9,6 +9,8 @@
   that world-space noise places, and a part of the cracks is left out at random. The cracks keep their width where the noise stretches the
   cells.
 - Changed: a road without repairs (Repair Chance 0) skips the repair textures and calculations.
+- Changed: the anti-tiling of the road reads the normal and mask textures only for the cells that show at a pixel. The picture stays the
+  same. Kubera World at 4K: 0.05 ms less with a road across half of the screen.
 - New: `LoogaCaveRockLining` covers the walls and the roof of a cave with kit rocks, large rocks first, then a few fillers. Passages and
   chambers have a Lining Depth: the cave rock moves back by this depth, and the rocks fill the space up to the old wall. The floor, the
   width and the head room stay. The rocks follow each change of the cave.

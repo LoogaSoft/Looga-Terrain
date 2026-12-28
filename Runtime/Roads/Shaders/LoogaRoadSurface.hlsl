@@ -188,6 +188,21 @@ half3 RoadSampleDetailNormal(TEXTURE2D_PARAM(normalMap, normalSampler), float2 u
 #endif
 }
 
+// Adds the asphalt normal and mask of one cell. Most pixels show only one or two cells (RoadHeightWeights), so a cell
+// without weight reads no textures.
+void RoadAddCell(float2 uv, float2x2 rotation, float2 offset, float2 uvDx, float2 uvDy, half weight,
+    inout half3 normalTS, inout half4 mask)
+{
+    [branch]
+    if (weight > 0.0h)
+    {
+        // The normal turns back by the rotation of its cell before it blends.
+        normalTS += RoadRotatedNormal(uv, rotation, uvDx, uvDy) * weight;
+        mask += SAMPLE_TEXTURE2D_GRAD(_MaskMap, sampler_NormalMap, mul(rotation, uv) + offset, mul(rotation, uvDx),
+            mul(rotation, uvDy)) * weight;
+    }
+}
+
 // The asphalt texture set: albedo, height (albedo alpha), tangent space normal, smoothness, occlusion and metallic.
 void RoadSampleAsphalt(float2 positionXZ, RoadCells cells, out half3 albedo, out half height, out half3 normalTS,
     out half smoothness, out half occlusion, out half metallic)
@@ -213,13 +228,11 @@ void RoadSampleAsphalt(float2 positionXZ, RoadCells cells, out half3 albedo, out
     half4 colorC = SAMPLE_TEXTURE2D_GRAD(_BaseMap, sampler_BaseMap, uvC, dxC, dyC);
     half3 weights = RoadHeightWeights(half3(grid), half3(colorA.a, colorB.a, colorC.a), _CellBlend);
     color = colorA * weights.x + colorB * weights.y + colorC * weights.z;
-    // The normals turn back by the rotation of their cell before they blend.
-    normalTS = RoadRotatedNormal(uv, rotationA, uvDx, uvDy) * weights.x +
-        RoadRotatedNormal(uv, rotationB, uvDx, uvDy) * weights.y +
-        RoadRotatedNormal(uv, rotationC, uvDx, uvDy) * weights.z;
-    mask = SAMPLE_TEXTURE2D_GRAD(_MaskMap, sampler_NormalMap, uvA, dxA, dyA) * weights.x +
-        SAMPLE_TEXTURE2D_GRAD(_MaskMap, sampler_NormalMap, uvB, dxB, dyB) * weights.y +
-        SAMPLE_TEXTURE2D_GRAD(_MaskMap, sampler_NormalMap, uvC, dxC, dyC) * weights.z;
+    normalTS = 0.0h;
+    mask = 0.0h;
+    RoadAddCell(uv, rotationA, cells.offsetA, uvDx, uvDy, weights.x, normalTS, mask);
+    RoadAddCell(uv, rotationB, cells.offsetB, uvDx, uvDy, weights.y, normalTS, mask);
+    RoadAddCell(uv, rotationC, cells.offsetC, uvDx, uvDy, weights.z, normalTS, mask);
 #else
     color = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv);
     normalTS = UnpackNormalScale(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv), _NormalStrength);
