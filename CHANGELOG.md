@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: each script reload left the neutral texture of the surface fields in memory.
 - Changed: a full world build after a change of the stamp code is faster, with the same result. Kubera World (49 terrains, 1,282 height
   stamps): 127 s to 65 s.
   - The height evaluation calculates the area of each stamp one time for each pass, not for each smooth or talus stamp of each terrain.

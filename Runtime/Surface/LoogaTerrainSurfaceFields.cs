@@ -83,6 +83,10 @@ namespace LoogaSoft.Terrain.Surface
                 };
                 _neutral.SetPixel(0, 0, new Color32(0, 128, 128, 0));
                 _neutral.Apply(false, true);
+#if UNITY_EDITOR
+                // A script reload clears the static field, but the texture stays in memory.
+                UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += () => UnityEngine.Object.DestroyImmediate(_neutral);
+#endif
                 return _neutral;
             }
         }
