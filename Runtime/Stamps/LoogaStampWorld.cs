@@ -1301,8 +1301,29 @@ namespace LoogaSoft.Terrain.Stamps
             if (Application.isPlaying || !terrain || !terrain.terrainData) return null;
             GetComponentsInChildren(false, _rises);
             if (!TouchesRise(terrain)) return null;
-            if (!HasValidBaseHeights(terrain)) EvaluateBaseHeights(new List<UnityEngine.Terrain> { terrain });
+            if (!HasValidBaseHeights(terrain)) EvaluateBaseHeights(FindMissingBaseHeights(terrain));
             return _baseHeights[terrain];
+        }
+
+        // The terrain and the nearest terrains that also have no base heights. One pass evaluates a shared neighbour tile
+        // one time. A pass for each terrain did that work again (Kubera World: 75 tiles for 20 terrains). Fill _rises first.
+        private List<UnityEngine.Terrain> FindMissingBaseHeights(UnityEngine.Terrain terrain)
+        {
+            var missing = new List<UnityEngine.Terrain>();
+            foreach (UnityEngine.Terrain other in _terrains)
+            {
+                if (other && other != terrain && other.terrainData && TouchesRise(other) && !HasValidBaseHeights(other))
+                {
+                    missing.Add(other);
+                }
+            }
+            Vector2 center = new StampTile(terrain).WorldRect.center;
+            missing.Sort((a, b) => Distance(a).CompareTo(Distance(b)));
+            missing.Insert(0, terrain);
+            if (missing.Count > BaseHeightBatch) missing.RemoveRange(BaseHeightBatch, missing.Count - BaseHeightBatch);
+            return missing;
+
+            float Distance(UnityEngine.Terrain other) => (new StampTile(other).WorldRect.center - center).sqrMagnitude;
         }
 
         // Fill _rises first.

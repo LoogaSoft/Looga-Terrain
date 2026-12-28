@@ -29,6 +29,8 @@ Shader "Hidden/Looga/SplineDistance"
             #define NOT_FOUND 99999.0
             // Segments of one chunk. Must agree with ChunkSegments in SplineDistanceField.cs.
             #define CHUNK_SEGMENTS 32
+            // Metres added to the reach of a search, for the rounding of the curve points and distances.
+            #define REACH_MARGIN 0.05
             #define EASING_SMOOTHSTEP 1
             #define EASING_EASE_IN 2
             #define EASING_EASE_OUT 3
@@ -204,6 +206,8 @@ Shader "Hidden/Looga/SplineDistance"
                 float height = NOT_FOUND;
                 float knot = 0;
                 float margin = _SearchLimit;
+                // A curve whose box is farther away than the best distance cannot change the result, so it is skipped.
+                float reach = sqrt(bestSquared) + REACH_MARGIN;
                 int parity = 0;
                 int bestCurve = -1;
                 for (int c = 0; c < _CurveCount; c++)
@@ -211,7 +215,7 @@ Shader "Hidden/Looga/SplineDistance"
                     Curve curve = _Curves[c];
                     float2 low = min(min(curve.p0.xz, curve.p1.xz), min(curve.p2.xz, curve.p3.xz));
                     float2 high = max(max(curve.p0.xz, curve.p1.xz), max(curve.p2.xz, curve.p3.xz));
-                    if (InsideBox(low, high, position, margin))
+                    if (InsideBox(low, high, position, min(margin, reach)))
                     {
                         float curveSquared = 1e38;
                         float curveHeight = 0;
@@ -257,6 +261,7 @@ Shader "Hidden/Looga/SplineDistance"
                             height = curveHeight;
                             knot = _CurveIndices[c] + curveT;
                             margin = min(margin, curveSquared);
+                            reach = sqrt(curveSquared) + REACH_MARGIN;
                             bestCurve = c;
                         }
                     }

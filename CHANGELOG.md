@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Changed: a full world build after a change of the stamp code is faster, with the same result. Kubera World (49 terrains, 1,282 height
-  stamps): 127 s to 86 s.
+  stamps): 127 s to 65 s.
   - The height evaluation calculates the area of each stamp one time for each pass, not for each smooth or talus stamp of each terrain.
     The areas took 0.24 of the 0.3 s of each terrain.
   - The kept heights without the raised ground are checked in groups of 8 terrains, and the editor does not wait for the GPU.
@@ -12,6 +12,10 @@
   - The ground rise asks for missing placements when the heights are complete, and does not wait for the checks of all kit rock first.
     The ground maps, the plants and the checks then run at the same time.
   - The ground checks of kit walls and kit formations share a time budget in each editor update. Before, one check ran in each update.
+  - The search of a spline distance field skips curves farther away than the nearest curve so far. Before, each texel measured all
+    curves in twice the maximum distance of the area. All 1,143 fields: 9 to 5 s of GPU time, bit for bit the same.
+  - A request for the heights without the raised ground of one terrain also evaluates the nearest 7 terrains that miss them. Before,
+    20 requests evaluated 75 tiles, because each one made the shared neighbours again.
 - Changed: the ground texture step of a world build is faster, with the same maps. The water flow maps of up to 12 terrains are
   calculated at the same time on all processor cores. The triangle grid of a water surface uses keys that do not collide. The distance
   field of a spline area leaves out the curves far from the terrain, and keeps their effect on what is inside the area. Kubera World
