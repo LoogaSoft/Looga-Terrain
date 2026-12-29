@@ -109,6 +109,11 @@ namespace LoogaSoft.Terrain.Stamps
         // Placements and detail layers of the last placement write, for each terrain. Region updates replace the
         // terrains that they place again.
         private StampPlacements _storedPlacements;
+#if UNITY_EDITOR
+        // The placements of the last script domain that nothing needed yet: their file, and the objects in it.
+        [NonSerialized] private string _keptPlacementsPath;
+        [NonSerialized] private UnityEngine.Object[] _keptPlacementsObjects;
+#endif
         // Positions that get collider copies, from the collider area. One filter object, so the set sees no change.
         private readonly ColliderAreaMask _colliderMask = new();
         private Func<Vector3, bool> _colliderFilter;
@@ -292,6 +297,11 @@ namespace LoogaSoft.Terrain.Stamps
                 SynchronizeBeforeClose();
             }
             ReleaseResources();
+        }
+
+        private void OnDestroy()
+        {
+            ForgetKeptPlacements();
         }
 
         #region Reload
@@ -554,7 +564,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         // The stored placements are managed data, so a script reload loses them. Without them, the first placement
         // update after each reload placed all terrains again in one frame (Kubera World: 22 s). The result goes to a
-        // file in the Library folder (about 80 MB) and the next domain reads it.
+        // file in the Temp folder (about 240 MB), and the next domain reads it when something needs the placements.
         [Serializable]
         private sealed class KeptPlacements
         {
@@ -569,10 +579,16 @@ namespace LoogaSoft.Terrain.Stamps
         private void StorePlacementsForReload()
         {
 #if UNITY_EDITOR
+            if (_keptPlacementsPath != null)
+            {
+                PassKeptPlacementsOn();
+                return;
+            }
             if (_storedPlacements == null || _pendingPlacements != null) return;
 
-            string path = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.dataPath), "Library",
-                "LoogaStampWorld", GetEntityId() + ".placements");
+            // Unity empties the Temp folder at each start. The text of an entity ID has a colon, which is not valid here.
+            string path = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.dataPath), "Temp",
+                "LoogaStampWorld", Geology.GeneratedReloadHandover.Id(this) + ".placements");
             try
             {
                 System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
@@ -606,22 +622,54 @@ namespace LoogaSoft.Terrain.Stamps
 #endif
         }
 
+        // The file stays closed until something needs the placements. Most reloads need only to know that there is a
+        // result, and the placements are more than 200 MB of managed memory in a large world.
         private void TakePlacementsAfterReload()
         {
 #if UNITY_EDITOR
             if (!Geology.GeneratedReloadHandover.TryTake(PlacementsKey, out KeptPlacements kept) ||
                 string.IsNullOrEmpty(kept.Path) || !System.IO.File.Exists(kept.Path) || kept.Objects == null) return;
+
+            _keptPlacementsPath = kept.Path;
+            _keptPlacementsObjects = Array.ConvertAll(kept.Objects,
+                Geology.GeneratedReloadHandover.Find<UnityEngine.Object>);
+            if (kept.Version != Geology.GeneratedReloadHandover.StampCodeVersion || !KeptPlacementObjectsExist())
+            {
+                ForgetKeptPlacements();
+            }
+#endif
+        }
+
+#if UNITY_EDITOR
+        // No update needed the placements in this domain, so the next domain gets the same file.
+        private void PassKeptPlacementsOn()
+        {
+            if (_pendingPlacements != null || !KeptPlacementObjectsExist())
+            {
+                ForgetKeptPlacements();
+                return;
+            }
+            Geology.GeneratedReloadHandover.Store(PlacementsKey, new KeptPlacements
+            {
+                Version = Geology.GeneratedReloadHandover.StampCodeVersion, Path = _keptPlacementsPath,
+                Objects = Array.ConvertAll(_keptPlacementsObjects, Geology.GeneratedReloadHandover.Id)
+            });
+        }
+
+        private bool KeptPlacementObjectsExist()
+        {
+            return Array.TrueForAll(_keptPlacementsObjects, item => item);
+        }
+
+        private void ReadKeptPlacements()
+        {
+            UnityEngine.Object[] objects = _keptPlacementsObjects;
             try
             {
-                if (kept.Version == Geology.GeneratedReloadHandover.StampCodeVersion)
-                {
-                    using var reader = new System.IO.BinaryReader(new System.IO.BufferedStream(
-                        System.IO.File.OpenRead(kept.Path), 1 << 20));
-                    _storedPlacements = StampPlacements.Read(reader,
-                        index => index >= 0 && index < kept.Objects.Length
-                            ? Geology.GeneratedReloadHandover.Find<UnityEngine.Object>(kept.Objects[index])
-                            : null);
-                }
+                using var reader = new System.IO.BinaryReader(new System.IO.BufferedStream(
+                    System.IO.File.OpenRead(_keptPlacementsPath), 1 << 20));
+                _storedPlacements = StampPlacements.Read(reader,
+                    index => index >= 0 && index < objects.Length ? objects[index] : null);
             }
             catch (System.IO.IOException)
             {
@@ -630,8 +678,19 @@ namespace LoogaSoft.Terrain.Stamps
             }
             finally
             {
-                System.IO.File.Delete(kept.Path);
+                ForgetKeptPlacements();
             }
+        }
+#endif
+
+        private void ForgetKeptPlacements()
+        {
+#if UNITY_EDITOR
+            if (_keptPlacementsPath == null) return;
+
+            System.IO.File.Delete(_keptPlacementsPath);
+            _keptPlacementsPath = null;
+            _keptPlacementsObjects = null;
 #endif
         }
         #endregion
@@ -658,7 +717,7 @@ namespace LoogaSoft.Terrain.Stamps
         public void SetTerrains(UnityEngine.Terrain[] terrains)
         {
             _terrains = terrains ?? Array.Empty<UnityEngine.Terrain>();
-            _storedPlacements = null;
+            AdoptStoredPlacements(null);
             ReleaseResources();
         }
 
@@ -713,7 +772,7 @@ namespace LoogaSoft.Terrain.Stamps
         public void SetPlacementSet(InstanceSet set)
         {
             _placementSet = set;
-            _storedPlacements = null;
+            AdoptStoredPlacements(null);
         }
 
         /// <summary>Gets the active height modifiers in apply order.</summary>
@@ -1627,7 +1686,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Writes the stored placements again, for example after the ground under them rose.</summary>
         internal void RewritePlacements()
         {
-            if (_storedPlacements != null) WritePlacements(_storedPlacements);
+            if (StoredPlacements != null) WritePlacements(StoredPlacements);
         }
         #endregion
 
@@ -2020,7 +2079,7 @@ namespace LoogaSoft.Terrain.Stamps
         private Texture StoredPlacementFields(in StampTile tile, List<LoogaTextureModifier> modifiers,
             ref PlacementFieldSources sources)
         {
-            if (_storedPlacements == null) return null;
+            if (!HasStoredPlacements) return null;
             bool needed = false;
             foreach (LoogaTextureModifier modifier in modifiers)
             {
@@ -2259,7 +2318,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// </summary>
         public Texture2D MeasurePlacementFields(UnityEngine.Terrain terrain)
         {
-            if (!terrain || !terrain.terrainData || Array.IndexOf(_terrains, terrain) < 0 || _storedPlacements == null)
+            if (!terrain || !terrain.terrainData || Array.IndexOf(_terrains, terrain) < 0 || !HasStoredPlacements)
             {
                 return null;
             }
@@ -2523,7 +2582,37 @@ namespace LoogaSoft.Terrain.Stamps
         public InstanceSet PlacementSet => _placementSet;
 
         /// <summary>The stored result of the last placement writes, or null before the first rebuild.</summary>
-        internal StampPlacements StoredPlacements => _storedPlacements;
+        internal StampPlacements StoredPlacements
+        {
+            get
+            {
+#if UNITY_EDITOR
+                if (_keptPlacementsPath != null) ReadKeptPlacements();
+#endif
+                return _storedPlacements;
+            }
+        }
+
+        /// <summary>
+        /// True while the stored placements are those of the last script domain and nothing has read or changed them.
+        /// </summary>
+        internal bool ArePlacementsUnread
+        {
+            get
+            {
+#if UNITY_EDITOR
+                return _keptPlacementsPath != null;
+#else
+                return false;
+#endif
+            }
+        }
+
+        /// <summary>
+        /// True when there are stored placements. It does not read the placements of the last script domain from their
+        /// file.
+        /// </summary>
+        internal bool HasStoredPlacements => _storedPlacements != null || ArePlacementsUnread;
 
         /// <summary>
         /// Takes a placement result that equals the current instance set and detail layers, for example from a saved
@@ -2531,6 +2620,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// </summary>
         internal void AdoptStoredPlacements(StampPlacements placements)
         {
+            ForgetKeptPlacements();
             _storedPlacements = placements;
         }
 
@@ -2732,7 +2822,7 @@ namespace LoogaSoft.Terrain.Stamps
             bool texturesCurrent = false)
         {
             NoteMissedSources(worldRegion);
-            if (_storedPlacements == null)
+            if (StoredPlacements == null)
             {
                 // The rebuild waits for its readbacks: it runs once after a reload, and open readbacks of all terrains
                 // across frames need much more GPU memory.
@@ -2761,7 +2851,7 @@ namespace LoogaSoft.Terrain.Stamps
                 }
                 details |= modifier is LoogaDetailStamp;
             }
-            foreach (LoogaObjectStamp stored in _storedPlacements.Stamps)
+            foreach (LoogaObjectStamp stored in StoredPlacements.Stamps)
             {
                 if (!stored)
                 {
@@ -2824,9 +2914,9 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 var painted = new List<int>(update.Placements.DetailLayers);
                 // A layer that the stamps painted before and do not paint now is written empty, so it is cleared.
-                if (_storedPlacements != null)
+                if (StoredPlacements != null)
                 {
-                    foreach (int layer in _storedPlacements.DetailLayers)
+                    foreach (int layer in StoredPlacements.DetailLayers)
                     {
                         update.Placements.RegisterDetailLayer(layer);
                     }
@@ -2843,22 +2933,22 @@ namespace LoogaSoft.Terrain.Stamps
             else
             {
                 // The detail layers that the terrains hold before the update, so only the changed areas are written.
-                DetailState previous = update.Details ? new DetailState(_storedPlacements, update.Terrains) : null;
-                _storedPlacements.Replace(update.Placements, update.Terrains, update.Stamps, update.Details);
+                DetailState previous = update.Details ? new DetailState(StoredPlacements, update.Terrains) : null;
+                StoredPlacements.Replace(update.Placements, update.Terrains, update.Stamps, update.Details);
                 // Earlier pruning stamps prune later ones on all terrains, so every pruning stamp can change. The write
                 // keeps the entries that did not change.
                 IEnumerable<LoogaObjectStamp> written = update.Stamps;
-                IReadOnlyList<LoogaObjectStamp> pruning = _storedPlacements.PruningStamps();
+                IReadOnlyList<LoogaObjectStamp> pruning = StoredPlacements.PruningStamps();
                 if (pruning.Count > 0)
                 {
                     var stamps = new HashSet<LoogaObjectStamp>(update.Stamps);
                     stamps.UnionWith(pruning);
                     written = stamps;
                 }
-                WritePlacementEntries(_storedPlacements, written);
+                WritePlacementEntries(StoredPlacements, written);
                 if (update.Details)
                 {
-                    WriteDetails(_storedPlacements, update.Terrains, previous);
+                    WriteDetails(StoredPlacements, update.Terrains, previous);
                     // A region write adds new layers only. The next full write removes the layers of removed stamps.
                     foreach (int layer in update.Placements.DetailLayers)
                     {
@@ -2941,7 +3031,7 @@ namespace LoogaSoft.Terrain.Stamps
         // placements; the stored result gives the sources on the other terrains.
         private PlacementFieldSources CreateFieldSources(List<StampTile> tiles)
         {
-            var sources = new PlacementFieldSources { Stored = _storedPlacements };
+            var sources = new PlacementFieldSources { Stored = StoredPlacements };
             var modifiers = new List<LoogaPlacementModifier>();
             GetPlacementModifiers(modifiers);
             foreach (LoogaPlacementModifier modifier in modifiers)
@@ -3176,10 +3266,10 @@ namespace LoogaSoft.Terrain.Stamps
         /// </summary>
         public void RewriteEffectors(LoogaObjectStamp stamp)
         {
-            if (!stamp || _storedPlacements == null || !_storedPlacements.Contains(stamp)) return;
+            if (!stamp || StoredPlacements == null || !StoredPlacements.Contains(stamp)) return;
 
             _rewriteStamps[0] = stamp;
-            WritePlacementEntries(_storedPlacements, _rewriteStamps);
+            WritePlacementEntries(StoredPlacements, _rewriteStamps);
             _rewriteStamps[0] = null;
         }
 
@@ -3952,15 +4042,16 @@ namespace LoogaSoft.Terrain.Stamps
             int stampCount = reader.ReadInt32();
             for (int s = 0; s < stampCount; s++)
             {
+                // A stamp or terrain that was destroyed after the write stays in the result, as in a live result.
                 var stamp = find(reader.ReadInt32()) as LoogaObjectStamp;
-                if (!stamp) return null;
+                if (stamp is null) return null;
                 var terrains = new Dictionary<UnityEngine.Terrain, List<Placement>[]>();
                 placements._stamps.Add(stamp, terrains);
                 int terrainCount = reader.ReadInt32();
                 for (int t = 0; t < terrainCount; t++)
                 {
                     var terrain = find(reader.ReadInt32()) as UnityEngine.Terrain;
-                    if (!terrain) return null;
+                    if (terrain is null) return null;
                     var lists = new List<Placement>[reader.ReadInt32()];
                     for (int l = 0; l < lists.Length; l++)
                     {
@@ -3984,7 +4075,7 @@ namespace LoogaSoft.Terrain.Stamps
             for (int t = 0; t < detailCount; t++)
             {
                 var terrain = find(reader.ReadInt32()) as UnityEngine.Terrain;
-                if (!terrain) return null;
+                if (terrain is null) return null;
                 var layers = new Dictionary<int, byte[]>();
                 placements._details.Add(terrain, layers);
                 int layerCount = reader.ReadInt32();

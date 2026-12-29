@@ -134,7 +134,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 KeepNone(folder, "a stamp waited for its texture source at the last save");
                 return;
             }
-            if (!world.HasAllTextureLayers() || world.StoredPlacements == null)
+            if (!world.HasAllTextureLayers() || !world.HasStoredPlacements)
             {
                 KeepNone(folder, "the world had no complete result at the last save");
                 return;
@@ -454,7 +454,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         {
             TrustedSources.Remove(world);
             Refusals.Remove(world);
-            if (world.HasAllTextureLayers() && world.StoredPlacements != null) return;
+            if (world.HasAllTextureLayers() && world.HasStoredPlacements) return;
             try
             {
                 string refusal = Adopt(world);

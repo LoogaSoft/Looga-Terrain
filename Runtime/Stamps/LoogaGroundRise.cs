@@ -114,6 +114,8 @@ namespace LoogaSoft.Terrain.Stamps
         // the chunk file keep it. The first build of a load is not needed when its inputs are the same and no heights
         // changed.
         private string _builtKey;
+        // The hash of the raising placements of the last domain. It is valid until something reads the placements.
+        private string _keptPlacementHash;
         [NonSerialized] private string _buildKey;
         private double _due;
 
@@ -202,6 +204,7 @@ namespace LoogaSoft.Terrain.Stamps
             // Change that waits for its terrain update. Zero width = none.
             public Rect LateChange;
             public string InputKey;
+            public string PlacementHash;
         }
 
         private string ReloadKey => "LoogaSoft.Terrain.Stamps.GroundRise." + GetEntityId();
@@ -219,7 +222,7 @@ namespace LoogaSoft.Terrain.Stamps
             GeneratedReloadHandover.Store(ReloadKey, new Kept
             {
                 Keys = keys.ToArray(), Textures = textures.ToArray(), LateChange = _lateChange ?? default,
-                InputKey = _builtKey
+                InputKey = _builtKey, PlacementHash = PlacementHashForReload()
             });
             _textures.Clear();
         }
@@ -251,6 +254,7 @@ namespace LoogaSoft.Terrain.Stamps
             _map.Take(result);
             _ready = true;
             _builtKey = kept.InputKey;
+            _keptPlacementHash = kept.PlacementHash;
             if (kept.LateChange.width > 0f) _lateChange = kept.LateChange;
             return true;
         }
@@ -306,11 +310,11 @@ namespace LoogaSoft.Terrain.Stamps
                 int count = reader.ReadInt32();
                 if (count != _applied.Count) return;
                 int length = GroundRiseMap.Nodes * GroundRiseMap.Nodes * sizeof(float);
+                var bytes = new byte[length];
                 for (int index = 0; index < count; index++)
                 {
                     var key = new Vector2Int(reader.ReadInt32(), reader.ReadInt32());
-                    byte[] bytes = reader.ReadBytes(length);
-                    if (bytes.Length != length) return;
+                    if (!GeneratedMeshCache.ReadAll(reader, bytes, length)) return;
                     var nodes = new float[GroundRiseMap.Nodes * GroundRiseMap.Nodes];
                     Buffer.BlockCopy(bytes, 0, nodes, 0, length);
                     result.Changed[key] = nodes;
@@ -417,7 +421,7 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 // The placements do not need the kit rock. The request starts early, so the ground maps, the plants and
                 // the checks of the kit rock run at the same time.
-                if (!_built && TerrainBaseHeights.AreSettled && HasObjectSources() && _world.StoredPlacements == null)
+                if (!_built && TerrainBaseHeights.AreSettled && HasObjectSources() && !_world.HasStoredPlacements)
                 {
                     RequestPlacements();
                 }
@@ -560,7 +564,7 @@ namespace LoogaSoft.Terrain.Stamps
         private bool TryInputKey(out string key)
         {
             key = null;
-            if (HasObjectSources() && _world.StoredPlacements == null) return false;
+            if (HasObjectSources() && !_world.HasStoredPlacements) return false;
             var shapes = new List<ulong>();
             foreach (RockKitOutput output in RockKitOutput.Outputs)
             {
@@ -572,18 +576,38 @@ namespace LoogaSoft.Terrain.Stamps
             hash.Append(string.Join(",", _rocks, _objects, _rockHeight.x, _rockHeight.y, _rockWidth.x, _rockWidth.y,
                 _tallRock, _profile, _variation, _variationSize));
             foreach (ulong shape in shapes) hash.Append(shape.ToString());
+            hash.Append(PlacementHash());
+            key = hash.ToString();
+            return true;
+        }
+
+        // The hash of the raising placements. After a reload that changed no placements, it does not read them again:
+        // they are a large file (LoogaStampWorld.StoredPlacements).
+        private string PlacementHash()
+        {
+            if (!string.IsNullOrEmpty(_keptPlacementHash) && _world && _world.ArePlacementsUnread)
+            {
+                return _keptPlacementHash;
+            }
+            var hash = new Hash128();
             foreach (GroundRiseMap.Disc disc in FindDiscs())
             {
                 hash.Append(string.Join(",", disc.Center.x, disc.Center.y, disc.Radius, disc.Height, disc.Width));
             }
-            key = hash.ToString();
-            return true;
+            return hash.ToString();
+        }
+
+        // Unread placements must stay unread here: their file already belongs to the next domain.
+        private string PlacementHashForReload()
+        {
+            if (!_world || !_world.HasStoredPlacements) return null;
+            return _world.ArePlacementsUnread ? _keptPlacementHash : PlacementHash();
         }
 
         private List<GroundRiseMap.Disc> FindDiscs()
         {
             var discs = new List<GroundRiseMap.Disc>();
-            if (!HasObjectSources()) return discs;
+            if (!HasObjectSources() || _world.StoredPlacements == null) return discs;
             foreach (LoogaObjectStamp stamp in _world.GetComponentsInChildren<LoogaObjectStamp>(false))
             {
                 if (!stamp.enabled || !stamp.RaisesGround || !_world.StoredPlacements.Contains(stamp)) continue;

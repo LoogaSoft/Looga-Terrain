@@ -37,6 +37,8 @@ namespace LoogaSoft.Terrain.Geology
 
         // Reused for the reads, so the large buffers do not grow the managed heap for each mesh.
         private static byte[] _readBuffer = new byte[1 << 20];
+        // Each open file has a new buffer. Large blocks do not use it, so it only joins the small reads.
+        private const int FileBuffer = 1 << 16;
 
 #if UNITY_EDITOR
         private const string Folder = "Library/LoogaGeneratedMeshes";
@@ -45,7 +47,9 @@ namespace LoogaSoft.Terrain.Geology
         private const float KeyMargin = 200f;
 
         private static readonly Regex InstanceIds = new("\"instanceID\":\\s*-?\\d+", RegexOptions.Compiled);
-        private static readonly Dictionary<TerrainData, Hash128> TerrainHashes = new();
+        private const string TerrainHashesKey = "LoogaSoft.Terrain.Geology.TerrainHashes";
+        // The hash of the heights and holes, and the asset state when it was calculated.
+        private static readonly Dictionary<TerrainData, (Hash128 Hash, string State)> TerrainHashes = new();
         // File writes on worker threads that did not end yet. The player build waits for them.
         private static readonly List<Task> Writes = new();
 #endif
@@ -225,6 +229,53 @@ namespace LoogaSoft.Terrain.Geology
         private static void WatchTerrains()
         {
             TerrainCallbacks.heightmapChanged += (terrain, region, synched) => TerrainHashes.Remove(terrain.terrainData);
+            TakeTerrainHashes();
+            AssemblyReloadEvents.beforeAssemblyReload += StoreTerrainHashes;
+        }
+
+        [Serializable]
+        private sealed class KeptTerrainHashes
+        {
+            public ulong[] Terrains;
+            public string[] Hashes;
+            public string[] States;
+        }
+
+        // The hashes read all heights and holes, so the next script domain takes them over (Kubera World: 0.2 s and
+        // 285 MB of garbage in each reload).
+        private static void StoreTerrainHashes()
+        {
+            var kept = new KeptTerrainHashes
+            {
+                Terrains = new ulong[TerrainHashes.Count], Hashes = new string[TerrainHashes.Count],
+                States = new string[TerrainHashes.Count]
+            };
+            int index = 0;
+            foreach (KeyValuePair<TerrainData, (Hash128 Hash, string State)> pair in TerrainHashes)
+            {
+                kept.Terrains[index] = pair.Key ? GeneratedReloadHandover.Id(pair.Key) : 0;
+                kept.Hashes[index] = pair.Value.Hash.ToString();
+                kept.States[index++] = pair.Value.State;
+            }
+            GeneratedReloadHandover.Store(TerrainHashesKey, kept);
+        }
+
+        private static void TakeTerrainHashes()
+        {
+            if (!GeneratedReloadHandover.TryTake(TerrainHashesKey, out KeptTerrainHashes kept)) return;
+            for (int index = 0; index < kept.Terrains.Length; index++)
+            {
+                var data = GeneratedReloadHandover.Find<TerrainData>(kept.Terrains[index]);
+                if (!data || AssetState(data) != kept.States[index]) continue;
+                TerrainHashes[data] = (Hash128.Parse(kept.Hashes[index]), kept.States[index]);
+            }
+        }
+
+        // Changes with each import, save and edit of the asset.
+        private static string AssetState(TerrainData data)
+        {
+            return AssetDatabase.GetAssetDependencyHash(AssetDatabase.GetAssetPath(data)) + " " +
+                EditorUtility.GetDirtyCount(data);
         }
 
         [MenuItem("Tools/Looga/Clear Generated Mesh Cache")]
@@ -383,7 +434,7 @@ namespace LoogaSoft.Terrain.Geology
 
         private static unsafe Hash128 TerrainHash(TerrainData data)
         {
-            if (TerrainHashes.TryGetValue(data, out Hash128 known)) return known;
+            if (TerrainHashes.TryGetValue(data, out (Hash128 Hash, string State) known)) return known.Hash;
             var hash = new Hash128();
             int resolution = data.heightmapResolution;
             float[,] heights = data.GetHeights(0, 0, resolution, resolution);
@@ -397,7 +448,7 @@ namespace LoogaSoft.Terrain.Geology
             {
                 HashUnsafeUtilities.ComputeHash128(values, (ulong)surface.Length, &hash);
             }
-            TerrainHashes[data] = hash;
+            TerrainHashes[data] = (hash, AssetState(data));
             return hash;
         }
 
@@ -456,7 +507,7 @@ namespace LoogaSoft.Terrain.Geology
         public static BinaryReader OpenFile(string path, Hash128? key)
         {
             if (path == null || !File.Exists(path)) return null;
-            var reader = new BinaryReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20));
+            var reader = new BinaryReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileBuffer));
             string stored = reader.ReadString();
             if (!key.HasValue || stored == key.Value.ToString()) return reader;
             reader.Dispose();
@@ -511,7 +562,7 @@ namespace LoogaSoft.Terrain.Geology
             var meshes = new List<Mesh>();
             try
             {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileBuffer);
                 using var reader = new BinaryReader(stream);
                 string stored = reader.ReadString();
                 if (key.HasValue && stored != key.Value.ToString()) return false;
@@ -567,14 +618,21 @@ namespace LoogaSoft.Terrain.Geology
         {
             int count = reader.ReadInt32();
             if (_readBuffer.Length < count) _readBuffer = new byte[count + count / 2];
+            if (!ReadAll(reader, _readBuffer, count)) throw new InvalidDataException("Short cache file.");
+            return count;
+        }
+
+        /// <summary>Reads bytes into a buffer that the caller reuses. Returns false when the file is too short.</summary>
+        public static bool ReadAll(BinaryReader reader, byte[] buffer, int count)
+        {
             int read = 0;
             while (read < count)
             {
-                int part = reader.Read(_readBuffer, read, count - read);
-                if (part == 0) throw new InvalidDataException("Short cache file.");
+                int part = reader.Read(buffer, read, count - read);
+                if (part == 0) return false;
                 read += part;
             }
-            return count;
+            return true;
         }
 
         private static void WriteBounds(BinaryWriter writer, Bounds bounds)

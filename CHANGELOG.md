@@ -3,6 +3,12 @@
 ## Unreleased
 
 - Fixed: each script reload left the neutral texture of the surface fields in memory.
+- Changed: a script reload makes less garbage and is faster, with the same result. Kubera World: about 13.4 to 11.3 s.
+  - The stamp world does not read or write its kept placements when nothing needs them. They stay in their file for the next reload.
+  - The hashes of the terrain heights go to the next script domain. A terrain that was edited, saved or imported gets a new hash.
+  - The generated mesh files are read with a small buffer.
+- Fixed: the file of the kept placements had a colon in its name in Unity 6.7, so Windows stored it as a hidden stream. It stayed on
+  the disk after a crash. The file is now in the Temp folder of the project, which Unity empties.
 - Changed: a full world build after a change of the stamp code is faster, with the same result. Kubera World (49 terrains, 1,282 height
   stamps): 127 s to 65 s.
   - The height evaluation calculates the area of each stamp one time for each pass, not for each smooth or talus stamp of each terrain.
