@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New: the option Ocean Waves in the quality group Effects (`LoogaOceanWaves.MaximumResolution`). Low calculates the waves with 256 texels
+  for each side of a tile. Kubera World with 1024 texels in the scene (RTX 5080): 1.03 to 0.09 ms of GPU time while the sea is in view, and
+  about 230 MB less graphics memory. High is the setting of the component.
+- Changed: the ocean waves are the same at all resolutions. A lower resolution only misses the short waves. An ocean with 256 or 512 texels
+  gets other random waves than before, with the same wind and height.
 - Fixed: the detail levels of a large water area ran over its full width from west to east, not only around the detail area. The sea of
   Kubera World has 88,853 triangles now, before 614,481, with the same shores. GPU time of each frame (RTX 5080): 0.1 ms less.
 - Changed: all menu commands of the package are in LoogaSoft > Terrain. Before, they were in Tools > Looga and Tools > Looga Terrain.

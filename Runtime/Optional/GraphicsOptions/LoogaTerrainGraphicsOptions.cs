@@ -31,6 +31,10 @@ namespace LoogaSoft.Terrain
                 "What the water reflects.\nSky: the sky and the reflection probes.\nScreen: also the trees, rocks and buildings on the " +
                 "screen.\nScreen And Rays: also what the screen does not show. It needs ray tracing hardware and the global illumination.",
                 new[] { "Sky", "Screen", "Screen And Rays" }, new[] { 0, 2 }, SetWaterReflections));
+            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.ocean-waves", LoogaQualityGroup.Effects, "Ocean Waves",
+                "How finely the waves of the sea are calculated. The large waves are the same for all players.\n" +
+                "Low: 256 points along each side of a wave tile, without the smallest ripples.\nMedium: up to 512.\nHigh: the project setting.",
+                new[] { "Low", "Medium", "High" }, new[] { 0, 2 }, SetOceanWaves));
             LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.small-object-distance", "Developer",
                 "Small Object Distance",
                 "How far away grass, small plants and small objects draw. Trees, rocks and other objects without a view distance do " +
@@ -53,6 +57,16 @@ namespace LoogaSoft.Terrain
         {
             LoogaWaterReflectionFeature.ScreenSpaceReflectionsOverride = level < 0 ? null : level > 0;
             LoogaWaterReflectionFeature.HardwareRays = level != 1;
+        }
+
+        private static void SetOceanWaves(int level)
+        {
+            LoogaOceanWaves.MaximumResolution = level switch
+            {
+                0 => LoogaOceanWaves.Resolution.Texels256,
+                1 => LoogaOceanWaves.Resolution.Texels512,
+                _ => LoogaOceanWaves.Resolution.Texels1024
+            };
         }
 
         private static void SetGroundShading(int level)

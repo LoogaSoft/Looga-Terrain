@@ -236,6 +236,12 @@ namespace LoogaSoft.Terrain.Water
         /// </summary>
         public static bool PauseWhenHidden { get; set; } = true;
 
+        /// <summary>
+        /// The largest number of texels along each side of a cascade tile in this session. A lower number than the setting of the
+        /// component makes the simulation faster and smaller in memory. The waves stay the same, but the short ones are missing.
+        /// </summary>
+        public static Resolution MaximumResolution { get; set; } = Resolution.Texels1024;
+
         /// <summary>True while no camera sees the ocean and its simulation is stopped.</summary>
         public bool IsPaused => _paused;
 
@@ -243,7 +249,7 @@ namespace LoogaSoft.Terrain.Water
         public RenderTexture Foam => _foam;
         public IReadOnlyList<OceanCascade> Cascades => _cascades;
 
-        private int Size => (int)_resolution;
+        private int Size => Mathf.Min((int)_resolution, (int)MaximumResolution);
         private int CascadeCount => Mathf.Clamp(_cascades?.Length ?? 0, 0, MaxCascades);
 
         private void OnEnable()
@@ -283,7 +289,7 @@ namespace LoogaSoft.Terrain.Water
                 // A frozen ocean simulates once at the frozen time, with the foam that the waves before it left.
                 _lastStep = now;
                 if (CascadeCount == 0 || !Load()) return;
-                if (_frozenApplied == _frozenTime && !_spectrumDirty && _displacement) return;
+                if (_frozenApplied == _frozenTime && !_spectrumDirty && _displacement && _textureSize == Size) return;
 
                 _frozenApplied = _frozenTime;
                 Simulate(_frozenTime, WarmUpStep, true);

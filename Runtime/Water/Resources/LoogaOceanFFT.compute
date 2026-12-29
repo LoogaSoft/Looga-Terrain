@@ -22,6 +22,7 @@
     #define SIZE 256
     #define LOG_SIZE 8
 #endif
+#define LARGEST_SIZE 1024
 #define PI 3.14159265
 #define GRAVITY 9.81
 
@@ -72,10 +73,12 @@ uint Hash(uint value)
     return value;
 }
 
-// Two independent normal random numbers for a texel (Box-Muller).
+// Two independent normal random numbers for a texel (Box-Muller). The numbers belong to the wave and not to the texel, so
+// all sizes have the same waves. A smaller size only misses the short ones.
 float2 Gaussian(uint2 texel, uint cascade)
 {
-    uint seed = Hash(texel.x + texel.y * SIZE + cascade * SIZE * SIZE + (uint)_Ocean.w * 7919u);
+    uint2 wave = texel + (LARGEST_SIZE - SIZE) / 2;
+    uint seed = Hash(wave.x + wave.y * LARGEST_SIZE + cascade * LARGEST_SIZE * LARGEST_SIZE + (uint)_Ocean.w * 7919u);
     float u1 = max((Hash(seed) & 0xFFFFFF) / 16777216.0, 1e-7);
     float u2 = (Hash(seed + 1) & 0xFFFFFF) / 16777216.0;
     float radius = sqrt(-2.0 * log(u1));
