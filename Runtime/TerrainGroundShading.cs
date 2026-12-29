@@ -31,8 +31,12 @@ namespace LoogaSoft.Terrain
         /// </summary>
         public static int PixelsPerShade { get; set; } = 4;
 
-        // Farther tiles have no pixel finer than the pages of the virtual texture. A pixel there without a page shades in the draw.
-        private const float TileDistance = 128f;
+        /// <summary>
+        /// The distance in meters to the tiles whose pixels shade in compute. A pixel of a farther tile without a page of the virtual
+        /// texture shades in the draw.
+        /// </summary>
+        public static float TileDistance { get; set; } = 256f;
+
         // These values are the same as in LoogaGroundMark.hlsl. Slot 0 is no tile.
         private const int Slots = 32;
         private const int ListDataWords = 96;

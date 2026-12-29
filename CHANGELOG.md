@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Changed: the shared ground shading also takes the terrain tiles up to 256 m away (`TerrainGroundShading.TileDistance`), before 128 m.
+  Their pixels without a page of the virtual texture shaded one by one in the draw. Kubera World, main river view (RTX 5080), G-buffer
+  draw: 0.35 to 0.285 ms at 1280 x 720, 0.69 to 0.64 ms at 3840 x 2160. The other passes cost the same.
 - New: the option Ocean Waves in the quality group Effects (`LoogaOceanWaves.MaximumResolution`). Low calculates the waves with 256 texels
   for each side of a tile. Kubera World with 1024 texels in the scene (RTX 5080): 1.03 to 0.09 ms of GPU time while the sea is in view, and
   about 230 MB less graphics memory. High is the setting of the component.
