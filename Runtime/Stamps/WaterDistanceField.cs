@@ -1,5 +1,9 @@
 using System;
 using System.Collections.Generic;
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Jobs;
+using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
@@ -210,52 +214,102 @@ namespace LoogaSoft.Terrain.Stamps
         {
             if (!mesh || !mesh.isReadable) return;
             Vector3[] vertices = mesh.vertices;
-            var welded = new int[vertices.Length];
+            using var welded = new NativeArray<int>(vertices.Length, Allocator.TempJob,
+                NativeArrayOptions.UninitializedMemory);
             var positions = new Dictionary<Vector3Int, int>(vertices.Length, WeldComparer.Instance);
+            NativeArray<int> weldedWriter = welded;
             for (int i = 0; i < vertices.Length; i++)
             {
                 Vector3 world = localToWorld.MultiplyPoint3x4(vertices[i]);
                 vertices[i] = world;
                 var key = Vector3Int.RoundToInt(world / WeldDistance);
-                if (!positions.TryGetValue(key, out welded[i]))
+                if (!positions.TryGetValue(key, out int first))
                 {
-                    welded[i] = i;
+                    first = i;
                     positions[key] = i;
                 }
+                weldedWriter[i] = first;
             }
-            // Sorted edge keys put the uses of one edge next to each other, without hashing. Each key keeps the third
-            // corner of its triangle, which gives the inner side of a boundary edge.
-            var keys = new List<(long Key, int Third)>();
+            using NativeArray<int> triangles = GetTriangles(mesh);
+            // A large surface has millions of edge uses. A script list of them makes the script heap grow for good.
+            using var uses = new NativeList<EdgeUse>(triangles.Length, Allocator.TempJob);
+            new BoundaryJob { Triangles = triangles, Welded = welded, Uses = uses }.Run();
+            foreach (EdgeUse use in uses.AsArray())
+            {
+                Vector3 a = vertices[(int)(use.Key >> 32)];
+                Vector3 b = vertices[(int)(use.Key & 0xFFFFFFFF)];
+                edges.Add(new Vector4(a.x, a.z, b.x, b.z));
+                heights?.Add(new Vector2(a.y, b.y));
+                probes?.Add(OutsideProbe(a, b, vertices[use.Third]));
+            }
+        }
+
+        // The vertex indices of all triangle submeshes. The caller disposes the array.
+        private static NativeArray<int> GetTriangles(Mesh mesh)
+        {
+            int count = 0;
+            for (int submesh = 0; submesh < mesh.subMeshCount; submesh++)
+            {
+                if (mesh.GetTopology(submesh) == MeshTopology.Triangles) count += (int)mesh.GetIndexCount(submesh);
+            }
+            var triangles = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+            using Mesh.MeshDataArray dataArray = Mesh.AcquireReadOnlyMeshData(mesh);
+            int start = 0;
             for (int submesh = 0; submesh < mesh.subMeshCount; submesh++)
             {
                 if (mesh.GetTopology(submesh) != MeshTopology.Triangles) continue;
-                int[] triangles = mesh.GetTriangles(submesh);
-                for (int i = 0; i + 2 < triangles.Length; i += 3)
+                int length = (int)mesh.GetIndexCount(submesh);
+                dataArray[0].GetIndices(triangles.GetSubArray(start, length), submesh);
+                start += length;
+            }
+            return triangles;
+        }
+
+        // One use of an edge by a triangle. The key holds the two welded vertices, the smaller one in the high part.
+        // The third corner of the triangle gives the inner side of a boundary edge.
+        private struct EdgeUse : IComparable<EdgeUse>
+        {
+            public long Key;
+            public int Third;
+
+            public int CompareTo(EdgeUse other) => Key.CompareTo(other.Key);
+        }
+
+        // Collects the edges that one triangle uses, in the order of their keys. The sort puts the uses of one edge next
+        // to each other, without hashing.
+        [BurstCompile]
+        private struct BoundaryJob : IJob
+        {
+            [ReadOnly] public NativeArray<int> Triangles;
+            [ReadOnly] public NativeArray<int> Welded;
+            public NativeList<EdgeUse> Uses;
+
+            public void Execute()
+            {
+                for (int i = 0; i + 2 < Triangles.Length; i += 3)
                 {
                     for (int corner = 0; corner < 3; corner++)
                     {
-                        int a = welded[triangles[i + corner]];
-                        int b = welded[triangles[i + (corner + 1) % 3]];
+                        int a = Welded[Triangles[i + corner]];
+                        int b = Welded[Triangles[i + (corner + 1) % 3]];
                         if (a == b) continue;
-                        keys.Add(((long)Mathf.Min(a, b) << 32 | (uint)Mathf.Max(a, b),
-                            welded[triangles[i + (corner + 2) % 3]]));
+                        Uses.AddNoResize(new EdgeUse
+                        {
+                            Key = (long)math.min(a, b) << 32 | (uint)math.max(a, b),
+                            Third = Welded[Triangles[i + (corner + 2) % 3]]
+                        });
                     }
                 }
-            }
-            keys.Sort((first, second) => first.Key.CompareTo(second.Key));
-            for (int start = 0; start < keys.Count;)
-            {
-                int end = start + 1;
-                while (end < keys.Count && keys[end].Key == keys[start].Key) end++;
-                if (end - start == 1)
+                Uses.Sort();
+                int count = 0;
+                for (int start = 0; start < Uses.Length;)
                 {
-                    Vector3 a = vertices[(int)(keys[start].Key >> 32)];
-                    Vector3 b = vertices[(int)(keys[start].Key & 0xFFFFFFFF)];
-                    edges.Add(new Vector4(a.x, a.z, b.x, b.z));
-                    heights?.Add(new Vector2(a.y, b.y));
-                    probes?.Add(OutsideProbe(a, b, vertices[keys[start].Third]));
+                    int end = start + 1;
+                    while (end < Uses.Length && Uses[end].Key == Uses[start].Key) end++;
+                    if (end - start == 1) Uses[count++] = Uses[start];
+                    start = end;
                 }
-                start = end;
+                Uses.ResizeUninitialized(count);
             }
         }
 
