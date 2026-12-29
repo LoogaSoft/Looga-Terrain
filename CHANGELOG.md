@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: the detail levels of a large water area ran over its full width from west to east, not only around the detail area. The sea of
+  Kubera World has 88,853 triangles now, before 614,481, with the same shores. GPU time of each frame (RTX 5080): 0.1 ms less.
 - Changed: all menu commands of the package are in LoogaSoft > Terrain. Before, they were in Tools > Looga and Tools > Looga Terrain.
 - Removed: menu commands that ran one time or run automatically (rank map, foam texture, validation scene, build variants, control map
   storage, Configure Current World). The code stays. GameObject > Looga > Create and Configure World does the same as the last one.

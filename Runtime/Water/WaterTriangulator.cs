@@ -447,6 +447,9 @@ namespace LoogaSoft.Terrain.Water
 
             int rowMin = Mathf.CeilToInt(bounds.yMin / spacing);
             int rowMax = Mathf.FloorToInt(bounds.yMax / spacing);
+            // An inside span can run far past the bounds of a detail level.
+            int firstColumn = Mathf.CeilToInt(bounds.xMin / spacing);
+            int lastColumn = Mathf.FloorToInt(bounds.xMax / spacing);
             for (int row = rowMin; row <= rowMax; row++)
             {
                 float z = row * spacing;
@@ -456,8 +459,8 @@ namespace LoogaSoft.Terrain.Water
                 for (int pair = 0; pair + 1 < _crossings.Count; pair += 2)
                 {
                     int span = reverse ? _crossings.Count - 2 - pair : pair;
-                    int columnMin = Mathf.CeilToInt(_crossings[span] / spacing);
-                    int columnMax = Mathf.FloorToInt(_crossings[span + 1] / spacing);
+                    int columnMin = Mathf.Max(firstColumn, Mathf.CeilToInt(_crossings[span] / spacing));
+                    int columnMax = Mathf.Min(lastColumn, Mathf.FloorToInt(_crossings[span + 1] / spacing));
                     for (int step = 0; step <= columnMax - columnMin; step++)
                     {
                         int column = reverse ? columnMax - step : columnMin + step;
