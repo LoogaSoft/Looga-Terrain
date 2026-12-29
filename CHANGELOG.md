@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: a script reload saved and restored the ground heights of the rock ground masks (up to 37 MB in one block, 87 MB in Kubera
+  World) and the table of the ground cache (5 MB), but no code used them after the reload. The script heap grew when no gap was large
+  enough. The heights are in native memory now, and the reload does not save them.
 - Changed: the shared ground shading also takes the terrain tiles up to 256 m away (`TerrainGroundShading.TileDistance`), before 128 m.
   Their pixels without a page of the virtual texture shaded one by one in the draw. Kubera World, main river view (RTX 5080), G-buffer
   draw: 0.35 to 0.285 ms at 1280 x 720, 0.69 to 0.64 ms at 3840 x 2160. The other passes cost the same.

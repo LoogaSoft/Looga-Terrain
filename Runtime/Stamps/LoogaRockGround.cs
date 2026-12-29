@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using LoogaSoft.Terrain.Geology;
+using Unity.Collections;
 using UnityEngine;
 
 namespace LoogaSoft.Terrain.Stamps
@@ -61,8 +62,9 @@ namespace LoogaSoft.Terrain.Stamps
         // The footprints of the outputs on the current grid. An output that builds again is a new output.
         private readonly Dictionary<RockKitOutput, RockGroundMask.Rocks> _rocks = new();
         private RockGroundMask.Grid _grid;
-        // Ground heights of the mask texels without the raised ground.
-        private float[] _heights;
+        // Ground heights of the mask texels without the raised ground. Native memory: a script array of this size made the
+        // script heap grow, and a script reload saved and restored it.
+        private NativeArray<float> _heights;
         // Area whose heights changed since the last build.
         private Rect? _changedHeights;
         private LoogaStampWorld _world;
@@ -116,11 +118,14 @@ namespace LoogaSoft.Terrain.Stamps
             LiveWork.Remove(this);
             Cancel();
             _rocks.Clear();
+            ReleaseGrid();
             _built = false;
         }
 
         private void OnDestroy()
         {
+            Cancel();
+            ReleaseGrid();
             if (_mask && !Application.isPlaying) DestroyImmediate(_mask);
         }
 
@@ -223,6 +228,8 @@ namespace LoogaSoft.Terrain.Stamps
             if (!this)
             {
                 UnityEditor.EditorApplication.update -= Tick;
+                Cancel();
+                ReleaseGrid();
                 return;
             }
             if (_task != null)
@@ -266,7 +273,7 @@ namespace LoogaSoft.Terrain.Stamps
                 // The kept mask has these inputs. The next change reads all rocks again, on a new grid.
                 _built = true;
                 _rocks.Clear();
-                _grid = default;
+                ReleaseGrid();
                 return;
             }
 
@@ -274,8 +281,9 @@ namespace LoogaSoft.Terrain.Stamps
             if (!grid.Equals(_grid))
             {
                 _rocks.Clear();
+                ReleaseGrid();
                 _grid = grid;
-                _heights = new float[grid.Width * grid.Depth];
+                _heights = new NativeArray<float>(grid.Width * grid.Depth, Allocator.Persistent);
             }
             foreach (RockKitOutput output in new List<RockKitOutput>(_rocks.Keys))
             {
@@ -331,7 +339,7 @@ namespace LoogaSoft.Terrain.Stamps
             var all = new List<RockGroundMask.Rocks>(_rocks.Values);
             RockGroundMask.Grid grid = _grid;
             RockGroundMask.Band band = CreateBand();
-            float[] heights = _heights;
+            NativeArray<float> heights = _heights;
             Rect? refresh = _refresh;
             _task = Task.Run(() => RockGroundMask.Build(all, grid, band, heights, refresh, ground));
         }
@@ -387,6 +395,14 @@ namespace LoogaSoft.Terrain.Stamps
             _task = null;
             _ground?.Dispose();
             _ground = null;
+        }
+
+        // The next build makes a new grid. No worker may run.
+        private void ReleaseGrid()
+        {
+            if (_heights.IsCreated) _heights.Dispose();
+            _heights = default;
+            _grid = default;
         }
 
         private void Apply(byte[] texels)

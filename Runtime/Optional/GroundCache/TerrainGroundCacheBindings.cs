@@ -26,7 +26,8 @@ namespace LoogaSoft.Terrain
         private readonly long[] _revisions = new long[16];
         private readonly TerrainVirtualTexture[] _bound = new TerrainVirtualTexture[16];
         private GraphicsBuffer _table;
-        private uint[] _addresses;
+        // Copy of the table. A script reload makes a new one, so it must not save this one.
+        [NonSerialized] private uint[] _addresses;
         private object _identity;
         /// <summary>Current configuration failure, or null.</summary>
         public string Diagnostic { get; private set; }

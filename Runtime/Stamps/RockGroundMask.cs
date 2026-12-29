@@ -82,7 +82,7 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <param name="heights">Ground height of each texel. The build reads the texels of the refresh area again.</param>
-        internal static byte[] Build(List<Rocks> all, Grid grid, Band band, float[] heights, Rect? refresh,
+        internal static byte[] Build(List<Rocks> all, Grid grid, Band band, NativeArray<float> heights, Rect? refresh,
             TerrainHeightSampler ground)
         {
             FindMissingSeeds(all, grid, ground);
@@ -99,7 +99,7 @@ namespace LoogaSoft.Terrain.Stamps
             Parallel.ForEach(all, rocks => rocks.Seeds ??= FindSeeds(rocks, grid, ground));
         }
 
-        private static void ReadHeights(float[] heights, Grid grid, Rect area, TerrainHeightSampler ground)
+        private static void ReadHeights(NativeArray<float> heights, Grid grid, Rect area, TerrainHeightSampler ground)
         {
             int x0 = Mathf.Max(0, Mathf.FloorToInt((area.xMin - grid.Start.x) / grid.Texel));
             int x1 = Mathf.Min(grid.Width - 1, Mathf.CeilToInt((area.xMax - grid.Start.x) / grid.Texel));
@@ -239,7 +239,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         #region Band
         // The weight of the band from the distance to the nearest rock.
-        private static byte[] Fill(List<Rocks> all, Grid grid, Band band, float[] ground)
+        private static byte[] Fill(List<Rocks> all, Grid grid, Band band, NativeArray<float> ground)
         {
             int count = grid.Width * grid.Depth;
             int wide = grid.Width / HeightCell + 2;
