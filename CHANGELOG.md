@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: Looga Vines far from the world origin could not build as virtual geometry ("A position is too far from the origin"). Each vine mesh
+  now has its origin near its middle.
 - Fixed: the hash of an edited terrain read all its heights into one script array (64 MB with 4097 texels), so the script heap grew. It
   reads parts of 1 MB into native memory now, with the same hash.
 - Fixed: a script reload saved and restored the ground heights of the rock ground masks (up to 37 MB in one block, 87 MB in Kubera

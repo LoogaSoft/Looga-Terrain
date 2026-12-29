@@ -51,7 +51,9 @@ namespace LoogaSoft.Terrain.Geology
         [SerializeField] private CaveRockLining _rocks = new();
 
         private RockKitOutput _output;
+#pragma warning disable 0414 // Only the editor reads it.
         [NonSerialized] private bool _queued;
+#pragma warning restore 0414
         [NonSerialized] private LoogaCaveSystem _system;
         [NonSerialized] private Hash128 _builtKey;
         // The terrain heights of the rocks. A file of other heights builds again.

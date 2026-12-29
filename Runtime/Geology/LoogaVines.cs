@@ -114,6 +114,8 @@ namespace LoogaSoft.Terrain.Geology
         // A growth that is not saved as an asset: in a player or in an unsaved scene.
         [NonSerialized] private byte[] _growthBytes;
         [NonSerialized] private readonly List<Mesh> _meshes = new();
+        // World origin of each mesh.
+        [NonSerialized] private readonly List<Vector3> _origins = new();
         private GameObject _root;
         // Not kept over a script reload, so a build queued before the reload does not block new builds.
 #pragma warning disable 0414 // Only the editor reads it.
@@ -412,7 +414,8 @@ namespace LoogaSoft.Terrain.Geology
             }
             foreach (KeyValuePair<int, VineMeshBuilder> chunk in builders)
             {
-                _meshes.Add(chunk.Value.ToMesh(name + " Vines " + chunk.Key));
+                _meshes.Add(chunk.Value.ToMesh(name + " Vines " + chunk.Key, out Vector3 origin));
+                _origins.Add(origin);
             }
             VineCount = vines.Count;
             LeafCount = leaves.Count;
@@ -425,6 +428,7 @@ namespace LoogaSoft.Terrain.Geology
                 DestroyOwned(mesh);
             }
             _meshes.Clear();
+            _origins.Clear();
         }
 
         // One child object for each chunk mesh. The objects are not saved with the scene.
@@ -436,13 +440,15 @@ namespace LoogaSoft.Terrain.Geology
             _root = new GameObject("Vines " + name) { hideFlags = HideFlags.HideAndDontSave, layer = gameObject.layer };
             Material[] materials = _stemMaterial ? new[] { _leafMaterial, _stemMaterial } : new[] { _leafMaterial };
             var moving = new List<GameObject>();
-            foreach (Mesh mesh in _meshes)
+            for (int index = 0; index < _meshes.Count; index++)
             {
+                Mesh mesh = _meshes[index];
                 var chunk = new GameObject(mesh.name)
                 {
                     hideFlags = HideFlags.HideAndDontSave, layer = gameObject.layer
                 };
                 chunk.transform.SetParent(_root.transform, false);
+                chunk.transform.position = _origins[index];
                 chunk.AddComponent<MeshFilter>().sharedMesh = mesh;
                 var meshRenderer = chunk.AddComponent<MeshRenderer>();
                 meshRenderer.sharedMaterials = materials;
@@ -870,7 +876,7 @@ namespace LoogaSoft.Terrain.Geology
             return minimum + (float)random.NextDouble() * (maximum - minimum);
         }
 
-        // World-space vine mesh: submesh 0 holds the leaves, submesh 1 the stems. The vertex color is the wind mask of
+        // Vine mesh from world positions: submesh 0 holds the leaves, submesh 1 the stems. The vertex color is the wind mask of
         // Looga Foliage: red and green 0 (no trunk or branch sway), blue the leaf flutter weight and alpha the leaf
         // phase.
         private sealed class VineMeshBuilder
@@ -941,8 +947,22 @@ namespace LoogaSoft.Terrain.Geology
                 _colors.Add(color);
             }
 
-            public Mesh ToMesh(string name)
+            // The vertices are relative to the origin near the middle of the mesh. Virtual geometry has no exact position grid
+            // for vertices that are kilometers from the origin of their mesh.
+            public Mesh ToMesh(string name, out Vector3 origin)
             {
+                Vector3 min = _vertices[0];
+                Vector3 max = _vertices[0];
+                foreach (Vector3 vertex in _vertices)
+                {
+                    min = Vector3.Min(min, vertex);
+                    max = Vector3.Max(max, vertex);
+                }
+                origin = Vector3Int.RoundToInt((min + max) * 0.5f);
+                for (int i = 0; i < _vertices.Count; i++)
+                {
+                    _vertices[i] -= origin;
+                }
                 var mesh = new Mesh
                 {
                     name = name,
