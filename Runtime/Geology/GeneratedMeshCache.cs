@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
 using UnityEngine.Rendering;
 #if UNITY_EDITOR
@@ -437,19 +439,30 @@ namespace LoogaSoft.Terrain.Geology
             if (TerrainHashes.TryGetValue(data, out (Hash128 Hash, string State) known)) return known.Hash;
             var hash = new Hash128();
             int resolution = data.heightmapResolution;
-            float[,] heights = data.GetHeights(0, 0, resolution, resolution);
-            fixed (float* values = heights)
-            {
-                HashUnsafeUtilities.ComputeHash128(values, (ulong)(heights.Length * sizeof(float)), &hash);
-            }
+            AppendRows(&hash, resolution, (row, rows) => data.GetHeights(0, row, resolution, rows));
             int holes = data.holesResolution;
-            bool[,] surface = data.GetHoles(0, 0, holes, holes);
-            fixed (bool* values = surface)
-            {
-                HashUnsafeUtilities.ComputeHash128(values, (ulong)surface.Length, &hash);
-            }
+            AppendRows(&hash, holes, (row, rows) => data.GetHoles(0, row, holes, rows));
             TerrainHashes[data] = (hash, AssetState(data));
             return hash;
+        }
+
+        // Adds a square map to the hash. The terrain gives only new script arrays, and one array of a full map (64 MB with
+        // 4097 texels) makes the script heap grow. So it gives some rows at a time, and native memory holds the full map.
+        private static unsafe void AppendRows<T>(Hash128* hash, int resolution, Func<int, int, T[,]> read)
+            where T : unmanaged
+        {
+            const int partSize = 1 << 20;
+            long rowSize = (long)resolution * sizeof(T);
+            int partRows = Mathf.Max(1, (int)(partSize / rowSize));
+            using var map = new NativeArray<byte>(checked((int)(rowSize * resolution)), Allocator.Persistent,
+                NativeArrayOptions.UninitializedMemory);
+            var target = (byte*)map.GetUnsafePtr();
+            for (int row = 0; row < resolution; row += partRows)
+            {
+                int rows = Mathf.Min(partRows, resolution - row);
+                fixed (T* source = read(row, rows)) UnsafeUtility.MemCpy(target + row * rowSize, source, rows * rowSize);
+            }
+            HashUnsafeUtilities.ComputeHash128(target, (ulong)map.Length, hash);
         }
 
         /// <summary>Writes a cache file on a worker thread. A later write replaces it.</summary>

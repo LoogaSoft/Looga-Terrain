@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: the hash of an edited terrain read all its heights into one script array (64 MB with 4097 texels), so the script heap grew. It
+  reads parts of 1 MB into native memory now, with the same hash.
 - Fixed: a script reload saved and restored the ground heights of the rock ground masks (up to 37 MB in one block, 87 MB in Kubera
   World) and the table of the ground cache (5 MB), but no code used them after the reload. The script heap grew when no gap was large
   enough. The heights are in native memory now, and the reload does not save them.
