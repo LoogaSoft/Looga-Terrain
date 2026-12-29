@@ -278,7 +278,7 @@ namespace LoogaSoft.Terrain.Geology
                 EditorUtility.GetDirtyCount(data);
         }
 
-        [MenuItem("Tools/Looga/Clear Generated Mesh Cache")]
+        [MenuItem("LoogaSoft/Terrain/Clear Generated Mesh Cache")]
         private static void Clear()
         {
             if (Directory.Exists(Folder)) Directory.Delete(Folder, true);

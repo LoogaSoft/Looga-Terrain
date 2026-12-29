@@ -684,8 +684,5 @@ namespace LoogaSoft.Terrain.Editor
             LoogaWorldSetupUtility.Configure(controller);
             EditorSceneManager.MarkSceneDirty(scene);
         }
-
-        [MenuItem("Tools/Looga/Configure Current World")]
-        private static void ConfigureCurrent() => CreateAndConfigure();
     }
 }

@@ -12,8 +12,6 @@ namespace LoogaSoft.Terrain.Surface.Editor
     /// </summary>
     internal sealed class LoogaTerrainSurfaceBuildVariants : IPreprocessBuildWithReport
     {
-        private const string Menu = "Tools/Looga/Terrain/Update Surface Build Variants";
-
         public int callbackOrder => 0;
 
         public void OnPreprocessBuild(BuildReport report)
@@ -23,12 +21,6 @@ namespace LoogaSoft.Terrain.Surface.Editor
             {
                 Debug.Log("[Looga Terrain] Updated the build variant materials of " + changed + " terrain surfaces.");
             }
-        }
-
-        [MenuItem(Menu)]
-        private static void UpdateMenu()
-        {
-            Debug.Log("[Looga Terrain] Terrain surfaces with changed build variant materials: " + UpdateAll());
         }
 
         /// <summary>Updates the variant materials of all surface assets.</summary>

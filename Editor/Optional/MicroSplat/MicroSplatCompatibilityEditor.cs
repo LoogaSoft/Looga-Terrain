@@ -31,7 +31,7 @@ namespace LoogaSoft.Terrain.Integrations.Editor
             }
         }
 
-        [MenuItem("Tools/Looga/Terrain/Inspect Selected Compatibility")]
+        [MenuItem("LoogaSoft/Terrain/Inspect Selected Compatibility")]
         private static void InspectSelected()
         {
             ShowReport(Selection.activeGameObject ? Selection.activeGameObject.GetComponent<MicroSplatTerrain>() : null);

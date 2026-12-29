@@ -76,7 +76,7 @@ The native baseline uses MeshRenderer and LODGroup objects. It is not a native T
 Do not infer whole-world gains, mature forest performance, or vendor superiority from this synthetic workload.
 
 The saved-material Editor check requires a saved scene and runs outside the EditMode test runner.
-Use Tools > Looga > Terrain > Validate Saved Instance Materials in the Kubera validation project.
+Call `VegetationIntegrationTests.ValidateSavedMaterials` in the Kubera validation project.
 The test runner uses an untitled scene that cannot host the additive fixture.
 The package tests cover Unlit and Looga materials, perspective/orthographic views, mesh LOD, legacy probes and baked lightmaps.
 
@@ -534,7 +534,7 @@ The provider retains the source objects, scripts, colliders and materials. Undo 
 Unsupported or overlapping ownership rejects conversion. The tool does not remove vendor components or migrate vendor shaders.
 `InstanceConversionTools.BakeSnapshot` copies matching prefab transforms into a disabled preview container.
 Save the source scene first so GlobalObjectId values identify the source objects persistently.
-Use Tools > Looga > Instancing > Bake Selected Instance Snapshot to select an independent prototype.
+Use LoogaSoft > Graphics Pro > Instancing > Bake Selected Instance Snapshot to select an independent prototype.
 The tool adds `InstanceSnapshotPreview` with snapshot rendering disabled.
 Enable Use Snapshot to suppress original mesh rendering after the container starts successfully.
 Disable Use Snapshot or the preview component to restore the originals. Scripts and colliders retain their original states.

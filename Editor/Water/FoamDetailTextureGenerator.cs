@@ -17,8 +17,8 @@ namespace LoogaSoft.Terrain.Editor
         private const int Size = 512;
         private const int Seed = 1931;
 
-        [MenuItem("Tools/Looga/Terrain/Generate Foam Detail Texture")]
-        private static void Generate()
+        /// <summary>Writes the texture into the package.</summary>
+        internal static void Generate()
         {
             var clumps = new float[Size * Size];
             var bubbles = new float[Size * Size];

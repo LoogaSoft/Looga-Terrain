@@ -14,7 +14,7 @@ namespace LoogaSoft.Terrain.Integrations.Editor
     /// </summary>
     public static class MicroSplatVirtualTextureAdapter
     {
-        [MenuItem("Tools/Looga/Terrain/Export Selected MicroSplat Virtual Surface")]
+        [MenuItem("LoogaSoft/Terrain/Export Selected MicroSplat Virtual Surface")]
         private static void ExportSelected()
         {
             var source = Selection.activeGameObject ? Selection.activeGameObject.GetComponent<MicroSplatTerrain>() : null;

@@ -17,7 +17,6 @@ namespace LoogaSoft.Terrain.Editor
         /// <summary>
         /// Creates two synthetic tiles with different heightmap resolutions and shared border heights.
         /// </summary>
-        [MenuItem("Tools/Looga/Terrain/Create Validation Scene")]
         public static void Create()
         {
             if (AssetDatabase.LoadAssetAtPath<SceneAsset>(ScenePath))

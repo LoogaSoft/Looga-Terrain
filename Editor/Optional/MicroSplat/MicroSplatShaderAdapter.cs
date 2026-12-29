@@ -14,7 +14,7 @@ namespace LoogaSoft.Terrain.Integrations.Editor
     /// </summary>
     public static class MicroSplatShaderAdapter
     {
-        [MenuItem("Tools/Looga/Terrain/Export Selected MicroSplat Surface")]
+        [MenuItem("LoogaSoft/Terrain/Export Selected MicroSplat Surface")]
         private static void ExportSelected()
         {
             MicroSplatTerrain source = Selection.activeGameObject ? Selection.activeGameObject.GetComponent<MicroSplatTerrain>() : null;

@@ -31,7 +31,6 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         internal static Texture2D Load() => AssetDatabase.LoadAssetAtPath<Texture2D>(AssetPath);
 
         /// <summary>Builds the rank map with the stored size and seed and writes it to the package. Takes some seconds.</summary>
-        [MenuItem("Tools/Looga Terrain/Rebuild Placement Rank Map")]
         internal static void Rebuild()
         {
             ushort[] ranks = Build(Size, StoredSeed);

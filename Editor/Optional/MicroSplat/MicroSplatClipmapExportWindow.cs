@@ -10,7 +10,7 @@ namespace LoogaSoft.Terrain.Integrations.Editor
         private Material _pageProducer;
         private Material _nativeMaterial;
 
-        [MenuItem("Tools/Looga Terrain/Export Graphics Pro Clipmap Writer")]
+        [MenuItem("LoogaSoft/Terrain/Export Graphics Pro Clipmap Writer")]
         private static void Open()
         {
             GetWindow<MicroSplatClipmapExportWindow>("Clipmap Writer");

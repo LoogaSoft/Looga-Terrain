@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Changed: all menu commands of the package are in LoogaSoft > Terrain. Before, they were in Tools > Looga and Tools > Looga Terrain.
+- Removed: menu commands that ran one time or run automatically (rank map, foam texture, validation scene, build variants, control map
+  storage, Configure Current World). The code stays. GameObject > Looga > Create and Configure World does the same as the last one.
 - Fixed: each script reload left the neutral texture of the surface fields in memory.
 - Changed: a script reload makes less garbage and is faster, with the same result. Kubera World: about 13.4 to 11.3 s.
   - The stamp world does not read or write its kept placements when nothing needs them. They stay in their file for the next reload.

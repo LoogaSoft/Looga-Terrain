@@ -59,7 +59,7 @@ Advanced users can still add components directly:
 3. Select **Apply Renderer Settings** after resource or patch-count changes.
 4. Disable `TerrainRenderer` to restore the original native heightmap visibility.
 
-Use **Tools > Looga > Terrain > Create Validation Scene** to create two synthetic test tiles.
+Call `TerrainValidationScene.Create()` from an Editor script to create two synthetic test tiles.
 
 The sample opens additively and restores the previous active scene. It uses layer 31 for its camera. The camera is disabled until explicitly rendered or enabled.
 No world terrain is converted automatically. No heightmap, alphamap, or collider is replaced by the renderer.
@@ -87,7 +87,7 @@ because a spline on a cliff rim usually samples the upper plateau rather than th
 
 ## MicroSplat integration
 
-Install MicroSplat 3.9 and its URP module. Select a synchronized MicroSplat terrain, then use **Tools > Looga > Terrain > Export Selected MicroSplat Surface**.
+Install MicroSplat 3.9 and its URP module. Select a synchronized MicroSplat terrain, then use **LoogaSoft > Terrain > Export Selected MicroSplat Surface**.
 The command creates a separate shader and material under consumer Assets. Assign that material to `TerrainRenderer` and add `MicroSplatTerrainBridge` to the same tile.
 The bridge binds the tile's native controls, holes, and normal textures. The layer order must match the MicroSplat texture array.
 
@@ -100,7 +100,7 @@ Do not distribute generated MicroSplat shaders with this package. Consumers must
 
 ### Compatibility guards and material synchronization
 
-Use **Tools > Looga > Terrain > Inspect Selected Compatibility** to inspect a native MicroSplat terrain.
+Use **LoogaSoft > Terrain > Inspect Selected Compatibility** to inspect a native MicroSplat terrain.
 The bridge requires export metadata that matches the native shader and feature asset.
 Missing metadata, a changed feature set, unsupported modules or more than 32 native layers restore native rendering with a diagnostic.
 Re-export existing surfaces before using automatic synchronization. Keep each virtual surface paired with its producer.
@@ -156,7 +156,7 @@ A combined standalone-player qualification and a separate whole-world benchmark 
 Graphics Pro RVT can capture native MicroSplat terrain through the existing Looga Terrain page producer.
 This is a separate world-space receiver cache. The terrain page cache below remains unchanged.
 
-Use **Tools > Looga Terrain > Export Graphics Pro Clipmap Writer** with an existing page producer and its matching native material.
+Use **LoogaSoft > Terrain > Export Graphics Pro Clipmap Writer** with an existing page producer and its matching native material.
 Assign the exported material to **Terrain Writers** on the Graphics Pro RVT renderer feature.
 The adapter reuses the producer surface code and its conservative feature validation.
 It does not require TerrainRenderer or TerrainVirtualTexture components on the source terrain.
@@ -217,7 +217,7 @@ The isolated height and paint checks each invalidated 15 of 85 resident pages. T
 ### Optional MicroSplat page producer
 
 Select a synchronized MicroSplat terrain.
-Use **Tools > Looga > Terrain > Export Selected MicroSplat Virtual Surface**.
+Use **LoogaSoft > Terrain > Export Selected MicroSplat Virtual Surface**.
 Assign the generated surface material to **TerrainRenderer**.
 Assign its **PageProducer** material to **TerrainVirtualTexture**.
 Keep **MicroSplatTerrainBridge** on the tile.

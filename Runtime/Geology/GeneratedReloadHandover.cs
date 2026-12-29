@@ -185,8 +185,8 @@ namespace LoogaSoft.Terrain.Geology
         /// <remarks>
         /// The domain reads the files when it loads. A file that changes after the compile and before the domain load
         /// is in the version but not in the code. The editor then compiles again, and the next domain can take objects
-        /// that the code without the change made. Tools/Looga/Clear Generated Mesh Cache and a change of the generator
-        /// input build them again.
+        /// that the code without the change made. LoogaSoft/Terrain/Clear Generated Mesh Cache and a change of the
+        /// generator input build them again.
         /// </remarks>
         public static string CodeVersion => VersionOfGroup(AllGroup);
 

@@ -25,8 +25,6 @@ namespace LoogaSoft.Terrain.Surface.Editor
     [InitializeOnLoad]
     internal static class LoogaControlMapsStorage
     {
-        private const string StoreMenu = "Tools/Looga/Terrain/Store Control Maps Packed";
-        private const string RestoreMenu = "Tools/Looga/Terrain/Store Control Maps In Terrain Data";
         // The smallest alphamap size of a terrain data.
         private const int SmallAlphamapResolution = 16;
         // Rows of alphamaps that the reverse writes at once (2048 x 256 x 32 layers of floats: 64 MB).
@@ -181,8 +179,8 @@ namespace LoogaSoft.Terrain.Surface.Editor
         }
 
         #region Conversion
-        [MenuItem(StoreMenu)]
-        private static void StoreMenuItem()
+        /// <summary>Stores the control maps of the selected terrains, or of all terrains, as packed maps.</summary>
+        internal static void StorePacked()
         {
             int converted = 0;
             foreach (LoogaTerrainSurfaceBinding binding in Targets())
@@ -196,8 +194,8 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 "to keep the change.");
         }
 
-        [MenuItem(RestoreMenu)]
-        private static void RestoreMenuItem()
+        /// <summary>Stores the control maps of the selected terrains, or of all terrains, in the terrain data.</summary>
+        internal static void StoreInTerrainData()
         {
             int restored = 0;
             foreach (LoogaTerrainSurfaceBinding binding in Targets())
