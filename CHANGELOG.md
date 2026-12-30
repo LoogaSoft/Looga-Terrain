@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Changed: a script reload does not wait for a cliff wall whose spline has no path, and the cave rock lining does not check its ground
+  again when the last domain checked it. Kubera World: the load settles 2 s earlier after each script reload.
 - Changed: the textures of the stamps (height, falloff, weight noise) load at the first use in the editor, not with the scene. Each script
   reload read them all from disk, and nothing used them. `HasTexture` tells if a stamp has a texture without a load. Kubera World: 138
   textures and 4.3 GB less in each script reload, with the same terrain. The saved scenes do not change.

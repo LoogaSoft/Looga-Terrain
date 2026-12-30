@@ -259,7 +259,7 @@ namespace LoogaSoft.Terrain.Geology
             CancelKitBuild();
 #endif
             Release();
-            if (!isActiveAndEnabled || !_spline || _spline.Spline == null || _spline.Spline.Count < 2) return;
+            if (!isActiveAndEnabled || !HasPath) return;
             Vector3[] points;
             CliffWallKnot[] shapes = null;
             int[] sections = null;
@@ -474,6 +474,9 @@ namespace LoogaSoft.Terrain.Geology
 
         bool ILiveWork.HasPendingWork => !Application.isPlaying && (_buildQueued || _style == CliffWallStyle.Kit &&
             (_kitBuild != null || _groundRead != null || _groundChange >= 0.0));
+
+        // A wall without a path has no rock to build.
+        private bool HasPath => _spline && _spline.Spline != null && _spline.Spline.Count >= 2;
 
         private bool GroundIsComplete => _loadWait.Done && TerrainBaseHeights.AreSettled;
 
@@ -736,7 +739,7 @@ namespace LoogaSoft.Terrain.Geology
             {
                 StartKitBuild();
             }
-            else if (_loadWait.Done && TerrainBaseHeights.CheckSettled())
+            else if (!HasPath || _loadWait.Done && TerrainBaseHeights.CheckSettled())
             {
                 Rebuild();
             }

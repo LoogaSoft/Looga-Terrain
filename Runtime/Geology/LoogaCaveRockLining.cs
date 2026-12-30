@@ -107,6 +107,10 @@ namespace LoogaSoft.Terrain.Geology
             UnityEditor.EditorApplication.update -= EditorTick;
             TerrainCallbacks.heightmapChanged -= OnHeightmapChanged;
             LiveWork.Remove(this);
+            if (GeneratedReloadHandover.Unloading && _output != null && !((ILiveWork)this).HasPendingWork)
+            {
+                GeneratedReloadHandover.StoreCheckedGround(ReloadKey, _groundHash);
+            }
             CancelBuild();
             ReleaseGroundRead();
 #endif
@@ -196,6 +200,8 @@ namespace LoogaSoft.Terrain.Geology
         bool ILiveWork.HasPendingWork => !Application.isPlaying && (_queued || _build != null ||
             _groundRead != null || _groundChange >= 0.0);
 
+        private string ReloadKey => "LoogaSoft.Terrain.CaveRockLining." + GetEntityId();
+
         private Hash128 CacheKey()
         {
             Hash128 hash = RockKitOutput.PrefabHash(_rocks.Pieces);
@@ -254,8 +260,11 @@ namespace LoogaSoft.Terrain.Geology
             {
                 _builtKey = key;
                 _queued = false;
-                // The stamps can change the ground after a scene load.
-                _groundChange = UnityEditor.EditorApplication.timeSinceStartup;
+                // The stamps can change the ground after a scene load. A script reload does not change it.
+                if (!GeneratedReloadHandover.TakeCheckedGround(this, ReloadKey, _groundHash))
+                {
+                    _groundChange = UnityEditor.EditorApplication.timeSinceStartup;
+                }
                 return;
             }
             // The heights are not complete during a scene load.
