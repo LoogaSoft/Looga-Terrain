@@ -34,8 +34,8 @@ namespace LoogaSoft.Terrain
                 .ForPlayers().WithProjectLevel(FindWaterReflections));
             LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.ocean-waves", LoogaQualityGroup.Effects, "Ocean Waves",
                 "How finely the waves of the sea are calculated. The large waves are the same for all players.\n" +
-                "Low: 256 points along each side of a wave tile, without the smallest ripples.\nMedium: up to 512.\nHigh: the project setting.",
-                new[] { "Low", "Medium", "High" }, new[] { 0, 2 }, SetOceanWaves).ForPlayers().WithProjectLevel(FindOceanWaves));
+                "Low: 256 points along each side of a wave tile, without the smallest ripples.\nMedium: 512.\nHigh: 1024 (much slower).",
+                new[] { "Low", "Medium", "High" }, new[] { 0, 1 }, SetOceanWaves).ForPlayers().WithProjectLevel(FindOceanWaves));
             LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.small-object-distance", LoogaDeveloperTopics.PlantsAndRocks,
                 "Small Object Distance",
                 "How far away grass, small plants and small objects draw. Trees, rocks and other objects without a view distance do " +
@@ -69,7 +69,7 @@ namespace LoogaSoft.Terrain
         private static int FindOceanWaves()
         {
             var ocean = Object.FindAnyObjectByType<LoogaOceanWaves>();
-            return ocean == null ? 2 : ocean.OwnResolution switch
+            return ocean == null ? 1 : ocean.OwnResolution switch
             {
                 LoogaOceanWaves.Resolution.Texels256 => 0,
                 LoogaOceanWaves.Resolution.Texels512 => 1,
@@ -79,8 +79,9 @@ namespace LoogaSoft.Terrain
 
         private static void SetOceanWaves(int level)
         {
-            LoogaOceanWaves.MaximumResolution = level switch
+            LoogaOceanWaves.ResolutionOverride = level switch
             {
+                < 0 => null,
                 0 => LoogaOceanWaves.Resolution.Texels256,
                 1 => LoogaOceanWaves.Resolution.Texels512,
                 _ => LoogaOceanWaves.Resolution.Texels1024

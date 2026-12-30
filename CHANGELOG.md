@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Changed: Ocean Waves gives the exact resolution (Low 256, Medium 512, High 1024), also above the setting of the component
+  (`LoogaOceanWaves.ResolutionOverride`, before `MaximumResolution`). The best quality uses 512, the default of the component.
+- Changed: with a Start Quality in the quality table (Looga Graphics Pro), Screen Space Reflections of the water feature and Resolution of the
+  ocean are read-only, because the table sets them.
 - Changed: the ground texture arrays follow the graphics option Texture Detail (Looga Graphics Pro). The array builder puts them into the mipmap
   limit group "Looga Surfaces". Arrays of an earlier build join with the next build. Built rocks and array reads do not depend on the option.
 - Changed: Grass And Small Plants, Water Reflections and Ocean Waves are settings for players in the Graphics Options window

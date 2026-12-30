@@ -113,6 +113,7 @@ namespace LoogaSoft.Terrain.Water
 
         [Header("Screen-Space Reflections")]
         [Tooltip("Off = the water reflects only the reflection probes and the sky.")]
+        [GraphicsOptionField("looga.water-reflections")]
         [SerializeField] private bool _screenSpaceReflections = true;
         [Tooltip("Maximum trace steps for each water pixel. More steps find more far hits and cost more.")]
         [SerializeField, Range(8, 128)] private int _maximumSteps = 32;

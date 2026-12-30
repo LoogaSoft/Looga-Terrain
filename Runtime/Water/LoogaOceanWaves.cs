@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using LoogaSoft.Instancing;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Profiling;
@@ -116,6 +117,7 @@ namespace LoogaSoft.Terrain.Water
 
         [Header("Waves")]
         [Tooltip("Texels along each side of a cascade tile. More texels give sharper small waves and cost more.")]
+        [GraphicsOptionField("looga.ocean-waves")]
         [SerializeField] private Resolution _resolution = Resolution.Texels512;
         [Tooltip("Up to four wave cascades. Each cascade holds every wave that its tile resolves.")]
         [SerializeField] private OceanCascade[] _cascades =
@@ -239,12 +241,12 @@ namespace LoogaSoft.Terrain.Water
         public static bool PauseWhenHidden { get; set; } = true;
 
         /// <summary>
-        /// The largest number of texels along each side of a cascade tile in this session. A lower number than the setting of the
-        /// component makes the simulation faster and smaller in memory. The waves stay the same, but the short ones are missing.
+        /// The number of texels along each side of a cascade tile in this session. Null: the setting of the component. A lower number
+        /// makes the simulation faster and smaller in memory. The waves stay the same, but the short ones are missing.
         /// </summary>
-        public static Resolution MaximumResolution { get; set; } = Resolution.Texels1024;
+        public static Resolution? ResolutionOverride { get; set; }
 
-        /// <summary>The setting of the component, without the limit of <see cref="MaximumResolution"/>.</summary>
+        /// <summary>The setting of the component, without <see cref="ResolutionOverride"/>.</summary>
         public Resolution OwnResolution => _resolution;
 
         /// <summary>True while no camera sees the ocean and its simulation is stopped.</summary>
@@ -254,7 +256,7 @@ namespace LoogaSoft.Terrain.Water
         public RenderTexture Foam => _foam;
         public IReadOnlyList<OceanCascade> Cascades => _cascades;
 
-        private int Size => Mathf.Min((int)_resolution, (int)MaximumResolution);
+        private int Size => (int)(ResolutionOverride ?? _resolution);
         private int CascadeCount => Mathf.Clamp(_cascades?.Length ?? 0, 0, MaxCascades);
 
         private void OnEnable()
