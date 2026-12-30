@@ -14,13 +14,17 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             string[] movedFrom)
         {
             List<Texture> textures = null;
+            HashSet<string> sources = null;
             foreach (string path in imported)
             {
-                // A stamp holds its textures, so a texture that is not loaded has no stamp, except a stamp source that
-                // LoogaStampSourceResidency unloaded after its stamps settled. A load of every imported texture used much
-                // memory on a project-wide import.
-                if (!AssetDatabase.IsMainAssetAtPathLoaded(path) && !LoogaStampSourceResidency.IsReleased(path)) continue;
                 if (!typeof(Texture).IsAssignableFrom(AssetDatabase.GetMainAssetTypeAtPath(path))) continue;
+                // A stamp does not keep its texture loaded, so a texture that is not loaded can still have a stamp. A load
+                // of every imported texture used much memory on a project-wide import.
+                if (!AssetDatabase.IsMainAssetAtPathLoaded(path))
+                {
+                    sources ??= LoogaStampSourceResidency.SourcePaths();
+                    if (!sources.Contains(path)) continue;
+                }
                 var texture = AssetDatabase.LoadAssetAtPath<Texture>(path);
                 if (!texture) continue;
                 textures ??= new List<Texture>();

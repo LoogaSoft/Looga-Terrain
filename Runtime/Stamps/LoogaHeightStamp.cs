@@ -34,7 +34,8 @@ namespace LoogaSoft.Terrain.Stamps
         [Tooltip("Override = stamp height. Max and Min keep the higher or lower height. Add adds the stamp height.")]
         [SerializeField] private HeightCombineMode _mode = HeightCombineMode.Max;
         [Tooltip("Height texture, 0 = bottom and 1 = top of the stamp. Empty gives a flat plane at the stamp position.")]
-        [SerializeField] private Texture2D _texture;
+        [SerializeField] private LazyLoadReference<Texture2D> _texture;
+        [System.NonSerialized] private Texture2D _unsavedTexture;
         [Tooltip("Mip level of the texture samples. Fractions blend two levels. Textures without mipmaps ignore it.")]
         [SerializeField, Range(0f, 6f)] private float _mipBias;
         [Tooltip("Exponent on the texture sample. 1 = unchanged.")]
@@ -53,7 +54,14 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField, Range(0.1f, 4f)] private float _sinkDepth = 1.2f;
 
         public HeightCombineMode Mode => _mode;
-        public Texture2D Texture => _texture;
+        /// <summary>The height texture. The first read loads it in the editor.</summary>
+        public Texture2D Texture => StampTexture.Read(_texture, _unsavedTexture);
+
+        /// <summary>True when the stamp has an existing height texture. It does not load the texture.</summary>
+        public bool HasTexture => StampTexture.IsSet(_texture, _unsavedTexture);
+
+        /// <summary>The entity ID of the height texture. It does not load the texture.</summary>
+        internal EntityId TextureId => StampTexture.IdOf(_texture, _unsavedTexture);
         public float MipBias => _mipBias;
         public float Power => _power;
         public Vector2 Tilt => _tilt;
@@ -67,7 +75,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Height texture of the evaluation: from a texture source or from this stamp.</summary>
         internal Texture EvaluatedTexture => TryGetSource(out LoogaStampTextureSource source) && source.HeightTexture
             ? source.HeightTexture
-            : _texture;
+            : Texture;
 
         /// <summary>Falloff texture that the evaluation uses: from a source or the falloff settings.</summary>
         internal Texture EvaluatedFalloffTexture => LoogaStampTextureSource.FalloffTextureOf(this, _falloff);
@@ -76,7 +84,7 @@ namespace LoogaSoft.Terrain.Stamps
         public void SetHeight(HeightCombineMode mode, Texture2D texture, float mipBias, float power, Vector2 tilt)
         {
             _mode = mode;
-            _texture = texture;
+            StampTexture.Write(texture, out _texture, out _unsavedTexture);
             _mipBias = mipBias;
             _power = power;
             _tilt = tilt;

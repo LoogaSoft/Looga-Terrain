@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Changed: the textures of the stamps (height, falloff, weight noise) load at the first use in the editor, not with the scene. Each script
+  reload read them all from disk, and nothing used them. `HasTexture` tells if a stamp has a texture without a load. Kubera World: 138
+  textures and 4.3 GB less in each script reload, with the same terrain. The saved scenes do not change.
+- Changed: the first load of the vegetation in the Scene view preview takes up to 200 ms in one editor frame, before 8 ms. After a script
+  reload, 0.3 s of work took 5 s. Loaded terrains keep the limit of 8 ms.
 - Changed: a water body keeps its shore waves and plunge waves over a script reload (`LoogaWaterBody`), as it keeps its mesh and its shore.
   It built them again after each reload. Kubera World: 0.8 s less for each script reload, with the same textures.
 - Changed: the stamp world reads the waiting height stamps only once for each editor update, also when many rocks and roads ask

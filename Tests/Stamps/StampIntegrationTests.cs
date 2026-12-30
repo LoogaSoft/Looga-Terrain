@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using LoogaSoft.Terrain.Stamps.Editor;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -122,6 +123,50 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             other.Falloff.SetTexture(_texture, 0, new Vector2(1f, 0f), 0f, 1f, Vector2.zero);
             Assert.That(LoogaStampWorldUpdater.UsesChangedTexture(other, changed), Is.True, "Falloff texture");
             Assert.That(LoogaStampWorldUpdater.UsesChangedTexture(user, new HashSet<Texture>()), Is.False, "Empty set");
+        }
+
+        // A stamp texture must load only when a stamp evaluates. Checks that look at the reference must not load it.
+        [Test]
+        public void ChecksDoNotLoadTheTextureOfAStamp()
+        {
+            const string path = "Assets/StampTextureLoadTest.asset";
+            AssetDatabase.CreateAsset(new Texture2D(4, 4), path);
+            try
+            {
+                var asset = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+                EntityId id = asset.GetEntityId();
+                LoogaHeightStamp stamp = AddHeightStamp(asset);
+                stamp.Falloff.SetTexture(asset, 0, new Vector2(1f, 0f), 0f, 1f, Vector2.zero);
+                using (var serialized = new SerializedObject(stamp))
+                {
+                    Assert.That(serialized.FindProperty("_texture").objectReferenceValue, Is.SameAs(asset));
+                }
+                Resources.UnloadAsset(asset);
+                Assert.That(IsLoaded(id), Is.False, "Unloaded");
+
+                Assert.That(stamp.HasTexture, Is.True);
+                Assert.That(stamp.Falloff.HasTexture, Is.True);
+                Assert.That(stamp.TextureId, Is.EqualTo(id));
+                Assert.That(LoogaStampWorldUpdater.UsesChangedTexture(stamp, new HashSet<Texture> { _texture }), Is.False);
+                Assert.That(LoogaStampSourceResidency.SourcePaths(), Does.Contain(path));
+                Assert.That(IsLoaded(id), Is.False, "After the checks");
+
+                Assert.That(stamp.Texture, Is.Not.Null);
+                Assert.That(IsLoaded(id), Is.True, "After the read");
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        private static bool IsLoaded(EntityId id)
+        {
+            foreach (Texture2D texture in Resources.FindObjectsOfTypeAll<Texture2D>())
+            {
+                if (texture.GetEntityId() == id) return true;
+            }
+            return false;
         }
 
         // A flat Override stamp at 20 m over all tiles, or a texture stamp when a texture is given.

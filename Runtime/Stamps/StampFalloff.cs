@@ -65,7 +65,8 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private FalloffEasing _easing = FalloffEasing.Linear;
 
         [Header("Texture")]
-        [SerializeField] private Texture2D _texture;
+        [SerializeField] private LazyLoadReference<Texture2D> _texture;
+        [NonSerialized] private Texture2D _unsavedTexture;
         [SerializeField, Range(0, 3)] private int _textureChannel;
         [Tooltip("Weight = sample * x + sample * y.")]
         [SerializeField] private Vector2 _textureAmplitudeBalance = new Vector2(1f, 0f);
@@ -113,7 +114,14 @@ namespace LoogaSoft.Terrain.Stamps
         public FalloffShape Shape => _shape;
         public Vector2 Range => _range;
         public FalloffEasing Easing => _easing;
-        public Texture2D Texture => _texture;
+        /// <summary>The falloff texture. The first read loads it in the editor.</summary>
+        public Texture2D Texture => StampTexture.Read(_texture, _unsavedTexture);
+
+        /// <summary>True when the falloff has an existing texture. It does not load the texture.</summary>
+        public bool HasTexture => StampTexture.IsSet(_texture, _unsavedTexture);
+
+        /// <summary>The entity ID of the falloff texture. It does not load the texture.</summary>
+        internal EntityId TextureId => StampTexture.IdOf(_texture, _unsavedTexture);
         public int TextureChannel => _textureChannel;
         public Vector2 TextureAmplitudeBalance => _textureAmplitudeBalance;
         public float TextureRotation => _textureRotation;
@@ -147,7 +155,7 @@ namespace LoogaSoft.Terrain.Stamps
         public void SetTexture(Texture2D texture, int channel, Vector2 amplitudeBalance, float rotation, float scale,
             Vector2 offset)
         {
-            _texture = texture;
+            StampTexture.Write(texture, out _texture, out _unsavedTexture);
             _textureChannel = Mathf.Clamp(channel, 0, 3);
             _textureAmplitudeBalance = amplitudeBalance;
             _textureRotation = rotation;

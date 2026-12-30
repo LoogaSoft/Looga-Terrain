@@ -40,6 +40,10 @@ namespace LoogaSoft.Terrain.Editor
         private static readonly Dictionary<EntityId, bool> HiddenFoliage = new();
         private const string HiddenFoliageKey = "LoogaSoft.Terrain.VegetationPreview.HiddenFoliage";
         private const double NearLimit = 1e6;
+        // Time for one tick. Loaded terrains only follow the camera. The first load of a terrain gets more time: it ran
+        // in steps of 8 ms, one for each editor frame, so 0.3 s of work took 5 s after a script reload.
+        private const double TickMilliseconds = 8;
+        private const double FirstLoadMilliseconds = 200;
         private static double _nextDiscovery;
         private static double _nextUpdate;
         private static double _resumeAfter;
@@ -232,16 +236,35 @@ namespace LoogaSoft.Terrain.Editor
                 provider.BeginEditorPreview(_observers);
                 // After the start, because a start releases the terrain.
                 AdoptHiddenFoliage(provider);
-                provider.ProcessChanges();
+                bool loading = ProcessProvider(provider);
                 LastUpdate[provider] = now;
                 RecordDataVersion(provider);
                 repaint |= ready != provider.IsRendering || count != provider.InstanceCount;
-                if (Watch.Elapsed.TotalMilliseconds >= 8) break;
+                if (Watch.Elapsed.TotalMilliseconds >= (loading ? FirstLoadMilliseconds : TickMilliseconds)) break;
             }
             _error = null;
             if (repaint)
             {
                 SceneView.RepaintAll();
+            }
+        }
+
+        // Updates one terrain. A terrain that Looga does not draw yet repeats its update until it draws, makes no progress
+        // or uses up the time. Returns true when the first load of the terrain made progress.
+        private static bool ProcessProvider(TerrainVegetationProvider provider)
+        {
+            bool firstLoad = !provider.IsRendering;
+            bool progress = false;
+            while (true)
+            {
+                int instances = provider.InstanceCount;
+                int missing = provider.LastMissingRequiredCells;
+                provider.ProcessChanges();
+                if (!firstLoad) return false;
+                if (provider.IsRendering) return true;
+                if (instances == provider.InstanceCount && missing == provider.LastMissingRequiredCells) return progress;
+                progress = true;
+                if (Watch.Elapsed.TotalMilliseconds >= FirstLoadMilliseconds) return true;
             }
         }
 

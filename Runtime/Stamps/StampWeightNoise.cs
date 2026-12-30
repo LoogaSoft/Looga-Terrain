@@ -31,7 +31,8 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private float _balance;
 
         [Header("Texture")]
-        [SerializeField] private Texture2D _texture;
+        [SerializeField] private LazyLoadReference<Texture2D> _texture;
+        [NonSerialized] private Texture2D _unsavedTexture;
         [Tooltip("x, y scale and z, w offset of the texture UV.")]
         [SerializeField] private Vector4 _textureScaleOffset = new Vector4(1f, 1f, 0f, 0f);
         [SerializeField, Range(0, 3)] private int _textureChannel;
@@ -46,7 +47,14 @@ namespace LoogaSoft.Terrain.Stamps
         public float Amplitude => _amplitude;
         public float Offset => _offset;
         public float Balance => _balance;
-        public Texture2D Texture => _texture;
+        /// <summary>The noise texture. The first read loads it in the editor.</summary>
+        public Texture2D Texture => StampTexture.Read(_texture, _unsavedTexture);
+
+        /// <summary>True when the noise has an existing texture. It does not load the texture.</summary>
+        public bool HasTexture => StampTexture.IsSet(_texture, _unsavedTexture);
+
+        /// <summary>The entity ID of the noise texture. It does not load the texture.</summary>
+        internal EntityId TextureId => StampTexture.IdOf(_texture, _unsavedTexture);
         public Vector4 TextureScaleOffset => _textureScaleOffset;
         public int TextureChannel => _textureChannel;
         public StampNoiseOperation Operation => _operation;
@@ -67,7 +75,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         public void SetTexture(Texture2D texture, Vector4 scaleOffset, int channel)
         {
-            _texture = texture;
+            StampTexture.Write(texture, out _texture, out _unsavedTexture);
             _textureScaleOffset = scaleOffset;
             _textureChannel = Mathf.Clamp(channel, 0, 3);
         }

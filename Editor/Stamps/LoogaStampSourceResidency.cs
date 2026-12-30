@@ -6,9 +6,9 @@ using UnityEngine;
 namespace LoogaSoft.Terrain.Stamps.Editor
 {
     /// <summary>
-    /// Keeps the source textures of the stamps in memory only while the stamps evaluate. A scene keeps every texture
-    /// that its stamps reference loaded, on the CPU and the GPU, although the stamps read them only when they evaluate.
-    /// When all Looga work settles (<see cref="LoogaActivity"/>: the load settles, or the pending work ends), this
+    /// Keeps the source textures of the stamps in memory only while the stamps evaluate. The first read loads a texture on
+    /// the CPU and the GPU (<see cref="StampTexture"/>), and it would stay, although the stamps read it only when they
+    /// evaluate. When all Looga work settles (<see cref="LoogaActivity"/>: the load settles, or the pending work ends), this
     /// unloads the height, falloff and weight noise textures of the stamps of the enabled stamp worlds. The next read of
     /// such a texture (a property, a GPU bind) loads it again from disk, so an evaluation gets its sources back; the next
     /// settle unloads them again. Textures that a loaded material uses stay: they draw every frame.
@@ -16,8 +16,6 @@ namespace LoogaSoft.Terrain.Stamps.Editor
     [InitializeOnLoad]
     internal static class LoogaStampSourceResidency
     {
-        // Asset paths of the textures that this class unloaded. LoogaStampTextureWatcher reports their reimports too.
-        private static readonly HashSet<string> s_ReleasedPaths = new();
         private static bool s_Busy = true;
 
         static LoogaStampSourceResidency()
@@ -29,12 +27,6 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         /// <summary>The textures that the last release unloaded.</summary>
         internal static int LastReleasedCount { get; private set; }
 
-        /// <summary>True when this class unloaded the texture at the asset path.</summary>
-        internal static bool IsReleased(string path)
-        {
-            return s_ReleasedPaths.Contains(path);
-        }
-
         // Work that ends after the load (a stamp edit, a rebuild) leaves its sources loaded: release them once it ends.
         private static void OnActivityChanged()
         {
@@ -43,36 +35,37 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             s_Busy = busy;
         }
 
+        /// <summary>
+        /// The asset paths of the textures that the stamps of the enabled stamp worlds use. It loads no texture.
+        /// </summary>
+        internal static HashSet<string> SourcePaths()
+        {
+            var paths = new HashSet<string>();
+            foreach (EntityId id in SourceIds())
+            {
+                paths.Add(AssetDatabase.GetAssetPath(id));
+            }
+            return paths;
+        }
+
         /// <summary>Unloads the stamp source textures. Returns the number of textures that it unloaded.</summary>
         internal static int Release()
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) return 0;
 
-            var sources = new HashSet<Texture>();
-            var components = new List<Component>();
-            foreach (LoogaStampWorld world in LoogaStampWorld.Enabled)
-            {
-                if (!world) continue;
-                world.GetComponentsInChildren(true, components);
-                foreach (Component component in components) AddSources(component, sources);
-            }
+            HashSet<EntityId> sources = SourceIds();
             if (sources.Count == 0) return 0;
 
             HashSet<Texture> drawn = MaterialTextures();
-            // The checks use instance ids only: a property read or a native call on a released texture loads it again.
-            var loaded = new HashSet<EntityId>();
-            foreach (Texture texture in Resources.FindObjectsOfTypeAll<Texture>()) loaded.Add(texture.GetEntityId());
             int released = 0;
-            foreach (Texture texture in sources)
+            foreach (Texture texture in Resources.FindObjectsOfTypeAll<Texture>())
             {
                 EntityId id = texture.GetEntityId();
-                if (!loaded.Contains(id) || drawn.Contains(texture)) continue;
+                if (!sources.Contains(id) || drawn.Contains(texture)) continue;
 
                 // Only textures from asset files reload on their next read.
-                string path = AssetDatabase.GetAssetPath(id);
-                if (string.IsNullOrEmpty(path)) continue;
+                if (string.IsNullOrEmpty(AssetDatabase.GetAssetPath(id))) continue;
 
-                s_ReleasedPaths.Add(path);
                 Resources.UnloadAsset(texture);
                 released++;
             }
@@ -80,12 +73,26 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             return released;
         }
 
-        private static void AddSources(Component component, HashSet<Texture> sources)
+        // The IDs of the source textures. A read of the texture of a stamp would load it.
+        private static HashSet<EntityId> SourceIds()
+        {
+            var sources = new HashSet<EntityId>();
+            var components = new List<Component>();
+            foreach (LoogaStampWorld world in LoogaStampWorld.Enabled)
+            {
+                if (!world) continue;
+                world.GetComponentsInChildren(true, components);
+                foreach (Component component in components) AddSources(component, sources);
+            }
+            return sources;
+        }
+
+        private static void AddSources(Component component, HashSet<EntityId> sources)
         {
             switch (component)
             {
                 case LoogaHeightStamp height:
-                    Add(sources, height.Texture);
+                    if (height.HasTexture) sources.Add(height.TextureId);
                     Add(sources, height.Falloff);
                     break;
                 case LoogaTextureStamp texture:
@@ -109,19 +116,14 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             }
         }
 
-        private static void Add(HashSet<Texture> sources, Texture texture)
+        private static void Add(HashSet<EntityId> sources, StampFalloff falloff)
         {
-            if (texture) sources.Add(texture);
+            if (falloff != null && falloff.HasTexture) sources.Add(falloff.TextureId);
         }
 
-        private static void Add(HashSet<Texture> sources, StampFalloff falloff)
+        private static void Add(HashSet<EntityId> sources, StampWeightNoise noise)
         {
-            if (falloff != null) Add(sources, falloff.Texture);
-        }
-
-        private static void Add(HashSet<Texture> sources, StampWeightNoise noise)
-        {
-            if (noise != null) Add(sources, noise.Texture);
+            if (noise != null && noise.HasTexture) sources.Add(noise.TextureId);
         }
 
         // The textures of the loaded materials.

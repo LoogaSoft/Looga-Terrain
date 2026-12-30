@@ -161,9 +161,9 @@ namespace LoogaSoft.Terrain.Stamps
         internal static bool Waits(Component stamp)
         {
             if (!TryGetActive(stamp, out LoogaStampTextureSource source)) return false;
-            if (stamp is LoogaHeightStamp height && !height.Texture && !source._heightTexture) return true;
+            if (stamp is LoogaHeightStamp height && !height.HasTexture && !source._heightTexture) return true;
             StampFalloff falloff = FalloffOf(stamp);
-            if (falloff != null && falloff.Shape == FalloffShape.Texture && !falloff.Texture && !source._falloffTexture)
+            if (falloff != null && falloff.Shape == FalloffShape.Texture && !falloff.HasTexture && !source._falloffTexture)
             {
                 return true;
             }
@@ -186,14 +186,14 @@ namespace LoogaSoft.Terrain.Stamps
         private static bool UsesSerializedTexture(Component stamp)
         {
             StampFalloff falloff = FalloffOf(stamp);
-            if (falloff != null && falloff.Shape == FalloffShape.Texture && falloff.Texture) return true;
+            if (falloff != null && falloff.Shape == FalloffShape.Texture && falloff.HasTexture) return true;
             (StampWeightNoise first, StampWeightNoise second) = NoisesOf(stamp);
             return UsesSerializedNoise(first) || UsesSerializedNoise(second);
         }
 
         private static bool UsesSerializedNoise(StampWeightNoise noise)
         {
-            return noise != null && noise.Type == StampNoiseType.Texture && noise.Texture;
+            return noise != null && noise.Type == StampNoiseType.Texture && noise.HasTexture;
         }
 
         private static StampFalloff FalloffOf(Component stamp)
@@ -222,7 +222,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         private static bool WaitsForNoise(StampWeightNoise noise, Texture supplied)
         {
-            return noise != null && noise.Type == StampNoiseType.Texture && !noise.Texture && !supplied;
+            return noise != null && noise.Type == StampNoiseType.Texture && !noise.HasTexture && !supplied;
         }
 
         private static bool TryGetActive(Component stamp, out LoogaStampTextureSource source)

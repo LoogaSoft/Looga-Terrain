@@ -1049,29 +1049,39 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         {
             changed ??= _changedTextures;
             if (changed.Count == 0) return false;
-            if (modifier is LoogaHeightStamp height && Contains(changed, height.Texture)) return true;
+            if (modifier is LoogaHeightStamp height && Contains(changed, height.TextureId)) return true;
             if (modifier is LoogaObjectStamp objects && (Contains(changed, objects.PoissonDisk) ||
-                Contains(changed, objects.WeightNoise.Texture) || Contains(changed, objects.Weight2Noise.Texture)))
+                Contains(changed, objects.WeightNoise.TextureId) || Contains(changed, objects.Weight2Noise.TextureId)))
             {
                 return true;
             }
-            if (modifier is LoogaDetailStamp details && (Contains(changed, details.WeightNoise.Texture) ||
-                Contains(changed, details.Weight2Noise.Texture)))
+            if (modifier is LoogaDetailStamp details && (Contains(changed, details.WeightNoise.TextureId) ||
+                Contains(changed, details.Weight2Noise.TextureId)))
             {
                 return true;
             }
-            if (modifier is LoogaClearStamp clear && (Contains(changed, clear.WeightNoise.Texture) ||
-                Contains(changed, clear.Weight2Noise.Texture)))
+            if (modifier is LoogaClearStamp clear && (Contains(changed, clear.WeightNoise.TextureId) ||
+                Contains(changed, clear.Weight2Noise.TextureId)))
             {
                 return true;
             }
             StampFalloff falloff = FalloffOf(modifier);
-            return falloff != null && Contains(changed, falloff.Texture);
+            return falloff != null && Contains(changed, falloff.TextureId);
         }
 
         private static bool Contains(ICollection<Texture> textures, Texture texture)
         {
             return texture && textures.Contains(texture);
+        }
+
+        // Compares IDs, because a read of the texture of a stamp loads it.
+        private static bool Contains(ICollection<Texture> textures, EntityId id)
+        {
+            foreach (Texture texture in textures)
+            {
+                if (texture && texture.GetEntityId() == id) return true;
+            }
+            return false;
         }
 
         private static bool Same(ModifierState a, ModifierState b)
