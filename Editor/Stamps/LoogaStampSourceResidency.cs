@@ -43,7 +43,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             var paths = new HashSet<string>();
             foreach (EntityId id in SourceIds())
             {
-                paths.Add(AssetDatabase.GetAssetPath(id));
+                string path = AssetDatabase.GetAssetPath(id);
+                if (!string.IsNullOrEmpty(path)) paths.Add(path);
             }
             return paths;
         }
@@ -73,7 +74,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             return released;
         }
 
-        // The IDs of the source textures. A read of the texture of a stamp would load it.
+        // The IDs of the source textures. A read of the texture of a stamp would load it, and a check that the texture exists
+        // would open its file (0.6 s in Kubera World). Thus the IDs can contain the empty ID and the IDs of missing textures.
         private static HashSet<EntityId> SourceIds()
         {
             var sources = new HashSet<EntityId>();
@@ -92,7 +94,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             switch (component)
             {
                 case LoogaHeightStamp height:
-                    if (height.HasTexture) sources.Add(height.TextureId);
+                    sources.Add(height.TextureId);
                     Add(sources, height.Falloff);
                     break;
                 case LoogaTextureStamp texture:
@@ -118,12 +120,12 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
         private static void Add(HashSet<EntityId> sources, StampFalloff falloff)
         {
-            if (falloff != null && falloff.HasTexture) sources.Add(falloff.TextureId);
+            if (falloff != null) sources.Add(falloff.TextureId);
         }
 
         private static void Add(HashSet<EntityId> sources, StampWeightNoise noise)
         {
-            if (noise != null && noise.HasTexture) sources.Add(noise.TextureId);
+            if (noise != null) sources.Add(noise.TextureId);
         }
 
         // The textures of the loaded materials.
