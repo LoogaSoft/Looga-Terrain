@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using LoogaSoft.Terrain.Geology;
 using Unity.Collections;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 
 namespace LoogaSoft.Terrain.Stamps
 {
@@ -69,7 +70,7 @@ namespace LoogaSoft.Terrain.Stamps
         private Rect? _changedHeights;
         private LoogaStampWorld _world;
         // Survives a script reload with the private fields, so an unchanged mask updates no terrain.
-        private Texture2D _mask;
+        private StampMask _mask;
         private TerrainHeightSampler _ground;
         private Task<byte[]> _task;
         private Rect? _refresh;
@@ -147,10 +148,10 @@ namespace LoogaSoft.Terrain.Stamps
         private void OnSceneSaved(UnityEngine.SceneManagement.Scene scene)
         {
             if (scene != gameObject.scene || !_mask || ((ILiveWork)this).HasPendingWork) return;
-            byte[] texels = _mask.GetPixelData<byte>(0).ToArray();
+            byte[] texels = _mask.Pixels.ToArray();
             string inputs = _builtKey ?? string.Empty;
-            int width = _mask.width;
-            int height = _mask.height;
+            int width = _mask.Width;
+            int height = _mask.Height;
             Vector3 position = transform.position;
             Vector3 size = transform.lossyScale;
             GeneratedMeshCache.WriteFile(FilePath, FileKey, writer =>
@@ -179,8 +180,8 @@ namespace LoogaSoft.Terrain.Stamps
                 byte[] texels = reader.ReadBytes(width * height);
                 if (texels.Length != width * height) return;
                 CreateMask(width, height);
-                Upload(texels);
-                GetComponent<LoogaStampTextureSource>().SetFalloffTexture(_mask);
+                SetTexels(texels);
+                GetComponent<LoogaStampTextureSource>().SetFalloffMask(_mask);
                 _builtKey = inputs.Length > 0 ? inputs : null;
             }
             catch (System.IO.IOException)
@@ -202,11 +203,7 @@ namespace LoogaSoft.Terrain.Stamps
         private void CreateMask(int width, int height)
         {
             if (_mask) DestroyImmediate(_mask);
-            _mask = new Texture2D(width, height, TextureFormat.R8, true, true)
-            {
-                name = "Rock ground (live)", wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear,
-                anisoLevel = 1, hideFlags = HideFlags.HideAndDontSave
-            };
+            _mask = StampMask.Create("Rock ground (live)", width, height, GraphicsFormat.R8_UNorm, mips: true);
         }
         #endregion
 
@@ -409,24 +406,23 @@ namespace LoogaSoft.Terrain.Stamps
         {
             var source = GetComponent<LoogaStampTextureSource>();
             bool moved = Place();
-            if (moved || !_mask || _mask.width != _grid.Width || _mask.height != _grid.Depth ||
-                source.FalloffTexture != _mask)
+            if (moved || !_mask || _mask.Width != _grid.Width || _mask.Height != _grid.Depth ||
+                source.FalloffSource != _mask)
             {
                 CreateMask(_grid.Width, _grid.Depth);
-                Upload(texels);
-                source.SetFalloffTexture(_mask);
+                SetTexels(texels);
+                source.SetFalloffMask(_mask);
                 return;
             }
-            if (!RockGroundMask.Changed(_mask.GetPixelData<byte>(0), texels, _grid, out Rect region)) return;
-            Upload(texels);
-            source.SetFalloffTexture(_mask, region);
+            if (!RockGroundMask.Changed(_mask.Pixels, texels, _grid, out Rect region)) return;
+            SetTexels(texels);
+            source.SetFalloffMask(_mask, region);
         }
 
-        // The texture keeps its CPU copy, because the trusted load of the stamps reads it.
-        private void Upload(byte[] texels)
+        private void SetTexels(byte[] texels)
         {
-            _mask.GetPixelData<byte>(0).CopyFrom(texels);
-            _mask.Apply(true, false);
+            _mask.Pixels.CopyFrom(texels);
+            _mask.MarkChanged();
         }
 
         #region Grid

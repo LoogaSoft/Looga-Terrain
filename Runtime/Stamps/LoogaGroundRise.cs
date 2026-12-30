@@ -91,7 +91,7 @@ namespace LoogaSoft.Terrain.Stamps
 
 #if UNITY_EDITOR
         private readonly Dictionary<RockKitOutput, RockGroundMask.Rocks> _footprints = new();
-        private readonly Dictionary<Vector2Int, Texture2D> _textures = new();
+        private readonly Dictionary<Vector2Int, StampMask> _textures = new();
         private GroundRiseMap _map = new();
         private LoogaStampWorld _world;
         private ComputeShader _compute;
@@ -167,7 +167,7 @@ namespace LoogaSoft.Terrain.Stamps
             UnityEditor.SceneManagement.EditorSceneManager.sceneSaved -= OnSceneSaved;
             Cancel();
             if (GeneratedReloadHandover.Unloading && _ready) StoreForReload();
-            foreach (Texture2D texture in _textures.Values)
+            foreach (StampMask texture in _textures.Values)
             {
                 if (texture) DestroyImmediate(texture);
             }
@@ -214,7 +214,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             var keys = new List<Vector2Int>();
             var textures = new List<ulong>();
-            foreach (KeyValuePair<Vector2Int, Texture2D> pair in _textures)
+            foreach (KeyValuePair<Vector2Int, StampMask> pair in _textures)
             {
                 keys.Add(pair.Key);
                 textures.Add(GeneratedReloadHandover.Id(pair.Value));
@@ -236,18 +236,18 @@ namespace LoogaSoft.Terrain.Stamps
             var result = new GroundRiseMap.Result();
             for (int index = 0; index < kept.Textures.Length; index++)
             {
-                var texture = GeneratedReloadHandover.Find<Texture2D>(kept.Textures[index]);
-                valid &= texture && texture.width == GroundRiseMap.Nodes && texture.isReadable;
+                var texture = GeneratedReloadHandover.Find<StampMask>(kept.Textures[index]);
+                valid &= texture && texture.Width == GroundRiseMap.Nodes;
                 if (!texture) continue;
                 _textures[kept.Keys[index]] = texture;
-                if (valid) result.Changed[kept.Keys[index]] = texture.GetPixelData<float>(0).ToArray();
+                if (valid) result.Changed[kept.Keys[index]] = texture.Pixels.Reinterpret<float>(1).ToArray();
             }
             // The rise stands on the kit rock of the cliff walls, the formations and the kit faces.
             bool sameCode = GeneratedReloadHandover.CanAdoptForTypes(nameof(LoogaCliffWall),
                 nameof(LoogaRockFormation), nameof(LoogaRockKitFace)) && GeneratedReloadHandover.SameStampCode;
             if (!valid || !sameCode && !IsApplied(result.Changed))
             {
-                foreach (Texture2D texture in _textures.Values) DestroyImmediate(texture);
+                foreach (StampMask texture in _textures.Values) DestroyImmediate(texture);
                 _textures.Clear();
                 return false;
             }
@@ -351,7 +351,7 @@ namespace LoogaSoft.Terrain.Stamps
             _compute.SetFloat(TexelSizeId, spacing);
             _compute.SetFloat(RealHeightId, tile.RealHeight);
             _compute.SetFloat(ChunkSizeId, GroundRiseMap.ChunkSize);
-            foreach (KeyValuePair<Vector2Int, Texture2D> pair in _textures)
+            foreach (KeyValuePair<Vector2Int, StampMask> pair in _textures)
             {
                 Rect chunk = GroundRiseMap.ChunkRect(pair.Key);
                 if (!pair.Value || !chunk.Overlaps(rect)) continue;
@@ -361,7 +361,7 @@ namespace LoogaSoft.Terrain.Stamps
                 last = Vector2Int.Min(last, Vector2Int.one * (size - 1));
                 Vector2Int count = last - first + Vector2Int.one;
                 if (count.x <= 0 || count.y <= 0) continue;
-                _compute.SetTexture(0, RiseId, pair.Value);
+                _compute.SetTexture(0, RiseId, pair.Value.Texture);
                 _compute.SetInts(FirstId, first.x, first.y);
                 _compute.SetInts(CountId, count.x, count.y);
                 // World XZ of target texel (0, 0) from the chunk corner.
@@ -699,7 +699,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             foreach (KeyValuePair<Vector2Int, float[]> pair in result.Changed)
             {
-                _textures.TryGetValue(pair.Key, out Texture2D texture);
+                _textures.TryGetValue(pair.Key, out StampMask texture);
                 if (pair.Value == null)
                 {
                     if (texture) DestroyImmediate(texture);
@@ -708,15 +708,12 @@ namespace LoogaSoft.Terrain.Stamps
                 }
                 if (!texture)
                 {
-                    texture = new Texture2D(GroundRiseMap.Nodes, GroundRiseMap.Nodes, GraphicsFormat.R32_SFloat,
-                        TextureCreationFlags.None)
-                    {
-                        name = "Ground rise (live)", hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Point
-                    };
+                    texture = StampMask.Create("Ground rise (live)", GroundRiseMap.Nodes, GroundRiseMap.Nodes,
+                        GraphicsFormat.R32_SFloat, FilterMode.Point);
                     _textures[pair.Key] = texture;
                 }
-                texture.SetPixelData(pair.Value, 0);
-                texture.Apply(false, false);
+                texture.Pixels.Reinterpret<float>(1).CopyFrom(pair.Value);
+                texture.MarkChanged();
             }
         }
 

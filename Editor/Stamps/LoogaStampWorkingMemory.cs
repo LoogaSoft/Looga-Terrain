@@ -13,7 +13,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
     /// <see cref="CacheIdleSeconds"/> also the caches. Without the caches, the next edit evaluates its neighbour tiles and
     /// builds its distance fields again (Kubera World: a region update of 12 s took 27 s, with a 21 s frame).
     /// The stored maps (<see cref="LoogaStampWorld.ReleaseMaps"/>) go earlier, after <see cref="MapIdleSeconds"/> without
-    /// work and without a read of a map: a file has them, and the next edit reads only the maps of its terrains.
+    /// work and without a read of a map: a file has them, and the next edit reads only the maps of its terrains. The
+    /// textures of the generated masks (<see cref="StampMask"/>) go at the same time.
     /// </remarks>
     [InitializeOnLoad]
     internal static class LoogaStampWorkingMemory
@@ -105,9 +106,10 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 s_MapsWriting = false;
                 ReleaseWrittenMaps();
             }
-            if (s_MapLoads != StampMap.LoadCount)
+            int loads = StampMap.LoadCount + StampMask.LoadCount;
+            if (s_MapLoads != loads)
             {
-                s_MapLoads = StampMap.LoadCount;
+                s_MapLoads = loads;
                 s_MapsIdleSince = EditorApplication.timeSinceStartup;
             }
             if (s_MapsIdleSince < 0.0 || EditorApplication.timeSinceStartup - s_MapsIdleSince < MapIdleSeconds ||
@@ -122,6 +124,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 // An open update without Looga work: try again later.
                 if (!world.IsIdle) s_MapsIdleSince = EditorApplication.timeSinceStartup;
             }
+            if (s_MapsIdleSince < 0.0) StampMask.ReleaseTextures();
             s_MapsWriting = StampMapWriter.IsBusy;
         }
 

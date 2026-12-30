@@ -763,14 +763,14 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
         private static string TextureNames(LoogaStampTextureSource source)
         {
-            return string.Join(", ", new[] { source.HeightTexture, source.FalloffTexture, source.WeightNoiseTexture,
-                source.Weight2NoiseTexture }.Where(texture => texture).Select(texture => texture.name));
+            return string.Join(", ", new[] { source.HeightSource, source.FalloffSource, source.WeightNoiseSource,
+                source.Weight2NoiseSource }.Where(texture => texture).Select(texture => texture.name));
         }
 
         private static bool AppendSource(ref Hash128 hash, LoogaStampTextureSource source)
         {
-            return Append(ref hash, source.HeightTexture) && Append(ref hash, source.FalloffTexture) &&
-                Append(ref hash, source.WeightNoiseTexture) && Append(ref hash, source.Weight2NoiseTexture);
+            return Append(ref hash, source.HeightSource) && Append(ref hash, source.FalloffSource) &&
+                Append(ref hash, source.WeightNoiseSource) && Append(ref hash, source.Weight2NoiseSource);
         }
 
         // The number of sources that differ from the save and the name of the first one, or empty for an old record.
@@ -803,11 +803,19 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             return part.Substring(part.LastIndexOf('|') + 1);
         }
 
-        private static bool Append(ref Hash128 hash, Texture texture)
+        private static bool Append(ref Hash128 hash, UnityEngine.Object texture)
         {
             if (!texture)
             {
                 hash.Append(0);
+                return true;
+            }
+            if (texture is StampMask mask)
+            {
+                hash.Append(mask.Width);
+                hash.Append(mask.Height);
+                hash.Append((int)mask.Format);
+                hash.Append(mask.Pixels);
                 return true;
             }
             if (texture is not Texture2D readable || !readable.isReadable) return false;

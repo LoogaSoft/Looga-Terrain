@@ -365,16 +365,16 @@ namespace LoogaSoft.Terrain.Roads.Editor
         private static bool StoreForReload()
         {
             LoogaRoadSlabs.LiveState state = _state;
-            if (state.Slabs == null || state.MaskParts == null || state.Grid == null || !state.ShoulderTexture ||
-                !state.ClearTexture || _rebuildAll) return false;
+            if (state.Slabs == null || state.MaskParts == null || state.Grid == null || !state.ShoulderMask ||
+                !state.ClearMask || _rebuildAll) return false;
             var kept = new ReloadState
             {
                 Code = CodeVersion, SlabNames = new string[state.Slabs.Count],
                 SlabSignatures = new ulong[state.Slabs.Count], PartNames = new string[state.MaskParts.Count],
                 PartShapes = new ulong[state.MaskParts.Count], PartAreas = new Rect[state.MaskParts.Count],
                 GridBox = state.Grid.Box, GridCell = state.Grid.Cell, GridWidth = state.Grid.Width,
-                GridDepth = state.Grid.Depth, Shoulder = LoogaSoft.Instancing.EntityIdValues.ToValue(state.ShoulderTexture),
-                Clear = LoogaSoft.Instancing.EntityIdValues.ToValue(state.ClearTexture), Changed = _changed,
+                GridDepth = state.Grid.Depth, Shoulder = LoogaSoft.Instancing.EntityIdValues.ToValue(state.ShoulderMask),
+                Clear = LoogaSoft.Instancing.EntityIdValues.ToValue(state.ClearMask), Changed = _changed,
                 BridgesWait = _bridgesWait, Heights = _heights ?? default
             };
             int index = 0;
@@ -396,24 +396,25 @@ namespace LoogaSoft.Terrain.Roads.Editor
             return true;
         }
 
-        // Takes the state of the last domain when the road code is the same and both mask textures still exist.
+        // Takes the state of the last domain when the road code is the same and both masks still exist.
         private static void TakeAfterReload()
         {
             string json = SessionState.GetString(ReloadKey, string.Empty);
             SessionState.EraseString(ReloadKey);
             if (json.Length == 0) return;
             var kept = JsonUtility.FromJson<ReloadState>(json);
-            var shoulder = LoogaSoft.Instancing.EntityIdValues.ToObject(kept.Shoulder) as Texture2D;
-            var clear = LoogaSoft.Instancing.EntityIdValues.ToObject(kept.Clear) as Texture2D;
+            Object keptShoulder = LoogaSoft.Instancing.EntityIdValues.ToObject(kept.Shoulder);
+            Object keptClear = LoogaSoft.Instancing.EntityIdValues.ToObject(kept.Clear);
+            var shoulder = keptShoulder as StampMask;
+            var clear = keptClear as StampMask;
             int size = kept.GridWidth * kept.GridDepth;
             bool valid = kept.Code == CodeVersion && shoulder && clear && size > 0 &&
-                shoulder.width == kept.GridWidth && shoulder.height == kept.GridDepth &&
-                clear.width == kept.GridWidth && clear.height == kept.GridDepth && shoulder.isReadable &&
-                clear.isReadable;
+                shoulder.Width == kept.GridWidth && shoulder.Height == kept.GridDepth &&
+                clear.Width == kept.GridWidth && clear.Height == kept.GridDepth;
             if (!valid)
             {
-                if (shoulder) Object.DestroyImmediate(shoulder);
-                if (clear) Object.DestroyImmediate(clear);
+                if (keptShoulder) Object.DestroyImmediate(keptShoulder);
+                if (keptClear) Object.DestroyImmediate(keptClear);
                 return;
             }
             var state = new LoogaRoadSlabs.LiveState
@@ -423,7 +424,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 {
                     Box = kept.GridBox, Cell = kept.GridCell, Width = kept.GridWidth, Depth = kept.GridDepth
                 },
-                ShoulderTexture = shoulder, ClearTexture = clear
+                ShoulderMask = shoulder, ClearMask = clear
             };
             for (int index = 0; index < kept.SlabNames.Length; index++)
             {

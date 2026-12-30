@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using LoogaSoft.Terrain.Geology;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.Splines;
 
 namespace LoogaSoft.Terrain.Stamps
@@ -44,7 +45,7 @@ namespace LoogaSoft.Terrain.Stamps
         private const double CheckInterval = 1.0;
         private const int CurveSteps = 8;
 
-        private Texture2D _result;
+        private StampMask _result;
         // Survives a script reload with the private fields, so an unchanged mask updates no terrain.
         private Hash128 _resultKey;
         private Hash128 _key;
@@ -105,7 +106,7 @@ namespace LoogaSoft.Terrain.Stamps
             // The key comes from the area curves: the outlines are built only for a new key (each build allocates).
             Hash128 key = Key();
             var source = GetComponent<LoogaStampTextureSource>();
-            if (key == _resultKey && _result && source.FalloffTexture == _result) return;
+            if (key == _resultKey && _result && source.FalloffSource == _result) return;
 
             _key = key;
             Vector2[][] protectedLines = Lines(_protectedAreas);
@@ -134,16 +135,10 @@ namespace LoogaSoft.Terrain.Stamps
                 return;
             }
             if (_result) DestroyImmediate(_result);
-            _result = new Texture2D(_mask.width, _mask.height, TextureFormat.R8, false, true)
-            {
-                name = _mask.name + " (areas)", wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear,
-                hideFlags = HideFlags.HideAndDontSave
-            };
-            // The texture keeps its CPU copy, because the trusted load of the stamps reads it.
-            _result.GetPixelData<byte>(0).CopyFrom(task.Result);
-            _result.Apply(false, false);
+            _result = StampMask.Create(_mask.name + " (areas)", _mask.width, _mask.height, GraphicsFormat.R8_UNorm);
+            _result.Pixels.CopyFrom(task.Result);
             _resultKey = _key;
-            GetComponent<LoogaStampTextureSource>().SetFalloffTexture(_result);
+            GetComponent<LoogaStampTextureSource>().SetFalloffMask(_result);
         }
 
         private Rect Box()

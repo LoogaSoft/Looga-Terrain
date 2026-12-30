@@ -7,7 +7,8 @@ namespace LoogaSoft.Terrain.Stamps
     /// height texture of a <see cref="LoogaHeightStamp"/>, the falloff texture (Texture falloff shape) of a height,
     /// texture, clear, object or detail stamp, and the two weight noise textures (Texture noise type) of an object or
     /// detail stamp. A generator can keep its results on the GPU or in memory, for example
-    /// textures that it rebuilds when its inputs change. The textures are not saved: the generator sets them again
+    /// textures that it rebuilds when its inputs change. A <see cref="StampMask"/> in place of a texture needs graphics
+    /// memory only during an evaluation. The textures are not saved: the generator sets them again
     /// after a scene load. A null texture keeps the serialized one. A stamp that has neither a serialized nor a supplied
     /// texture is left out of the evaluation until its source has one.
     /// </summary>
@@ -15,10 +16,11 @@ namespace LoogaSoft.Terrain.Stamps
     [DisallowMultipleComponent]
     public sealed class LoogaStampTextureSource : MonoBehaviour
     {
-        private Texture _heightTexture;
-        private Texture _falloffTexture;
-        private Texture _weightNoiseTexture;
-        private Texture _weight2NoiseTexture;
+        // Each one is a Texture or a StampMask.
+        private Object _heightTexture;
+        private Object _falloffTexture;
+        private Object _weightNoiseTexture;
+        private Object _weight2NoiseTexture;
         private Rect? _changedRegion;
         // True after the owner supplied the texture. Unity keeps private fields over a script reload, but not in a scene.
         private bool _hasFalloff;
@@ -35,16 +37,28 @@ namespace LoogaSoft.Terrain.Stamps
         private bool SuppliesTexture => _heightTexture || _falloffTexture || _weightNoiseTexture || _weight2NoiseTexture;
 
         /// <summary>Height texture, 0 = bottom and 1 = top of the stamp. Null keeps the stamp texture.</summary>
-        public Texture HeightTexture => _heightTexture;
+        public Texture HeightTexture => TextureOf(_heightTexture);
 
         /// <summary>Falloff texture for the Texture falloff shape. Null keeps the falloff texture.</summary>
-        public Texture FalloffTexture => _falloffTexture;
+        public Texture FalloffTexture => TextureOf(_falloffTexture);
 
         /// <summary>Texture of the first weight noise (Texture noise type). Null keeps the noise texture.</summary>
-        public Texture WeightNoiseTexture => _weightNoiseTexture;
+        public Texture WeightNoiseTexture => TextureOf(_weightNoiseTexture);
 
         /// <summary>Texture of the second weight noise (Texture noise type). Null keeps the noise texture.</summary>
-        public Texture Weight2NoiseTexture => _weight2NoiseTexture;
+        public Texture Weight2NoiseTexture => TextureOf(_weight2NoiseTexture);
+
+        /// <summary>The supplied height: a Texture or a <see cref="StampMask"/>. The read makes no texture.</summary>
+        public Object HeightSource => _heightTexture;
+
+        /// <summary>The supplied falloff: a Texture or a <see cref="StampMask"/>. The read makes no texture.</summary>
+        public Object FalloffSource => _falloffTexture;
+
+        /// <summary>The supplied first weight noise: a Texture or a <see cref="StampMask"/>.</summary>
+        public Object WeightNoiseSource => _weightNoiseTexture;
+
+        /// <summary>The supplied second weight noise: a Texture or a <see cref="StampMask"/>.</summary>
+        public Object Weight2NoiseSource => _weight2NoiseTexture;
 
         /// <summary>
         /// Sets the textures and marks the stamp as changed, so the editor updater applies them over the whole stamp
@@ -68,10 +82,25 @@ namespace LoogaSoft.Terrain.Stamps
         /// </param>
         public void SetTextures(Texture heightTexture, Texture falloffTexture, Rect? changedRegion)
         {
-            _heightTexture = heightTexture;
-            _falloffTexture = falloffTexture;
-            _hasFalloff = falloffTexture;
-            MarkChanged(changedRegion);
+            SetSources(heightTexture, falloffTexture, changedRegion);
+        }
+
+        /// <summary>Same as <see cref="SetTextures(Texture, Texture, Rect?)"/>, with masks.</summary>
+        public void SetMasks(StampMask height, StampMask falloff, Rect? changedRegion = null)
+        {
+            SetSources(height, falloff, changedRegion);
+        }
+
+        /// <summary>
+        /// Replaces the height and the falloff with others of the same content, for example with masks after a read of the
+        /// render textures. It marks no change. Null keeps the current one.
+        /// </summary>
+        public void ReplaceSameContent(StampMask height, StampMask falloff)
+        {
+            if (height) _heightTexture = height;
+            if (!falloff) return;
+            _falloffTexture = falloff;
+            _hasFalloff = true;
         }
 
         /// <summary>
@@ -84,9 +113,13 @@ namespace LoogaSoft.Terrain.Stamps
         /// </param>
         public void SetFalloffTexture(Texture falloffTexture, Rect? changedRegion = null)
         {
-            _falloffTexture = falloffTexture;
-            _hasFalloff = falloffTexture;
-            MarkChanged(changedRegion);
+            SetFalloffSource(falloffTexture, changedRegion);
+        }
+
+        /// <summary>Same as <see cref="SetFalloffTexture"/>, with a mask.</summary>
+        public void SetFalloffMask(StampMask falloff, Rect? changedRegion = null)
+        {
+            SetFalloffSource(falloff, changedRegion);
         }
 
         /// <summary>
@@ -96,6 +129,32 @@ namespace LoogaSoft.Terrain.Stamps
         /// <param name="second">True for the second weight noise.</param>
         /// <param name="changedRegion">World XZ area where the texture changed, as for SetFalloffTexture.</param>
         public void SetWeightNoiseTexture(bool second, Texture texture, Rect? changedRegion = null)
+        {
+            SetWeightNoiseSource(second, texture, changedRegion);
+        }
+
+        /// <summary>Same as <see cref="SetWeightNoiseTexture"/>, with a mask.</summary>
+        public void SetWeightNoiseMask(bool second, StampMask mask, Rect? changedRegion = null)
+        {
+            SetWeightNoiseSource(second, mask, changedRegion);
+        }
+
+        private void SetSources(Object height, Object falloff, Rect? changedRegion)
+        {
+            _heightTexture = height;
+            _falloffTexture = falloff;
+            _hasFalloff = falloff;
+            MarkChanged(changedRegion);
+        }
+
+        private void SetFalloffSource(Object falloff, Rect? changedRegion)
+        {
+            _falloffTexture = falloff;
+            _hasFalloff = falloff;
+            MarkChanged(changedRegion);
+        }
+
+        private void SetWeightNoiseSource(bool second, Object texture, Rect? changedRegion)
         {
             if (second)
             {
@@ -140,7 +199,7 @@ namespace LoogaSoft.Terrain.Stamps
         internal static Texture FalloffTextureOf(Component stamp, StampFalloff falloff)
         {
             return TryGetActive(stamp, out LoogaStampTextureSource source) && source._falloffTexture
-                ? source._falloffTexture
+                ? source.FalloffTexture
                 : falloff.Texture;
         }
 
@@ -149,7 +208,7 @@ namespace LoogaSoft.Terrain.Stamps
         internal static Texture WeightNoiseTextureOf(Component stamp, StampWeightNoise noise, bool second)
         {
             Texture supplied = !TryGetActive(stamp, out LoogaStampTextureSource source) ? null
-                : second ? source._weight2NoiseTexture : source._weightNoiseTexture;
+                : second ? source.Weight2NoiseTexture : source.WeightNoiseTexture;
             return supplied ? supplied : noise.Texture;
         }
 
@@ -220,9 +279,14 @@ namespace LoogaSoft.Terrain.Stamps
             };
         }
 
-        private static bool WaitsForNoise(StampWeightNoise noise, Texture supplied)
+        private static bool WaitsForNoise(StampWeightNoise noise, Object supplied)
         {
             return noise != null && noise.Type == StampNoiseType.Texture && !noise.HasTexture && !supplied;
+        }
+
+        private static Texture TextureOf(Object source)
+        {
+            return source is StampMask mask ? mask ? mask.Texture : null : source as Texture;
         }
 
         private static bool TryGetActive(Component stamp, out LoogaStampTextureSource source)

@@ -73,7 +73,7 @@ namespace LoogaSoft.Terrain.Stamps
         internal bool Sinks => _falloffApply == FalloffApply.Sink && _mode != HeightCombineMode.Override;
 
         /// <summary>Height texture of the evaluation: from a texture source or from this stamp.</summary>
-        internal Texture EvaluatedTexture => TryGetSource(out LoogaStampTextureSource source) && source.HeightTexture
+        internal Texture EvaluatedTexture => TryGetSource(out LoogaStampTextureSource source) && source.HeightSource
             ? source.HeightTexture
             : Texture;
 

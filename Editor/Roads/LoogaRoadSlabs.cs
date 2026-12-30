@@ -10,6 +10,7 @@ using Unity.Collections;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.SceneManagement;
 using UnityEngine.Splines;
 using Object = UnityEngine.Object;
@@ -2278,9 +2279,9 @@ namespace LoogaSoft.Terrain.Roads.Editor
             internal Dictionary<string, ulong> Slabs;
             internal Dictionary<string, (ulong shape, Rect area)> MaskParts;
             internal MaskGrid Grid;
-            // The textures hold the only copy of the masks.
-            internal Texture2D ShoulderTexture;
-            internal Texture2D ClearTexture;
+            // They hold the only copy of the masks.
+            internal StampMask ShoulderMask;
+            internal StampMask ClearMask;
             // The work arrays of a mask fill. They are null until the first fill after a script reload.
             internal byte[] NextShoulder;
             internal byte[] NextClear;
@@ -2288,16 +2289,16 @@ namespace LoogaSoft.Terrain.Roads.Editor
 
             public void Dispose()
             {
-                if (ShoulderTexture)
+                if (ShoulderMask)
                 {
-                    Object.DestroyImmediate(ShoulderTexture);
+                    Object.DestroyImmediate(ShoulderMask);
                 }
-                if (ClearTexture)
+                if (ClearMask)
                 {
-                    Object.DestroyImmediate(ClearTexture);
+                    Object.DestroyImmediate(ClearMask);
                 }
-                ShoulderTexture = null;
-                ClearTexture = null;
+                ShoulderMask = null;
+                ClearMask = null;
             }
 
             internal void PrepareFill(int size)
@@ -2354,16 +2355,16 @@ namespace LoogaSoft.Terrain.Roads.Editor
         /// </summary>
         internal static bool AttachMasks(LoogaRoadNetwork roadNetwork, LiveState state)
         {
-            if (!state.ShoulderTexture || !state.ClearTexture) return false;
-            bool shoulder = AttachMask(roadNetwork.ShoulderStamp, state.ShoulderTexture);
-            bool clear = AttachMask(roadNetwork.ClearStamp, state.ClearTexture);
+            if (!state.ShoulderMask || !state.ClearMask) return false;
+            bool shoulder = AttachMask(roadNetwork.ShoulderStamp, state.ShoulderMask);
+            bool clear = AttachMask(roadNetwork.ClearStamp, state.ClearMask);
             return shoulder || clear;
         }
 
-        private static bool AttachMask(Component stamp, Texture2D mask)
+        private static bool AttachMask(Component stamp, StampMask mask)
         {
-            if (!stamp.TryGetComponent(out LoogaStampTextureSource source) || source.FalloffTexture == mask) return false;
-            source.SetFalloffTexture(mask);
+            if (!stamp.TryGetComponent(out LoogaStampTextureSource source) || source.FalloffSource == mask) return false;
+            source.SetFalloffMask(mask);
             return true;
         }
 
@@ -2759,7 +2760,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
             MaskGrid grid = MaskGridFor(network);
             Dictionary<string, (ulong shape, Rect area)> parts = MaskParts(network);
             List<MaskShape> shapes = MaskShapes(network);
-            if (!grid.Matches(state.Grid) || !state.ShoulderTexture || !state.ClearTexture)
+            if (!grid.Matches(state.Grid) || !state.ShoulderMask || !state.ClearMask)
             {
                 state.Dispose();
                 state.PrepareFill(grid.Width * grid.Depth);
@@ -2772,15 +2773,15 @@ namespace LoogaSoft.Terrain.Roads.Editor
                         state.NextClear);
                     WriteMaskCache(maskKey, state.NextShoulder, state.NextClear);
                 }
-                state.ShoulderTexture = CreateMask("Road shoulder (live)", grid, state.NextShoulder);
-                state.ClearTexture = CreateMask("Road clear (live)", grid, state.NextClear);
+                state.ShoulderMask = CreateMask("Road shoulder (live)", grid, state.NextShoulder);
+                state.ClearMask = CreateMask("Road clear (live)", grid, state.NextClear);
                 state.Grid = grid;
                 state.MaskParts = parts;
                 update.MasksReplaced = true;
                 bool moved = PlaceMaskStamp(shoulderStamp, stampRoot, grid.Box);
                 moved |= PlaceMaskStamp(clearStamp, stampRoot, grid.Box);
-                shoulderSource.SetFalloffTexture(state.ShoulderTexture);
-                clearSource.SetFalloffTexture(state.ClearTexture);
+                shoulderSource.SetFalloffMask(state.ShoulderMask);
+                clearSource.SetFalloffMask(state.ClearMask);
                 return moved;
             }
 
@@ -2808,8 +2809,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
 
             state.PrepareFill(grid.Width * grid.Depth);
             FillMasks(grid, shapes, cells, state.NextShoulder, state.NextClear);
-            NativeArray<byte> shoulder = state.ShoulderTexture.GetPixelData<byte>(0);
-            NativeArray<byte> clear = state.ClearTexture.GetPixelData<byte>(0);
+            NativeArray<byte> shoulder = state.ShoulderMask.Pixels;
+            NativeArray<byte> clear = state.ClearMask.Pixels;
             // Only the texels that differ count, so the stamps update the smallest area.
             int x0 = int.MaxValue, z0 = int.MaxValue, x1 = -1, z1 = -1;
             for (int z = cells.yMin; z < cells.yMax; z++)
@@ -2827,39 +2828,34 @@ namespace LoogaSoft.Terrain.Roads.Editor
             }
             if (x1 < 0) return false;
             var texels = new RectInt(x0, z0, x1 - x0 + 1, z1 - z0 + 1);
-            CopyTexels(grid, texels, state.NextShoulder, state.ShoulderTexture);
-            CopyTexels(grid, texels, state.NextClear, state.ClearTexture);
+            CopyTexels(grid, texels, state.NextShoulder, state.ShoulderMask);
+            CopyTexels(grid, texels, state.NextClear, state.ClearMask);
             Rect region = Rect.MinMaxRect(grid.Box.xMin + (x0 - MipReach) * grid.Cell, grid.Box.yMin +
                 (z0 - MipReach) * grid.Cell,
                 grid.Box.xMin + (x1 + 1 + MipReach) * grid.Cell, grid.Box.yMin + (z1 + 1 + MipReach) * grid.Cell);
             update.MaskRegion = region;
-            shoulderSource.SetFalloffTexture(state.ShoulderTexture, region);
-            clearSource.SetFalloffTexture(state.ClearTexture, region);
+            shoulderSource.SetFalloffMask(state.ShoulderMask, region);
+            clearSource.SetFalloffMask(state.ClearMask, region);
             return false;
         }
 
         // An in-memory mask with the sampling of the imported mask PNGs: linear, clamped, bilinear, box-filtered mips.
-        private static Texture2D CreateMask(string name, MaskGrid grid, byte[] texels)
+        private static StampMask CreateMask(string name, MaskGrid grid, byte[] texels)
         {
-            var texture = new Texture2D(grid.Width, grid.Depth, TextureFormat.R8, true, true)
-            {
-                name = name, wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear, anisoLevel = 1,
-                hideFlags = HideFlags.HideAndDontSave
-            };
-            texture.GetPixelData<byte>(0).CopyFrom(texels);
-            texture.Apply(true, false);
-            return texture;
+            StampMask mask = StampMask.Create(name, grid.Width, grid.Depth, GraphicsFormat.R8_UNorm, mips: true);
+            mask.Pixels.CopyFrom(texels);
+            return mask;
         }
 
-        private static void CopyTexels(MaskGrid grid, RectInt texels, byte[] source, Texture2D texture)
+        private static void CopyTexels(MaskGrid grid, RectInt texels, byte[] source, StampMask mask)
         {
-            NativeArray<byte> level = texture.GetPixelData<byte>(0);
+            NativeArray<byte> level = mask.Pixels;
             for (int z = texels.yMin; z < texels.yMax; z++)
             {
                 int start = z * grid.Width + texels.xMin;
                 NativeArray<byte>.Copy(source, start, level, start, texels.width);
             }
-            texture.Apply(true, false);
+            mask.MarkChanged();
         }
 
         /// <summary>
@@ -2909,8 +2905,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 "DIFFER") +
                 "; PNG shoulder " + PngDifference(ShoulderMaskPath, grid, shoulder) + ", PNG clear " +
                 PngDifference(ClearMaskPath, grid, clear) + "; live shoulder " + LiveDifference(state?.Grid, grid,
-                    state?.ShoulderTexture, shoulder) + ", live clear " + LiveDifference(state?.Grid, grid,
-                    state?.ClearTexture, clear) + ".");
+                    state?.ShoulderMask, shoulder) + ", live clear " + LiveDifference(state?.Grid, grid,
+                    state?.ClearMask, clear) + ".");
             return report.ToString();
         }
 
@@ -2966,11 +2962,11 @@ namespace LoogaSoft.Terrain.Roads.Editor
             }
         }
 
-        private static string LiveDifference(MaskGrid liveGrid, MaskGrid grid, Texture2D texture, byte[] texels)
+        private static string LiveDifference(MaskGrid liveGrid, MaskGrid grid, StampMask mask, byte[] texels)
         {
-            if (!texture) return "absent";
+            if (!mask) return "absent";
             if (!grid.Matches(liveGrid)) return "other grid";
-            NativeArray<byte> level = texture.GetPixelData<byte>(0);
+            NativeArray<byte> level = mask.Pixels;
             return Difference(texels, index => level[index]);
         }
 

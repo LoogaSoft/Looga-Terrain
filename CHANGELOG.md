@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: `StampMask`, a generated mask or height map in normal memory. It has a texture on the graphics card only while the stamps need it, and
+  the texture goes 20 s after the last work. `LoogaStampTextureSource` takes masks in place of textures. The road, rock ground, area and ground
+  rise masks use it. A Texture2D with a CPU copy always needs graphics memory too.
 - Changed: the stored maps of the stamp world (texture layers, weights and base heights) leave the graphics memory 20 s after the last work.
   They are in files then: the saved ones in the Library folder, changed ones in the Temp folder until the next scene save. An edit reads only
   the maps of its terrains (about 20 ms for a terrain with 2048 texels), with the same result. A scene load takes only the paths of the
