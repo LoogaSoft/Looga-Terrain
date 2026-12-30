@@ -460,6 +460,9 @@ namespace LoogaSoft.Terrain.Geology
             return prefabs;
         }
 
+        // A wall without a path has no rock to build.
+        private bool HasPath => _spline && _spline.Spline != null && _spline.Spline.Count >= 2;
+
 #if UNITY_EDITOR
         // The key of the current state, with the meshes of the prefabs and without the ground. A load takes the rocks of the
         // last build at once. A check of the ground follows when the stamps are complete.
@@ -474,9 +477,6 @@ namespace LoogaSoft.Terrain.Geology
 
         bool ILiveWork.HasPendingWork => !Application.isPlaying && (_buildQueued || _style == CliffWallStyle.Kit &&
             (_kitBuild != null || _groundRead != null || _groundChange >= 0.0));
-
-        // A wall without a path has no rock to build.
-        private bool HasPath => _spline && _spline.Spline != null && _spline.Spline.Count >= 2;
 
         private bool GroundIsComplete => _loadWait.Done && TerrainBaseHeights.AreSettled;
 

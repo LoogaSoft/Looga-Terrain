@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: a player build did not compile, because `LoogaCliffWall` used a property that only the editor had.
 - Changed: Ocean Waves gives the exact resolution (Low 256, Medium 512, High 1024), also above the setting of the component
   (`LoogaOceanWaves.ResolutionOverride`, before `MaximumResolution`). The best quality uses 512, the default of the component.
 - Changed: with a Start Quality in the quality table (Looga Graphics Pro), Screen Space Reflections of the water feature and Resolution of the
