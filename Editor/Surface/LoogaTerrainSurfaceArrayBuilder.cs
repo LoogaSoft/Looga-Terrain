@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
+using LoogaSoft.Instancing;
 using LoogaSoft.Terrain.ImageDecoding.Editor;
 using UnityEditor;
 using UnityEngine;
@@ -287,7 +288,9 @@ namespace LoogaSoft.Terrain.Surface.Editor
             try
             {
                 material.SetTexture(SourceArrayId, array);
-                material.SetVector(SliceId, new Vector4(slice, mip, 0, 0));
+                // A graphics option can keep the largest mips off the GPU.
+                int missing = array.mipmapCount - TextureStreaming.ResidentSize(array).z;
+                material.SetVector(SliceId, new Vector4(slice, Mathf.Max(0, mip - missing), 0, 0));
                 commands.SetRenderTarget(target);
                 commands.DrawProcedural(Matrix4x4.identity, material, (int)PackPass.ArraySlice, MeshTopology.Triangles, 3);
                 Graphics.ExecuteCommandBuffer(commands);
@@ -554,6 +557,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 var serialized = new SerializedObject(target);
                 serialized.FindProperty("m_IsReadable").boolValue = false;
                 serialized.ApplyModifiedPropertiesWithoutUndo();
+                SurfaceTextures.AddToGroup(target);
                 EditorUtility.SetDirty(target);
                 saved[index] = target;
             }
@@ -1083,7 +1087,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
             private float Lod(Loaded loaded)
             {
                 if (loaded == null) return 0f;
-                return Mathf.Max(0f, Mathf.Log(loaded.Texture.width / (float)_resolution, 2f));
+                return Mathf.Max(0f, Mathf.Log(TextureStreaming.ResidentSize(loaded.Texture).x / (float)_resolution, 2f));
             }
 
             private static Texture Texture(Loaded loaded, Texture fallback)

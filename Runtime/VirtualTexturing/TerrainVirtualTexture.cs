@@ -50,6 +50,12 @@ namespace LoogaSoft.Terrain
         /// frame. A change makes the caches again (the close pages take GPU memory only while this is on).
         /// </summary>
         public static bool CloseDetail { get; set; }
+        static TerrainVirtualTexture()
+        {
+            // The stored pages contain the ground textures.
+            SurfaceTextures.MipLimitChanged += () => InvalidateWorldArea(null);
+        }
+
         private static readonly int ShadeDirectlyId = Shader.PropertyToID("_LoogaVTShadeDirectly");
         private static readonly int ResidencyBiasId = Shader.PropertyToID("_LoogaVTResidencyBias");
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using LoogaSoft.Instancing;
 using Unity.Collections;
 using Unity.Mathematics;
 using UnityEngine;
@@ -1028,7 +1029,8 @@ namespace LoogaSoft.Terrain.Geology
             compute.SetFloat("_DisplaceAmount", displace.Amount);
             compute.SetFloat("_DisplaceScale", 1f / displace.TileSize);
             // The level with texels near the size of a grid cell, so the map does not alias on the grid.
-            float texel = displace.TileSize / displace.Map.width;
+            // A graphics option can keep the largest mips off the GPU. The rock must not change with it.
+            float texel = displace.TileSize / TextureStreaming.ResidentSize(displace.Map).x;
             compute.SetFloat("_DisplaceMip", Mathf.Max(Mathf.Log(cellSize / texel, 2f), 0f));
             compute.SetFloat("_DisplaceSharpness", Mathf.Max(displace.Sharpness, 1f));
             compute.SetVector("_DisplaceOffset", new Vector3(pass.Seed * 0.731f, pass.Seed * 1.379f, pass.Seed * 2.113f));

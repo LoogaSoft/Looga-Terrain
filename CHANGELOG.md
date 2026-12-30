@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Changed: the ground texture arrays follow the graphics option Texture Detail (Looga Graphics Pro). The array builder puts them into the mipmap
+  limit group "Looga Surfaces". Arrays of an earlier build join with the next build. Built rocks and array reads do not depend on the option.
 - Changed: Grass And Small Plants, Water Reflections and Ocean Waves are settings for players in the Graphics Options window
   (Looga Graphics Pro). `LoogaOceanWaves.OwnResolution` gives the setting of the component.
 - Changed: the ocean waves (`LoogaOceanWaves`) use less graphics memory, with the same waves. The spectrum keeps each wave once, not twice,
