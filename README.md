@@ -1,6 +1,6 @@
 # Looga Terrain
 
-Looga Terrain 0.1.0-preview.15 is a Unity 6.3 URP renderer prototype. It reads native TerrainData and retains native TerrainColliders.
+Looga Terrain is a terrain package for Unity 6.3 and later with URP. It reads native TerrainData and retains native TerrainColliders.
 
 The GPU selects terrain patches and writes indirect draw arguments. The renderer submits the visible surface and a separate shadow list.
 The core has no MicroSplat references. Integrations have separate assemblies with package version constraints.
@@ -20,10 +20,12 @@ Terrain patch Hi-Z uses the shared camera visibility context of Graphics Pro Ins
 
 ## Setup
 
-1. Add the package with Unity Package Manager. For local development, select this package's `package.json`.
-2. Select **GameObject > Looga > Create and Configure World**.
-3. Review the report on `LoogaWorldController`.
-4. Save the scene after the report shows the expected terrain and camera counts.
+1. Add Looga Toolkit, Looga Graphics Pro and this package with Unity Package Manager, in this order. For local development, select the
+   `package.json` of each package.
+2. Open **Window > LoogaSoft > Setup** and select **Set Up All**. This also sets up the renderer, the sky and the light.
+3. For a scene that gets its terrain later, select **Set Up** on the Terrain line after you add it. The line does the same as
+   **GameObject > Looga > Create and Configure World**.
+4. Review the report on `LoogaWorldController`, and save the scene.
 
 The controller discovers every terrain and base camera in its scene. It adds terrain surfaces, vegetation providers,
 camera support, and the shared Hi-Z renderer feature. Optional setup extensions configure installed MicroSplat
@@ -38,7 +40,8 @@ during the next camera render, and a patch count change builds their resources a
 values of the assigned assets. Neighbor tiles must keep equal patch counts, so give adjacent groups the same patch
 count.
 
-For authored scene vegetation, rocks, or repeated props, drag only their top-level static or LODGroup objects into
+Dense placed objects draw through virtual geometry by themselves (see the Virtual Geometry page of Looga Graphics Pro). For other
+authored scene vegetation, rocks, or repeated props, drag only their top-level static or LODGroup objects into
 **Scene Instance Roots**. The controller creates one shared `SceneInstanceProvider`; supported roots move to BRG and
 unsupported roots stay on native rendering with a report. Looga never scans all scene meshes or takes ownership of
 buildings, characters, transparent objects, or interactive props implicitly.

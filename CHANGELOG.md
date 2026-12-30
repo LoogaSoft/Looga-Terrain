@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New: lines for the water reflections and the terrain in the setup window of Looga Graphics Pro (Window > LoogaSoft > Setup).
 - New: the road shader draws through virtual geometry (Looga Graphics Pro), with the same look, so road slabs join by themselves. A slab with the
   terrain ground in its edge band (without Broken Edge) stays a mesh, because it has its own values. Kubera World (RTX 5080, 3840 x 2160)
   against the mesh roads: 0 to 0.7 ms more along a road and from above, up to 1.2 ms more close to a broken edge.

@@ -10,6 +10,7 @@
     "LoogaSoft.Instancing.Runtime",
     "LoogaSoft.Instancing.Universal",
     "LoogaSoft.Inspector.Editor",
+    "LoogaSoft.Setup.Editor",
     "Unity.RenderPipelines.Universal.Runtime",
     "Unity.Mathematics",
     "Unity.Splines"

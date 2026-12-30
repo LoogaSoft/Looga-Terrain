@@ -664,7 +664,7 @@ namespace LoogaSoft.Terrain.Editor
         }
 
         [MenuItem("GameObject/Looga/Create and Configure World", false, 10)]
-        private static void CreateAndConfigure()
+        internal static void CreateAndConfigure()
         {
             Scene scene = SceneManager.GetActiveScene();
             LoogaWorldController controller = null;
