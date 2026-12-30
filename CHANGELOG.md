@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New: the road shader draws through virtual geometry (Looga Graphics Pro), with the same look, so road slabs join by themselves. A slab with the
+  terrain ground in its edge band (without Broken Edge) stays a mesh, because it has its own values. Kubera World (RTX 5080, 3840 x 2160)
+  against the mesh roads: 0 to 0.7 ms more along a road and from above, up to 1.2 ms more close to a broken edge.
+- Changed: a road network gives a slab its terrain values only when the material uses them.
 - Fixed: a player build did not compile, because `LoogaCliffWall` used a property that only the editor had.
 - Changed: Ocean Waves gives the exact resolution (Low 256, Medium 512, High 1024), also above the setting of the component
   (`LoogaOceanWaves.ResolutionOverride`, before `MaximumResolution`). The best quality uses 512, the default of the component.

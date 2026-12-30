@@ -90,6 +90,8 @@ namespace LoogaSoft.Terrain.Roads
         // The terrain ground block of each terrain, shared by the slab submeshes on it.
         private readonly Dictionary<UnityEngine.Terrain, MaterialPropertyBlock> _groundBlocks = new();
         private MaterialPropertyBlock _noGround;
+        // Whether the slab material showed the terrain ground at the last ApplyGround.
+        private bool _groundUsed;
 
         #region Terrain Ground
         private void OnEnable()
@@ -114,6 +116,7 @@ namespace LoogaSoft.Terrain.Roads
                     _groundPending = true;
                     break;
                 }
+                if (_slabMaterial && UsesGround(_slabMaterial) != _groundUsed) _groundPending = true;
             }
             if (_groundPending) ApplyGround();
         }
@@ -130,6 +133,7 @@ namespace LoogaSoft.Terrain.Roads
             UnityEngine.Terrain[] terrains = GroundTerrains();
             if (terrains.Length == 0) return;
             _groundPending = false;
+            _groundUsed = _slabMaterial && UsesGround(_slabMaterial);
             _groundBlocks.Clear();
             foreach (MeshRenderer slab in _slabRoot.GetComponentsInChildren<MeshRenderer>(true))
             {
@@ -153,9 +157,16 @@ namespace LoogaSoft.Terrain.Roads
             // a material index of the slab, so the loop stops at the material count.
             bool batched = slab.isPartOfStaticBatch;
             int first = batched ? slab.subMeshStartIndex : 0;
-            int count = Mathf.Min(slab.sharedMaterials.Length, mesh.subMeshCount - first);
+            Material[] materials = slab.sharedMaterials;
+            int count = Mathf.Min(materials.Length, mesh.subMeshCount - first);
             for (int index = 0; index < count; index++)
             {
+                // Virtual geometry cannot draw a renderer with a property block, so a slab gets one only when it needs it.
+                if (!UsesGround(materials[index]))
+                {
+                    slab.SetPropertyBlock(null, index);
+                    continue;
+                }
                 Bounds bounds = mesh.GetSubMesh(first + index).bounds;
                 Vector3 center = batched ? bounds.center : slab.transform.TransformPoint(bounds.center);
                 int found = LoogaTerrainGroundBlock.FindTerrain(center, terrains);
@@ -171,6 +182,12 @@ namespace LoogaSoft.Terrain.Roads
                 }
                 slab.SetPropertyBlock(block, index);
             }
+        }
+
+        // The broken edge cuts the slab away and shows the terrain itself, so it does not read the terrain ground.
+        private static bool UsesGround(Material material)
+        {
+            return material && material.IsKeywordEnabled("_GROUND_TERRAIN") && !material.IsKeywordEnabled("_BROKEN_EDGE");
         }
 
         // The active terrains of the stamp world.

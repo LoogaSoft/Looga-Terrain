@@ -137,7 +137,10 @@ RoadEdge RoadEvaluateEdge(float4 road, half2 joins, float2 positionXZ, float3 po
     RoadEdgePixel at;
     at.positionXZ = positionXZ;
     at.place = RoadEdgePlace(road, joins);
-    at.gradient = RoadGradient(at.place, footprint);
+    at.gradient = RoadGradient(
+        ROAD_DDX(at.place, RoadEdgePlace(road + RoadVgSteps.roadDx, joins + RoadVgSteps.joinsDx) - at.place),
+        ROAD_DDY(at.place, RoadEdgePlace(road + RoadVgSteps.roadDy, joins + RoadVgSteps.joinsDy) - at.place),
+        footprint);
     at.border = 0.0;
     at.pixel = RoadPixel(footprint);
     [branch]

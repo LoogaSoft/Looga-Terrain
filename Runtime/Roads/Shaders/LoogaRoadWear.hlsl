@@ -67,11 +67,10 @@ float RoadPixel(float4 footprint)
     return max(max(abs(footprint.x) + abs(footprint.z), abs(footprint.y) + abs(footprint.w)), 1e-4);
 }
 
-// The change of a value for each meter of world X and Z, from its change across the screen.
-float2 RoadGradient(float value, float4 footprint)
+// The change of a value for each meter of world X and Z, from its change across one pixel to the right (dx) and one
+// pixel down (dy).
+float2 RoadGradient(float dx, float dy, float4 footprint)
 {
-    float dx = ddx(value);
-    float dy = ddy(value);
     float det = footprint.x * footprint.w - footprint.y * footprint.z;
     det = abs(det) > 1e-10 ? det : 1e-10;
     return float2(dx * footprint.w - dy * footprint.y, dy * footprint.x - dx * footprint.z) / det;
@@ -297,7 +296,8 @@ RoadWear RoadEvaluateWear(float4 road, half joined, float2 positionXZ, float4 fo
 
     float pixel = RoadPixel(footprint);
     // The road direction in world XZ. It comes from smooth values, so it does not flicker.
-    float2 gradient = RoadGradient(road.x, footprint);
+    float2 gradient = RoadGradient(ROAD_DDX(road.x, RoadVgSteps.roadDx.x), ROAD_DDY(road.x, RoadVgSteps.roadDy.x),
+        footprint);
     // On a road the gradient of x points right, on a pad it points inward from the rim.
     float2 inward = gradient * rsqrt(max(dot(gradient, gradient), 1e-8));
     float2 right = inward;
@@ -325,8 +325,8 @@ RoadWear RoadEvaluateWear(float4 road, half joined, float2 positionXZ, float4 fo
     // into chunks. Each chunk turns to ground at its own distance, so the border follows the chunk outlines, and a
     // narrow gap separates the loose chunks. The surface adds full ground on the outer part of the lip.
     float fromRim = edge - isRoad * RoadRimInset;
-    half wander = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, positionXZ / 8.0).b * 0.4h +
-        SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, positionXZ.yx / 30.0).b * 0.6h;
+    half wander = ROAD_SAMPLE_XZ(_NoiseMap, sampler_NoiseMap, positionXZ, 8.0).b * 0.4h +
+        ROAD_SAMPLE_ZX(_NoiseMap, sampler_NoiseMap, positionXZ.yx, 30.0).b * 0.6h;
     float border = lerp(_EdgeWidthMin, _EdgeWidth, smoothstep(0.3, 0.7, wander)) + (fine.b - 0.5) * 0.25;
     [branch]
     if (fromRim < border + _EdgeChunkSize * 2.0)
@@ -354,10 +354,12 @@ RoadWear RoadEvaluateWear(float4 road, half joined, float2 positionXZ, float4 fo
 
     // The damage: world-space noise with patches of about 12, 5 and 2 m. The samples turn against each other, so
     // their repetition does not line up. The fine noise makes the patch borders ragged.
-    float2 turnedB = mul(float2x2(0.8, -0.6, 0.6, 0.8), positionXZ);
-    float2 turnedC = mul(float2x2(0.28, 0.96, -0.96, 0.28), positionXZ);
-    half4 noiseB = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, turnedB / 21.0);
-    half4 noiseC = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, turnedC / 7.3);
+    float2x2 turnB = float2x2(0.8, -0.6, 0.6, 0.8);
+    float2x2 turnC = float2x2(0.28, 0.96, -0.96, 0.28);
+    half4 noiseB = ROAD_SAMPLE(_NoiseMap, sampler_NoiseMap, mul(turnB, positionXZ) / 21.0,
+        mul(turnB, RoadVgSteps.positionDx.xz) / 21.0, mul(turnB, RoadVgSteps.positionDy.xz) / 21.0);
+    half4 noiseC = ROAD_SAMPLE(_NoiseMap, sampler_NoiseMap, mul(turnC, positionXZ) / 7.3,
+        mul(turnC, RoadVgSteps.positionDx.xz) / 7.3, mul(turnC, RoadVgSteps.positionDy.xz) / 7.3);
     float ragged = (fine.r - 0.5) * 0.18;
     float damage = noise.r * 0.4 + noiseB.r * 0.35 + noiseC.g * 0.25 + ragged + edgeDamage;
     float damageB = noise.g * 0.35 + noiseB.g * 0.35 + noiseC.r * 0.3 - ragged + edgeDamage;

@@ -9,6 +9,7 @@
 // (LoogaRoadWear.hlsl) places tracks, dust, cracks, tar seals and repairs in the road coordinates of the slabs.
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 #include "Packages/com.loogasoft.loogagraphicspro/Includes/LoogaSkyVisibility.hlsl"
+#include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadDerivatives.hlsl"
 
 struct Attributes
 {
@@ -170,11 +171,13 @@ half3 RoadCellNormal(TEXTURE2D_PARAM(normalMap, normalSampler), float2 uv, float
 
 // A tiled detail normal map without visible repetition: three cell samples, blended so that the detail keeps its
 // strength in the middle of each triangle (the weights are divided by their length, not their sum).
-half3 RoadSampleDetailNormal(TEXTURE2D_PARAM(normalMap, normalSampler), float2 uv, RoadCells cells)
+half3 RoadSampleDetailNormal(TEXTURE2D_PARAM(normalMap, normalSampler), float2 positionXZ, float size,
+    RoadCells cells)
 {
 #if defined(_ANTI_TILING)
-    float2 uvDx = ddx(uv);
-    float2 uvDy = ddy(uv);
+    float2 uv = positionXZ / size;
+    float2 uvDx = ROAD_DDX(uv, RoadVgSteps.positionDx.xz / size);
+    float2 uvDy = ROAD_DDY(uv, RoadVgSteps.positionDy.xz / size);
     half3 weights = half3(cells.weights) * rsqrt(max(dot(cells.weights, cells.weights), 1e-4));
     half2 slope = RoadCellNormal(TEXTURE2D_ARGS(normalMap, normalSampler), uv, uvDx, uvDy, cells.rotationA,
         cells.offsetA).xy * weights.x;
@@ -184,7 +187,7 @@ half3 RoadSampleDetailNormal(TEXTURE2D_PARAM(normalMap, normalSampler), float2 u
         cells.offsetC).xy * weights.z;
     return half3(slope, sqrt(saturate(1.0h - dot(slope, slope))));
 #else
-    return UnpackNormal(SAMPLE_TEXTURE2D(normalMap, normalSampler, uv));
+    return UnpackNormal(ROAD_SAMPLE_XZ(normalMap, normalSampler, positionXZ, size));
 #endif
 }
 
@@ -208,8 +211,8 @@ void RoadSampleAsphalt(float2 positionXZ, RoadCells cells, out half3 albedo, out
     out half smoothness, out half occlusion, out half metallic)
 {
     float2 uv = positionXZ / _TextureSize;
-    float2 uvDx = ddx(uv);
-    float2 uvDy = ddy(uv);
+    float2 uvDx = ROAD_DDX(uv, RoadVgSteps.positionDx.xz / _TextureSize);
+    float2 uvDy = ROAD_DDY(uv, RoadVgSteps.positionDy.xz / _TextureSize);
     half4 color;
     half4 mask;
 #if defined(_ANTI_TILING)
@@ -234,9 +237,9 @@ void RoadSampleAsphalt(float2 positionXZ, RoadCells cells, out half3 albedo, out
     RoadAddCell(uv, rotationB, cells.offsetB, uvDx, uvDy, weights.y, normalTS, mask);
     RoadAddCell(uv, rotationC, cells.offsetC, uvDx, uvDy, weights.z, normalTS, mask);
 #else
-    color = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv);
-    normalTS = UnpackNormalScale(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, uv), _NormalStrength);
-    mask = SAMPLE_TEXTURE2D(_MaskMap, sampler_NormalMap, uv);
+    color = ROAD_SAMPLE(_BaseMap, sampler_BaseMap, uv, uvDx, uvDy);
+    normalTS = UnpackNormalScale(ROAD_SAMPLE(_NormalMap, sampler_NormalMap, uv, uvDx, uvDy), _NormalStrength);
+    mask = ROAD_SAMPLE(_MaskMap, sampler_NormalMap, uv, uvDx, uvDy);
 #endif
     albedo = color.rgb * _BaseColor.rgb;
     height = color.a;
@@ -252,7 +255,7 @@ void RoadApplyWear(TEXTURE2D_PARAM(normalMap, normalSampler), float2 positionXZ,
     half3 tint, inout half3 albedo, inout half3 normalTS, inout half smoothness, inout half occlusion)
 {
     half weight = amount * saturate(lerp(0.5h, noise, contrast));
-    half3 wear = RoadSampleDetailNormal(TEXTURE2D_ARGS(normalMap, normalSampler), positionXZ / size, cells);
+    half3 wear = RoadSampleDetailNormal(TEXTURE2D_ARGS(normalMap, normalSampler), positionXZ, size, cells);
     half slope = saturate(1.0h - wear.z) * 4.0h;
     albedo = lerp(albedo, albedo * tint * 2.0h, saturate(weight * slope));
     normalTS = lerp(normalTS, wear, saturate(normalStrength * weight));
@@ -270,7 +273,7 @@ void RoadSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     half asphaltHeight;
     RoadSampleAsphalt(positionXZ, cells, albedo, asphaltHeight, normalTS, smoothness, occlusion, metallic);
 
-    half4 noise = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, positionXZ / _NoiseSize);
+    half4 noise = ROAD_SAMPLE_XZ(_NoiseMap, sampler_NoiseMap, positionXZ, _NoiseSize);
 #if defined(_WEAR_A)
     RoadApplyWear(TEXTURE2D_ARGS(_WearNormalA, sampler_WearNormalA), positionXZ, cells, _WearSizeA, noise.r,
         _WearAmountA, _WearContrastA, _WearNormalStrengthA, _WearSmoothnessA, _WearOcclusionA, _WearTintA.rgb, albedo,
@@ -291,14 +294,13 @@ void RoadSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     if (_RepairChance > 0.0h)
 #endif
     {
-        float2 patchUV = positionXZ / _PatchSize;
-        patchColor = SAMPLE_TEXTURE2D(_PatchMap, sampler_NormalMap, patchUV);
-        patchNormal = UnpackNormal(SAMPLE_TEXTURE2D(_PatchNormal, sampler_NormalMap, patchUV));
-        patchMask = SAMPLE_TEXTURE2D(_PatchMask, sampler_NormalMap, patchUV);
+        patchColor = ROAD_SAMPLE_XZ(_PatchMap, sampler_NormalMap, positionXZ, _PatchSize);
+        patchNormal = UnpackNormal(ROAD_SAMPLE_XZ(_PatchNormal, sampler_NormalMap, positionXZ, _PatchSize));
+        patchMask = ROAD_SAMPLE_XZ(_PatchMask, sampler_NormalMap, positionXZ, _PatchSize);
     }
 #endif
 #if defined(_PATCHES)
-    half spread = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, positionXZ / _PatchSpread).g;
+    half spread = ROAD_SAMPLE_XZ(_NoiseMap, sampler_NoiseMap, positionXZ, _PatchSpread).g;
     half cover = saturate(patchColor.a * spread * _PatchAmount);
     albedo = lerp(albedo, patchColor.rgb, cover);
     normalTS = lerp(normalTS, patchNormal, cover);
@@ -308,8 +310,8 @@ void RoadSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
 #endif
 #if defined(_ROAD_WEAR)
     // Large brightness and smoothness changes over 30 to 150 m, from the blue noise channel at two sizes.
-    half macroA = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, positionXZ / 37.0).b;
-    half macroB = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, positionXZ.yx / 151.0).b;
+    half macroA = ROAD_SAMPLE_XZ(_NoiseMap, sampler_NoiseMap, positionXZ, 37.0).b;
+    half macroB = ROAD_SAMPLE_ZX(_NoiseMap, sampler_NoiseMap, positionXZ.yx, 151.0).b;
     half macro = (macroA + macroB) - 0.62h;
     albedo *= 1.0h + _MacroVariation * macro * 2.0h;
     smoothness += _MacroVariation * macro;
@@ -320,13 +322,17 @@ void RoadSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     half detail = Luminance(albedo) / max(Luminance(average), 1e-3h);
     albedo = lerp(albedo, _AgeColor.rgb * detail, age);
 
-    half4 fine = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, positionXZ / 3.0);
+    half4 fine = ROAD_SAMPLE_XZ(_NoiseMap, sampler_NoiseMap, positionXZ, 3.0);
     // The change of world XZ across one pixel to the right (xy) and one pixel up (zw). The camera-relative position has
     // no rounding steps.
-    float4 footprint = float4(ddx(input.positionRWS.xz), ddy(input.positionRWS.xz));
+    float4 footprint = float4(ROAD_DDX(input.positionRWS.xz, RoadVgSteps.positionDx.xz),
+        ROAD_DDY(input.positionRWS.xz, RoadVgSteps.positionDy.xz));
 #if defined(_BROKEN_EDGE)
     RoadEdge brokenEdge = RoadEvaluateEdge(input.road, input.joins, positionXZ, input.positionRWS, footprint);
+#if !defined(LOOGA_ROAD_VG_RESOLVE)
+    // Virtual geometry cuts the gaps in its raster (LoogaRoadVgMasked.hlsl).
     clip(brokenEdge.inside);
+#endif
     // The cracks get denser toward the broken edge.
     half edgeDamage = half(1.0 - saturate(RoadEdgePlace(input.road, input.joins) / 1.8)) * 0.07h;
 #else
@@ -398,8 +404,8 @@ void RoadSurface(Varyings input, out half3 albedo, out half3 normalWS, out half 
     // The edge band: the ground beside the road creeps onto it.
     half groundCover = 0.0h;
 #if defined(_GROUND_TERRAIN) && !defined(_BROKEN_EDGE)
-    float3 positionDx = ddx(input.positionRWS);
-    float3 positionDy = ddy(input.positionRWS);
+    float3 positionDx = ROAD_DDX(input.positionRWS, RoadVgSteps.positionDx);
+    float3 positionDy = ROAD_DDY(input.positionRWS, RoadVgSteps.positionDy);
     [branch]
     if (dust > 0.001h && _GroundLayerCount > 0.5)
     {

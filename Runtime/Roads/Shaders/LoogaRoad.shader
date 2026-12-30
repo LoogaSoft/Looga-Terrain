@@ -114,7 +114,16 @@ Shader "Looga/Road"
 
     SubShader
     {
-        Tags { "RenderPipeline"="UniversalPipeline" "RenderType"="Opaque" "Queue"="Geometry" }
+        // Virtual geometry keeps the slab as triangles at every distance (VgSolid) and stores the road coordinates in
+        // steps of at most half a millimeter (VgUv1Step). Its pixels shade in compute (Resources/LoogaRoadVgShade.compute in
+        // Looga Terrain). VgShadeOptionalTextures lists the globals that their features set only while they are on.
+        Tags
+        {
+            "RenderPipeline"="UniversalPipeline" "RenderType"="Opaque" "Queue"="Geometry"
+            "VgSolid"="True" "VgUv1Step"="0.0005"
+            "VgShadeCompute"="LoogaRoadVgShade" "VgShadeComputeGroup"="Solid"
+            "VgShadeOptionalTextures"="_LoogaCanopyGround0:2D _LoogaCanopyGround1:2D _LoogaGroundCoverMap:2D _LoogaGroundCoverCanopy:2D _LoogaWorldColorMap:2D _LoogaWorldColorTileIndex:2D _LoogaWorldColorTiles:2DArray _LoogaRadianceLobe0:3D _LoogaRadianceDirection0:3D _LoogaRadianceLobe1:3D _LoogaRadianceDirection1:3D _LoogaSkyVisibilityVolume:3D _LoogaCanopyVisibility0:3D _LoogaCanopyVisibility1:3D"
+        }
 
         HLSLINCLUDE
         #include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadInput.hlsl"
@@ -153,8 +162,139 @@ Shader "Looga/Road"
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl"
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ProbeVolumeVariants.hlsl"
             #pragma multi_compile_instancing
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DOTS.hlsl"
             #pragma require cubearray
             #include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadGBuffer.hlsl"
+            ENDHLSL
+        }
+
+        // Virtual geometry (Looga Graphics Pro): the G-buffer of the visible pixels, as the GBuffer pass gives it for
+        // meshes (LoogaRoadVgResolve.hlsl), and the rasters (LoogaRoadVgMasked.hlsl).
+        Pass
+        {
+            Name "VgResolve"
+            Tags { "LightMode"="VgResolve" }
+            ZWrite Off
+            ZTest Equal
+            Cull Off
+            Stencil
+            {
+                Ref 96
+                Comp Always
+                Pass Replace
+                WriteMask 96
+            }
+
+            HLSLPROGRAM
+            // DXC: FXC needs minutes for a variant.
+            #pragma use_dxc
+            #pragma target 4.5
+            #pragma vertex VgResolveVertex
+            #pragma fragment RoadVgResolveFragment
+            #pragma shader_feature_local_fragment _ _ANTI_TILING
+            #pragma shader_feature_local_fragment _ _WEAR_A
+            #pragma shader_feature_local_fragment _ _WEAR_B
+            #pragma shader_feature_local_fragment _ _PATCHES
+            #pragma shader_feature_local_fragment _ _ROAD_WEAR
+            #pragma shader_feature_local_fragment _ _BROKEN_EDGE
+            #pragma shader_feature_local_fragment _ _GROUND_TERRAIN
+            #pragma multi_compile_fragment _ EVALUATE_SH_MIXED EVALUATE_SH_VERTEX
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
+            #pragma multi_compile_fragment _ SHADOWS_SHADOWMASK
+            #pragma multi_compile_fragment _ _RENDER_PASS_ENABLED
+            #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
+            #pragma multi_compile_fragment _ _DBUFFER_MRT1 _DBUFFER_MRT2 _DBUFFER_MRT3
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl"
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ProbeVolumeVariants.hlsl"
+            #pragma require cubearray
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadVgResolve.hlsl"
+            ENDHLSL
+        }
+
+        // VgShadeCopy writes the compute shading of a virtual geometry bin into the G-buffer
+        // (LoogaFoliageVgShadeCopyPass.hlsl in Looga Graphics Pro): the render state of VgResolve, no material work.
+        Pass
+        {
+            Name "VgShadeCopy"
+            Tags { "LightMode"="VgShadeCopy" }
+            ZWrite Off
+            ZTest Equal
+            Cull Off
+            Stencil
+            {
+                Ref 96
+                Comp Always
+                Pass Replace
+                WriteMask 96
+            }
+
+            HLSLPROGRAM
+            #include_with_pragmas "Packages/com.loogasoft.loogagraphicspro/Shaders/Foliage/LoogaFoliageVgShadeCopyPass.hlsl"
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "VgVisibilityMasked"
+            Tags { "LightMode"="VgVisibilityMasked" }
+            ZWrite On
+            ZTest LEqual
+            Cull Back
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex RoadMaskedVertex
+            #pragma fragment RoadMaskedFragment
+            #pragma shader_feature_local_fragment _ _ROAD_WEAR
+            #pragma shader_feature_local_fragment _ _BROKEN_EDGE
+            #include "Packages/com.loogasoft.loogagraphicspro/VirtualGeometry/Rendering/ShaderLibrary/LoogaVgData.hlsl"
+            ByteAddressBuffer _VgVisible;
+            #include "Packages/com.loogasoft.loogagraphicspro/VirtualGeometry/Rendering/ShaderLibrary/LoogaVgVisibility.hlsl"
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadVgMasked.hlsl"
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "VgShadowCasterMasked"
+            Tags { "LightMode"="VgShadowCasterMasked" }
+            ZWrite On
+            ZTest LEqual
+            ColorMask 0
+            Cull Back
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex RoadMaskedVertex
+            #pragma fragment RoadMaskedFragment
+            #define LOOGA_ROAD_VG_SHADOW 1
+            #include "Packages/com.loogasoft.loogagraphicspro/VirtualGeometry/Rendering/ShaderLibrary/LoogaVgData.hlsl"
+            ByteAddressBuffer _VgVisible;
+            #include "Packages/com.loogasoft.loogagraphicspro/VirtualGeometry/Rendering/ShaderLibrary/LoogaVgShadowCaster.hlsl"
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadVgMasked.hlsl"
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "VgShadowPagesMasked"
+            Tags { "LightMode"="VgShadowPagesMasked" }
+            ZWrite Off
+            ZTest Always
+            ColorMask 0
+            Cull Back
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex RoadMaskedVertex
+            #pragma fragment RoadMaskedFragment
+            #define LOOGA_ROAD_VG_SHADOW 1
+            #define LOOGA_ROAD_VG_SHADOW_PAGES 1
+            #include "Packages/com.loogasoft.loogagraphicspro/Shadows/Runtime/Shaders/LoogaShadowPageWrite.hlsl"
+            #include "Packages/com.loogasoft.loogagraphicspro/VirtualGeometry/Rendering/ShaderLibrary/LoogaVgData.hlsl"
+            ByteAddressBuffer _VgVisible;
+            #include "Packages/com.loogasoft.loogagraphicspro/VirtualGeometry/Rendering/ShaderLibrary/LoogaVgShadowCaster.hlsl"
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadVgMasked.hlsl"
             ENDHLSL
         }
 
@@ -192,6 +332,7 @@ Shader "Looga/Road"
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Fog.hlsl"
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ProbeVolumeVariants.hlsl"
             #pragma multi_compile_instancing
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DOTS.hlsl"
             #include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadSurface.hlsl"
             ENDHLSL
         }
@@ -209,6 +350,7 @@ Shader "Looga/Road"
             #pragma vertex ShadowPassVertex
             #pragma fragment ShadowPassFragment
             #pragma multi_compile_instancing
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DOTS.hlsl"
             #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
             #include "Packages/com.unity.render-pipelines.universal/Shaders/ShadowCasterPass.hlsl"
             ENDHLSL
@@ -230,6 +372,7 @@ Shader "Looga/Road"
             #pragma shader_feature_local_fragment _ _ROAD_WEAR
             #pragma shader_feature_local_fragment _ _BROKEN_EDGE
             #pragma multi_compile_instancing
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DOTS.hlsl"
             #include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadSurface.hlsl"
 
             half RoadDepthFragment(Varyings input) : SV_Target
@@ -264,6 +407,7 @@ Shader "Looga/Road"
             #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl"
             #pragma multi_compile_instancing
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DOTS.hlsl"
             #include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadSurface.hlsl"
 
             void RoadDepthNormalsFragment(Varyings input, out half4 outNormalWS : SV_Target0

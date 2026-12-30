@@ -1,0 +1,25 @@
+// Looga virtual geometry: compute shading of the Looga/Road material bins (LoogaFoliageVgShadeKernel.hlsl in Looga
+// Graphics Pro). Kubera/Road uses it too. The defines and keywords mirror the VgResolve pass of LoogaRoad.shader: keep
+// them in step. _GROUND_TERRAIN is not here: a slab that reads the terrain ground has its own values for each renderer
+// (LoogaRoadNetwork), so it draws as a mesh.
+#pragma kernel VgShadeTiles
+// DXC: FXC needs minutes for a variant.
+#pragma use_dxc
+#pragma multi_compile_local _ _ANTI_TILING
+#pragma multi_compile_local _ _WEAR_A
+#pragma multi_compile_local _ _WEAR_B
+#pragma multi_compile_local _ _PATCHES
+#pragma multi_compile_local _ _ROAD_WEAR
+#pragma multi_compile_local _ _BROKEN_EDGE
+// No variants for screen irradiance, decals, probe volumes, SH modes, shadow mask or rendering layers: with one of them
+// on, VgComputeShading draws the VgResolve pass instead (VgComputeShading.Supported).
+#pragma multi_compile _ _GBUFFER_NORMALS_OCT
+// Only for a scene with assembly meshes (VgComputeShading): their code makes every pixel slower.
+#pragma multi_compile_local _ LOOGA_VG_ASSEMBLIES
+#define VG_RESOLVE_ASSEMBLY_VARIANTS 1
+#define _MAIN_LIGHT_SHADOWS_CASCADE 1
+#include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadInput.hlsl"
+#include "Packages/com.loogasoft.loogaterrain/Runtime/Roads/Shaders/LoogaRoadVgResolve.hlsl"
+#define LOOGA_VG_SHADE_CHANNELS() RoadVgSelectChannels()
+#define LOOGA_VG_SHADE(p, pixel) RoadVgShade(p, pixel)
+#include "Packages/com.loogasoft.loogagraphicspro/Shaders/Foliage/LoogaFoliageVgShadeKernel.hlsl"
