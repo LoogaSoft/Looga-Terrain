@@ -244,6 +244,9 @@ namespace LoogaSoft.Terrain.Water
         /// </summary>
         public static Resolution MaximumResolution { get; set; } = Resolution.Texels1024;
 
+        /// <summary>The setting of the component, without the limit of <see cref="MaximumResolution"/>.</summary>
+        public Resolution OwnResolution => _resolution;
+
         /// <summary>True while no camera sees the ocean and its simulation is stopped.</summary>
         public bool IsPaused => _paused;
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Changed: Grass And Small Plants, Water Reflections and Ocean Waves are settings for players in the Graphics Options window
+  (Looga Graphics Pro). `LoogaOceanWaves.OwnResolution` gives the setting of the component.
 - Changed: the ocean waves (`LoogaOceanWaves`) use less graphics memory, with the same waves. The spectrum keeps each wave once, not twice,
   and the FFT and the foam use scratch textures of one cascade. Four cascades of 1024 texels: 146 MB, before 235 MB.
 - Changed: the release of the stamp textures after a load does not open the file of each texture any more

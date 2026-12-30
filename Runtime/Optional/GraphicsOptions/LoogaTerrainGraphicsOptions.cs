@@ -25,27 +25,28 @@ namespace LoogaSoft.Terrain
             LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.small-plant-density", LoogaQualityGroup.Foliage,
                 "Grass And Small Plants",
                 "The share of the grass, flowers and small plants that draws. Trees and bushes do not change.",
-                new[] { "25%", "50%", "75%", "100%" }, new[] { 0, 1, 2, 3 }, SetDensity));
+                new[] { "25%", "50%", "75%", "100%" }, new[] { 0, 1, 2, 3 }, SetDensity).ForPlayers());
             LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.water-reflections", LoogaQualityGroup.Reflections,
                 "Water Reflections",
                 "What the water reflects.\nSky: the sky and the reflection probes.\nScreen: also the trees, rocks and buildings on the " +
                 "screen.\nScreen And Rays: also what the screen does not show. It needs ray tracing hardware and the global illumination.",
-                new[] { "Sky", "Screen", "Screen And Rays" }, new[] { 0, 2 }, SetWaterReflections));
+                new[] { "Sky", "Screen", "Screen And Rays" }, new[] { 0, 2 }, SetWaterReflections)
+                .ForPlayers().WithProjectLevel(FindWaterReflections));
             LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.ocean-waves", LoogaQualityGroup.Effects, "Ocean Waves",
                 "How finely the waves of the sea are calculated. The large waves are the same for all players.\n" +
                 "Low: 256 points along each side of a wave tile, without the smallest ripples.\nMedium: up to 512.\nHigh: the project setting.",
-                new[] { "Low", "Medium", "High" }, new[] { 0, 2 }, SetOceanWaves));
-            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.small-object-distance", "Developer",
+                new[] { "Low", "Medium", "High" }, new[] { 0, 2 }, SetOceanWaves).ForPlayers().WithProjectLevel(FindOceanWaves));
+            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.small-object-distance", LoogaDeveloperTopics.PlantsAndRocks,
                 "Small Object Distance",
                 "How far away grass, small plants and small objects draw. Trees, rocks and other objects without a view distance do " +
                 "not change. Not a player setting: virtual geometry draws far plants almost for free.",
-                new[] { "40%", "100% (Default)" },
+                new[] { "40%", "100%" },
                 level => VegetationSettings.ViewDistanceScale = level >= 0 ? ViewDistanceScales[level] : 1f));
-            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.stored-close-ground", "Developer", "Stored Close Ground",
+            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.stored-close-ground", LoogaDeveloperTopics.Ground, "Stored Close Ground",
                 "How the ground near the camera gets its color and shape.\nOff (default): calculate each pixel in each frame.\n" +
                 "On: calculate each patch once and store it (faster, about 100 MB more GPU memory at 4K; no parallax yet).",
-                new[] { "Off", "On" }, level => TerrainVirtualTexture.CloseDetail = level > 0));
-            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.shared-ground-shading", "Developer",
+                new[] { "Off", "On" }, level => TerrainVirtualTexture.CloseDetail = level > 0).WithProjectLevel(0));
+            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.shared-ground-shading", LoogaDeveloperTopics.Ground,
                 "Shared Ground Shading",
                 "How the ground near the camera is calculated.\nOff: each pixel alone, in the draw.\n" +
                 "Each Pixel: each pixel alone, in compute (faster, the same picture).\n" +
@@ -57,6 +58,23 @@ namespace LoogaSoft.Terrain
         {
             LoogaWaterReflectionFeature.ScreenSpaceReflectionsOverride = level < 0 ? null : level > 0;
             LoogaWaterReflectionFeature.HardwareRays = level != 1;
+        }
+
+        private static int FindWaterReflections()
+        {
+            LoogaWaterReflectionFeature feature = LoogaGraphicsOptions.FindRendererFeature<LoogaWaterReflectionFeature>();
+            return feature != null && feature.ScreenSpaceReflections ? 2 : 0;
+        }
+
+        private static int FindOceanWaves()
+        {
+            var ocean = Object.FindAnyObjectByType<LoogaOceanWaves>();
+            return ocean == null ? 2 : ocean.OwnResolution switch
+            {
+                LoogaOceanWaves.Resolution.Texels256 => 0,
+                LoogaOceanWaves.Resolution.Texels512 => 1,
+                _ => 2
+            };
         }
 
         private static void SetOceanWaves(int level)
