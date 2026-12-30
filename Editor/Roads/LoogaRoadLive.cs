@@ -423,9 +423,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 {
                     Box = kept.GridBox, Cell = kept.GridCell, Width = kept.GridWidth, Depth = kept.GridDepth
                 },
-                Shoulder = shoulder.GetPixelData<byte>(0).ToArray(), Clear = clear.GetPixelData<byte>(0).ToArray(),
-                NextShoulder = new byte[size], NextClear = new byte[size], ShoulderTexture = shoulder,
-                ClearTexture = clear
+                ShoulderTexture = shoulder, ClearTexture = clear
             };
             for (int index = 0; index < kept.SlabNames.Length; index++)
             {

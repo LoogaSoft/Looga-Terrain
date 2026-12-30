@@ -8,6 +8,8 @@
   against the mesh roads: 0 to 0.7 ms more along a road and from above, up to 1.2 ms more close to a broken edge.
 - Changed: a road network gives a slab its terrain values only when the material uses them.
 - Fixed: a player build did not compile, because `LoogaCliffWall` used a property that only the editor had.
+- Changed: the live road masks are only in their textures. Before, four more copies of the mask size (38 MB in Kubera World) stayed in the
+  script memory.
 - Changed: Ocean Waves gives the exact resolution (Low 256, Medium 512, High 1024), also above the setting of the component
   (`LoogaOceanWaves.ResolutionOverride`, before `MaximumResolution`). The best quality uses 512, the default of the component.
 - Changed: with a Start Quality in the quality table (Looga Graphics Pro), Screen Space Reflections of the water feature and Resolution of the

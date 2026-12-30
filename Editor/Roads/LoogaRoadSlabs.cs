@@ -2278,12 +2278,12 @@ namespace LoogaSoft.Terrain.Roads.Editor
             internal Dictionary<string, ulong> Slabs;
             internal Dictionary<string, (ulong shape, Rect area)> MaskParts;
             internal MaskGrid Grid;
-            internal byte[] Shoulder;
-            internal byte[] Clear;
-            internal byte[] NextShoulder;
-            internal byte[] NextClear;
+            // The textures hold the only copy of the masks.
             internal Texture2D ShoulderTexture;
             internal Texture2D ClearTexture;
+            // The work arrays of a mask fill. They are null until the first fill after a script reload.
+            internal byte[] NextShoulder;
+            internal byte[] NextClear;
             internal readonly HeightCache Heights = new HeightCache();
 
             public void Dispose()
@@ -2298,6 +2298,14 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 }
                 ShoulderTexture = null;
                 ClearTexture = null;
+            }
+
+            internal void PrepareFill(int size)
+            {
+                if (NextShoulder != null && NextShoulder.Length == size) return;
+
+                NextShoulder = new byte[size];
+                NextClear = new byte[size];
             }
         }
 
@@ -2754,21 +2762,18 @@ namespace LoogaSoft.Terrain.Roads.Editor
             if (!grid.Matches(state.Grid) || !state.ShoulderTexture || !state.ClearTexture)
             {
                 state.Dispose();
-                int size = grid.Width * grid.Depth;
-                state.Shoulder = new byte[size];
-                state.Clear = new byte[size];
-                state.NextShoulder = new byte[size];
-                state.NextClear = new byte[size];
+                state.PrepareFill(grid.Width * grid.Depth);
                 // The first fill after a scene open or an editor start reads the masks of the same shapes from the
                 // cache, as Unreal reads derived data.
                 Hash128 maskKey = MaskCacheKey(grid, parts);
-                if (!ReadMaskCache(maskKey, state.Shoulder, state.Clear))
+                if (!ReadMaskCache(maskKey, state.NextShoulder, state.NextClear))
                 {
-                    FillMasks(grid, shapes, new RectInt(0, 0, grid.Width, grid.Depth), state.Shoulder, state.Clear);
-                    WriteMaskCache(maskKey, state.Shoulder, state.Clear);
+                    FillMasks(grid, shapes, new RectInt(0, 0, grid.Width, grid.Depth), state.NextShoulder,
+                        state.NextClear);
+                    WriteMaskCache(maskKey, state.NextShoulder, state.NextClear);
                 }
-                state.ShoulderTexture = CreateMask("Road shoulder (live)", grid, state.Shoulder);
-                state.ClearTexture = CreateMask("Road clear (live)", grid, state.Clear);
+                state.ShoulderTexture = CreateMask("Road shoulder (live)", grid, state.NextShoulder);
+                state.ClearTexture = CreateMask("Road clear (live)", grid, state.NextClear);
                 state.Grid = grid;
                 state.MaskParts = parts;
                 update.MasksReplaced = true;
@@ -2801,7 +2806,10 @@ namespace LoogaSoft.Terrain.Roads.Editor
             RectInt cells = grid.Cells(changed.Value);
             if (cells.width == 0 || cells.height == 0) return false;
 
+            state.PrepareFill(grid.Width * grid.Depth);
             FillMasks(grid, shapes, cells, state.NextShoulder, state.NextClear);
+            NativeArray<byte> shoulder = state.ShoulderTexture.GetPixelData<byte>(0);
+            NativeArray<byte> clear = state.ClearTexture.GetPixelData<byte>(0);
             // Only the texels that differ count, so the stamps update the smallest area.
             int x0 = int.MaxValue, z0 = int.MaxValue, x1 = -1, z1 = -1;
             for (int z = cells.yMin; z < cells.yMax; z++)
@@ -2809,8 +2817,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 for (int x = cells.xMin; x < cells.xMax; x++)
                 {
                     int index = z * grid.Width + x;
-                    if (state.NextShoulder[index] == state.Shoulder[index] &&
-                        state.NextClear[index] == state.Clear[index]) continue;
+                    if (state.NextShoulder[index] == shoulder[index] &&
+                        state.NextClear[index] == clear[index]) continue;
                     x0 = Mathf.Min(x0, x);
                     x1 = Mathf.Max(x1, x);
                     z0 = Mathf.Min(z0, z);
@@ -2819,8 +2827,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
             }
             if (x1 < 0) return false;
             var texels = new RectInt(x0, z0, x1 - x0 + 1, z1 - z0 + 1);
-            CopyTexels(grid, texels, state.NextShoulder, state.Shoulder, state.ShoulderTexture);
-            CopyTexels(grid, texels, state.NextClear, state.Clear, state.ClearTexture);
+            CopyTexels(grid, texels, state.NextShoulder, state.ShoulderTexture);
+            CopyTexels(grid, texels, state.NextClear, state.ClearTexture);
             Rect region = Rect.MinMaxRect(grid.Box.xMin + (x0 - MipReach) * grid.Cell, grid.Box.yMin +
                 (z0 - MipReach) * grid.Cell,
                 grid.Box.xMin + (x1 + 1 + MipReach) * grid.Cell, grid.Box.yMin + (z1 + 1 + MipReach) * grid.Cell);
@@ -2843,13 +2851,12 @@ namespace LoogaSoft.Terrain.Roads.Editor
             return texture;
         }
 
-        private static void CopyTexels(MaskGrid grid, RectInt texels, byte[] source, byte[] target, Texture2D texture)
+        private static void CopyTexels(MaskGrid grid, RectInt texels, byte[] source, Texture2D texture)
         {
             NativeArray<byte> level = texture.GetPixelData<byte>(0);
             for (int z = texels.yMin; z < texels.yMax; z++)
             {
                 int start = z * grid.Width + texels.xMin;
-                Array.Copy(source, start, target, start, texels.width);
                 NativeArray<byte>.Copy(source, start, level, start, texels.width);
             }
             texture.Apply(true, false);
@@ -2902,9 +2909,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 "DIFFER") +
                 "; PNG shoulder " + PngDifference(ShoulderMaskPath, grid, shoulder) + ", PNG clear " +
                 PngDifference(ClearMaskPath, grid, clear) + "; live shoulder " + LiveDifference(state?.Grid, grid,
-                    state?.Shoulder,
                     state?.ShoulderTexture, shoulder) + ", live clear " + LiveDifference(state?.Grid, grid,
-                        state?.Clear,
                     state?.ClearTexture, clear) + ".");
             return report.ToString();
         }
@@ -2961,15 +2966,12 @@ namespace LoogaSoft.Terrain.Roads.Editor
             }
         }
 
-        private static string LiveDifference(MaskGrid liveGrid, MaskGrid grid, byte[] live, Texture2D texture,
-            byte[] texels)
+        private static string LiveDifference(MaskGrid liveGrid, MaskGrid grid, Texture2D texture, byte[] texels)
         {
-            if (live == null || !texture) return "absent";
+            if (!texture) return "absent";
             if (!grid.Matches(liveGrid)) return "other grid";
             NativeArray<byte> level = texture.GetPixelData<byte>(0);
-            string array = Difference(texels, index => live[index]);
-            string data = Difference(texels, index => level[index]);
-            return array == data ? array : array + " (texture " + data + ")";
+            return Difference(texels, index => level[index]);
         }
 
         private static string Difference(byte[] texels, Func<int, byte> other)
