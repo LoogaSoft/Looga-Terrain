@@ -90,9 +90,41 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Layer and weight maps of one tile: the four strongest layers of each texel.</summary>
         internal sealed class TileLayers : IDisposable
         {
-            internal UnityEngine.Terrain Terrain;
-            internal RenderTexture Layers;
-            internal RenderTexture Weights;
+            internal const string LayersName = "Looga Stamps Layers";
+            internal const string WeightsName = "Looga Stamps Weights";
+
+            internal readonly UnityEngine.Terrain Terrain;
+            internal readonly StampMap LayersMap;
+            internal readonly StampMap WeightsMap;
+
+            internal TileLayers(UnityEngine.Terrain terrain, StampMap layers, StampMap weights)
+            {
+                Terrain = terrain;
+                LayersMap = layers;
+                WeightsMap = weights;
+            }
+
+            internal TileLayers(UnityEngine.Terrain terrain, RenderTexture layers, RenderTexture weights) :
+                this(terrain, new StampMap(layers, true), new StampMap(weights, true))
+            {
+            }
+
+            /// <summary>The layer map, or null while the map is only in its file (<see cref="Load"/>).</summary>
+            internal RenderTexture Layers => LayersMap.Texture;
+
+            /// <summary>The weight map, or null while the map is only in its file (<see cref="Load"/>).</summary>
+            internal RenderTexture Weights => WeightsMap.Texture;
+
+            internal int Width => LayersMap.Width;
+
+            /// <summary>True when the maps are in textures or in files.</summary>
+            internal bool HasContent => LayersMap.HasContent && WeightsMap.HasContent;
+
+            /// <summary>Reads the maps that are only in their files. False when a file is not readable.</summary>
+            internal bool Load()
+            {
+                return LayersMap.Load() && WeightsMap.Load();
+            }
 
             // The outer texels of the maps before the edge copy: the bottom and top rows and the left and right columns,
             // first of the layers and then of the weights. KeepStoredBorders writes up to two texels deep.
@@ -101,7 +133,10 @@ namespace LoogaSoft.Terrain.Stamps
             private RenderTexture _rawColumns;
 
             /// <summary>True when <see cref="CopyRaw"/> can give the maps before the edge copy.</summary>
-            internal bool HasRawMaps => Layers && Weights && _rawRows && _rawColumns;
+            internal bool HasRawMaps => HasRawBorders && Layers && Weights;
+
+            /// <summary>True when the map keeps its border texels from before the edge copy.</summary>
+            internal bool HasRawBorders => _rawRows && _rawColumns;
 
             /// <summary>
             /// Keeps the border texels, which the edge copy changes. Call it before the edge copy, and only for maps
@@ -134,12 +169,8 @@ namespace LoogaSoft.Terrain.Stamps
             internal TileLayers CopyRaw()
             {
                 RenderTexture previous = RenderTexture.active;
-                var copy = new TileLayers
-                {
-                    Terrain = Terrain,
-                    Layers = CreateMap(Layers.descriptor, "Looga Stamps Layers"),
-                    Weights = CreateMap(Weights.descriptor, "Looga Stamps Weights")
-                };
+                var copy = new TileLayers(Terrain, CreateMap(Layers.descriptor, LayersName),
+                    CreateMap(Weights.descriptor, WeightsName));
                 RenderTexture.active = previous;
                 Graphics.CopyTexture(Layers, copy.Layers);
                 Graphics.CopyTexture(Weights, copy.Weights);
@@ -169,10 +200,8 @@ namespace LoogaSoft.Terrain.Stamps
             public void Dispose()
             {
                 ReleaseRawBorders();
-                RenderTexture.ReleaseTemporary(Layers);
-                RenderTexture.ReleaseTemporary(Weights);
-                Layers = null;
-                Weights = null;
+                LayersMap.Dispose();
+                WeightsMap.Dispose();
             }
         }
 
@@ -256,14 +285,9 @@ namespace LoogaSoft.Terrain.Stamps
         {
             TerrainData data = tile.Terrain.terrainData;
             int controlResolution = ControlResolution(tile.Terrain);
-            // Random write: the edge copy writes into the maps.
-            var descriptor = new RenderTextureDescriptor(controlResolution, controlResolution,
-                GraphicsFormat.R8G8B8A8_UNorm, 0)
-            {
-                enableRandomWrite = true
-            };
-            RenderTexture layers = CreateMap(descriptor, "Looga Stamps Layers");
-            RenderTexture weights = CreateMap(descriptor, "Looga Stamps Weights");
+            RenderTextureDescriptor descriptor = MapDescriptor(controlResolution);
+            RenderTexture layers = CreateMap(descriptor, TileLayers.LayersName);
+            RenderTexture weights = CreateMap(descriptor, TileLayers.WeightsName);
             RenderTexture nextLayers = CreateMap(descriptor, "Looga Stamps Layers B");
             RenderTexture nextWeights = CreateMap(descriptor, "Looga Stamps Weights B");
             TerrainLayer[] terrainLayers = data.terrainLayers;
@@ -330,7 +354,10 @@ namespace LoogaSoft.Terrain.Stamps
                     RenderTexture.ReleaseTemporary(normals);
                 }
             }
-            return new TileLayers { Terrain = tile.Terrain, Layers = layers, Weights = weights };
+            // The passes swap the textures, so the names can be those of the other pair.
+            layers.name = TileLayers.LayersName;
+            weights.name = TileLayers.WeightsName;
+            return new TileLayers(tile.Terrain, layers, weights);
         }
 
         private void SetStamp(in StampTile tile, LoogaTextureStamp stamp, int layer, RenderTexture height,
@@ -414,6 +441,15 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>A cleared layer or weight map for <see cref="TileLayers"/>. Release it with ReleaseTemporary.</summary>
+        /// <summary>The layer and weight maps of a terrain. Random write: the edge copy writes into the maps.</summary>
+        internal static RenderTextureDescriptor MapDescriptor(int resolution)
+        {
+            return new RenderTextureDescriptor(resolution, resolution, GraphicsFormat.R8G8B8A8_UNorm, 0)
+            {
+                enableRandomWrite = true
+            };
+        }
+
         internal static RenderTexture CreateMap(RenderTextureDescriptor descriptor, string name)
         {
             RenderTexture map = RenderTexture.GetTemporary(descriptor);

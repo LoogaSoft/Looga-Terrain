@@ -12,10 +12,15 @@ namespace LoogaSoft.Terrain.Stamps.Editor
     /// Two steps: after <see cref="WorkIdleSeconds"/> the textures that cost nothing to make again, after
     /// <see cref="CacheIdleSeconds"/> also the caches. Without the caches, the next edit evaluates its neighbour tiles and
     /// builds its distance fields again (Kubera World: a region update of 12 s took 27 s, with a 21 s frame).
+    /// The stored maps (<see cref="LoogaStampWorld.ReleaseMaps"/>) go earlier, after <see cref="MapIdleSeconds"/> without
+    /// work and without a read of a map: a file has them, and the next edit reads only the maps of its terrains.
     /// </remarks>
     [InitializeOnLoad]
     internal static class LoogaStampWorkingMemory
     {
+        /// <summary>Time without Looga work and map reads before the stored maps are only in their files.</summary>
+        internal const double MapIdleSeconds = 20.0;
+
         /// <summary>Time without Looga work before the release of the work textures.</summary>
         internal const double WorkIdleSeconds = 60.0;
 
@@ -26,6 +31,11 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         private static double s_IdleSince = -1.0;
         private static bool s_WorkReleased;
         private static bool s_Busy = true;
+        // Start of the time without work and map reads, or a negative value when the maps are released.
+        private static double s_MapsIdleSince = -1.0;
+        private static int s_MapLoads;
+        // True after a release until all maps have their files.
+        private static bool s_MapsWriting;
 
         static LoogaStampWorkingMemory()
         {
@@ -56,6 +66,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         {
             s_IdleSince = EditorApplication.timeSinceStartup;
             s_WorkReleased = false;
+            s_MapsIdleSince = s_IdleSince;
         }
 
         // New work stops the idle time. The end of the work starts it again.
@@ -73,8 +84,50 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             s_Busy = busy;
         }
 
+        /// <summary>
+        /// Releases the maps that have a file. A scene save can write a map that waits for the Temp file of the last release,
+        /// and that map has no other release.
+        /// </summary>
+        internal static void ReleaseWrittenMaps()
+        {
+            foreach (LoogaStampWorld world in LoogaStampWorld.Enabled)
+            {
+                if (!world || !world.IsIdle) continue;
+                foreach (StampMap map in world.StoredMaps) map.ReleaseTexture();
+            }
+        }
+
+        // A tool can read maps without Looga work, so each read of a map starts the time again.
+        private static void UpdateMaps()
+        {
+            if (s_MapsWriting && !StampMapWriter.IsBusy)
+            {
+                s_MapsWriting = false;
+                ReleaseWrittenMaps();
+            }
+            if (s_MapLoads != StampMap.LoadCount)
+            {
+                s_MapLoads = StampMap.LoadCount;
+                s_MapsIdleSince = EditorApplication.timeSinceStartup;
+            }
+            if (s_MapsIdleSince < 0.0 || EditorApplication.timeSinceStartup - s_MapsIdleSince < MapIdleSeconds ||
+                EditorApplication.isPlayingOrWillChangePlaymode || !LoogaActivity.IsLoadSettled ||
+                LoogaActivity.PendingWork.Count > 0) return;
+
+            s_MapsIdleSince = -1.0;
+            foreach (LoogaStampWorld world in LoogaStampWorld.Enabled)
+            {
+                if (!world) continue;
+                world.ReleaseMaps();
+                // An open update without Looga work: try again later.
+                if (!world.IsIdle) s_MapsIdleSince = EditorApplication.timeSinceStartup;
+            }
+            s_MapsWriting = StampMapWriter.IsBusy;
+        }
+
         private static void Update()
         {
+            UpdateMaps();
             if (s_IdleSince < 0.0) return;
             if (EditorApplication.isPlayingOrWillChangePlaymode || LoogaActivity.PendingWork.Count > 0)
             {

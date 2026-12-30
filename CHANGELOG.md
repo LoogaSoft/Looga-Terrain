@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Changed: the stored maps of the stamp world (texture layers, weights and base heights) leave the graphics memory 20 s after the last work.
+  They are in files then: the saved ones in the Library folder, changed ones in the Temp folder until the next scene save. An edit reads only
+  the maps of its terrains (about 20 ms for a terrain with 2048 texels), with the same result. A scene load takes only the paths of the
+  files, and a scene save writes only the maps that changed. The first load after this change updates all terrains one time.
 - New: lines for the water reflections and the terrain in the setup window of Looga Graphics Pro (Window > LoogaSoft > Setup).
 - New: the road shader draws through virtual geometry (Looga Graphics Pro), with the same look, so road slabs join by themselves. A slab with the
   terrain ground in its edge band (without Broken Edge) stays a mesh, because it has its own values. Kubera World (RTX 5080, 3840 x 2160)

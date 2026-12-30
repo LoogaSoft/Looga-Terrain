@@ -23,6 +23,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
     /// alphamaps of all terrains and updates only the areas where they differ from the saved ones.
     /// </summary>
     /// <remarks>
+    /// The files are also the memory of the maps while nobody edits (<see cref="StampMap"/>): a load takes only their paths,
+    /// and a save writes only the maps that changed. The record names the file of each map, so files of older saves stay.
     /// Without this, each load evaluated the textures and the placements of all terrains again (Kubera World: about 40 s).
     /// The height modifiers that wait at a load already write no heights (LoogaStampWorldUpdater.WaitingAtLoad).
     /// Any difference or a missing file gives the normal load update. The record is deleted at the start of each save,
@@ -48,9 +50,11 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             // The name and the texture hash of each source in Sources, to name a source that differs at a load.
             public string[] SourceParts;
             public string Data;
+            // The terrains with saved layer maps, as index and resolution, and the files relative to the world folder.
             public int[] Tiles;
             public int[] Widths;
-            public int[] Heights;
+            public string[] LayerFiles;
+            public string[] WeightFiles;
             public string[] Objects;
             // True when only live updates wrote the alphamaps since the scene load. A full texture rebuild since the
             // load sets it false, and the next load then checks the alphamaps: after such saves, the saved alphamaps of
@@ -59,6 +63,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             // The terrains with saved base heights (heights without the raised ground), as index and resolution.
             public int[] BaseTiles;
             public int[] BaseResolutions;
+            public string[] BaseFiles;
         }
 
         // A save whose GPU readbacks are open. A later save of the same world replaces it.
@@ -82,14 +87,13 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         // Why a world did not take the saved result at its load.
         private static readonly Dictionary<LoogaStampWorld, string> Refusals = new();
         private static readonly List<LoogaStampTextureSource> Sources = new();
-        private static byte[] _buffer;
-        private static Texture2D _upload;
+        private static byte[] _part;
         // The target path of the scene save that runs now.
         private static string _savingPath;
 
         static LoogaStampTrustedLoad()
         {
-            LoogaStampWorld.LoadBaseHeights = LoadBaseHeights;
+            LoogaStampWorld.FindSavedBaseHeights = FindSavedBaseHeights;
             EditorSceneManager.sceneSaving += (scene, path) => _savingPath = path;
             EditorSceneManager.sceneSaved += OnSceneSaved;
             EditorApplication.quitting += SaveAtQuit;
@@ -166,7 +170,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             var save = new PendingSave { World = world, Folder = folder, ScenePath = scenePath, Record = record };
             var tiles = new List<int>();
             var widths = new List<int>();
-            var heights = new List<int>();
+            var layerFiles = new List<string>();
+            var weightFiles = new List<string>();
             IReadOnlyList<UnityEngine.Terrain> terrains = world.Terrains;
             for (int index = 0; index < terrains.Count; index++)
             {
@@ -176,31 +181,59 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     continue;
                 }
                 tiles.Add(index);
-                widths.Add(tile.Layers.width);
-                heights.Add(tile.Layers.height);
-                Request(save, tile.Layers, Path.Combine(dataFolder, MapName("layers", index)));
-                Request(save, tile.Weights, Path.Combine(dataFolder, MapName("weights", index)));
+                widths.Add(tile.Width);
+                layerFiles.Add(SaveMap(save, tile.LayersMap, MapName("layers", index)));
+                weightFiles.Add(SaveMap(save, tile.WeightsMap, MapName("weights", index)));
             }
             record.Tiles = tiles.ToArray();
             record.Widths = widths.ToArray();
-            record.Heights = heights.ToArray();
+            record.LayerFiles = layerFiles.ToArray();
+            record.WeightFiles = weightFiles.ToArray();
             var baseTiles = new List<int>();
             var baseResolutions = new List<int>();
+            var baseFiles = new List<string>();
             for (int index = 0; index < terrains.Count; index++)
             {
-                RenderTexture baseHeights = terrains[index] ? world.CompleteBaseHeights(terrains[index]) : null;
-                if (!baseHeights || baseHeights.graphicsFormat != GraphicsFormat.R16_UNorm) continue;
+                StampMap baseHeights = terrains[index] ? world.CompleteBaseHeights(terrains[index]) : null;
+                if (baseHeights == null || baseHeights.Format != GraphicsFormat.R16_UNorm) continue;
                 baseTiles.Add(index);
-                baseResolutions.Add(baseHeights.width);
-                Request(save, baseHeights, Path.Combine(dataFolder, MapName("base", index)));
+                baseResolutions.Add(baseHeights.Width);
+                baseFiles.Add(SaveMap(save, baseHeights, MapName("base", index)));
             }
             record.BaseTiles = baseTiles.ToArray();
             record.BaseResolutions = baseResolutions.ToArray();
+            record.BaseFiles = baseFiles.ToArray();
             Pending[world] = save;
             save.OnUpdate = _ => save.Updated = true;
             world.HeightsUpdated += save.OnUpdate;
             world.TexturesUpdated += save.OnUpdate;
             world.PlacementsUpdated += save.OnUpdate;
+            if (save.Remaining == 0) FinishLater();
+        }
+
+        // Puts a map into the save. Returns its file relative to the world folder. A map with a file is not written again:
+        // a file of an older save stays where it is, and a file from the Temp folder moves into this save. The other maps
+        // get a file from an async readback.
+        private static string SaveMap(PendingSave save, StampMap map, string name)
+        {
+            string path = Path.Combine(save.Folder, save.Record.Data, name);
+            if (map.FilePath != null)
+            {
+                if (IsInFolder(map.FilePath, save.Folder)) return Path.GetRelativePath(save.Folder, map.FilePath);
+                map.MoveFile(path);
+                return Path.GetRelativePath(save.Folder, path);
+            }
+            save.Remaining++;
+            int version = map.Version;
+            save.Requests.Add(AsyncGPUReadback.Request(map.Texture, 0,
+                request => OnReadback(save, request, path, map, version)));
+            return Path.GetRelativePath(save.Folder, path);
+        }
+
+        private static bool IsInFolder(string path, string folder)
+        {
+            return Path.GetFullPath(path).StartsWith(Path.GetFullPath(folder) + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase);
         }
 
         private static void RemovePending(LoogaStampWorld world)
@@ -330,12 +363,6 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             return kind + "_" + terrain + ".bin";
         }
 
-        private static void Request(PendingSave save, RenderTexture map, string path)
-        {
-            save.Remaining++;
-            save.Requests.Add(AsyncGPUReadback.Request(map, 0, request => OnReadback(save, request, path)));
-        }
-
         // A quit or a script reload soon after a save would drop the open readbacks, and the save would keep no record.
         // The readback callbacks also run inside WaitForCompletion, so the record is written here. A script reload must not
         // save assets.
@@ -371,7 +398,14 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             }
         }
 
-        private static void OnReadback(PendingSave save, AsyncGPUReadbackRequest request, string path)
+        private static void FinishLater()
+        {
+            EditorApplication.update -= FinishReady;
+            EditorApplication.update += FinishReady;
+        }
+
+        private static void OnReadback(PendingSave save, AsyncGPUReadbackRequest request, string path, StampMap map,
+            int version)
         {
             save.Remaining--;
             // A later save of the world replaced this one.
@@ -385,19 +419,14 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 else
                 {
                     NativeArray<byte> data = request.GetData<byte>();
-                    if (_buffer == null || _buffer.Length < data.Length)
+                    StampMap.WriteFile(path, data, ref _part);
+                    // The map is in its file now, so it can leave the graphics memory.
+                    if (map.Version == version)
                     {
-                        _buffer = new byte[data.Length];
+                        map.SetFile(path, false);
                     }
-                    NativeArray<byte>.Copy(data, 0, _buffer, 0, data.Length);
-                    using FileStream file = File.Create(path);
-                    file.Write(_buffer, 0, data.Length);
                 }
-                if (save.Remaining == 0)
-                {
-                    EditorApplication.update -= FinishReady;
-                    EditorApplication.update += FinishReady;
-                }
+                if (save.Remaining == 0) FinishLater();
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
             {
@@ -436,10 +465,35 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             record.Scene = FileStamp(save.ScenePath);
             File.WriteAllText(Path.Combine(save.Folder, RecordName), JsonUtility.ToJson(record));
             File.Delete(Path.Combine(save.Folder, ReasonName));
-            foreach (string folder in Directory.GetDirectories(save.Folder, DataPrefix + "*"))
+            DeleteUnusedFiles(save.World, save.Folder, record);
+        }
+
+        // Deletes the files of older saves that neither the record nor a map of the world names.
+        private static void DeleteUnusedFiles(LoogaStampWorld world, string worldFolder, Record record)
+        {
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string[] files in new[] { record.LayerFiles, record.WeightFiles, record.BaseFiles })
+            {
+                foreach (string file in files) used.Add(Path.GetFullPath(Path.Combine(worldFolder, file)));
+            }
+            foreach (StampMap map in world.StoredMaps)
+            {
+                if (map.FilePath != null) used.Add(Path.GetFullPath(map.FilePath));
+            }
+            foreach (string folder in Directory.GetDirectories(worldFolder, DataPrefix + "*"))
             {
                 if (Path.GetFileName(folder) == record.Data) continue;
-                Directory.Delete(folder, true);
+                bool empty = true;
+                foreach (string file in Directory.GetFiles(folder))
+                {
+                    if (used.Contains(Path.GetFullPath(file)))
+                    {
+                        empty = false;
+                        continue;
+                    }
+                    File.Delete(file);
+                }
+                if (empty) Directory.Delete(folder, true);
             }
         }
         #endregion
@@ -497,57 +551,38 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         }
 
         // Runs when the world enables. The files and the stamp code must be the same as at the save.
-        private static void LoadBaseHeights(LoogaStampWorld world)
+        private static void FindSavedBaseHeights(LoogaStampWorld world)
         {
             if (!world.UpdateInEditor || string.IsNullOrEmpty(world.gameObject.scene.path)) return;
-            Texture2D upload = null;
             try
             {
                 string folder = FolderOf(world);
                 string recordPath = Path.Combine(folder, RecordName);
                 if (!File.Exists(recordPath)) return;
                 var record = JsonUtility.FromJson<Record>(File.ReadAllText(recordPath));
-                if (Mismatch(world, record) != null || record.BaseTiles == null || record.BaseResolutions == null) return;
+                if (Mismatch(world, record) != null || record.BaseTiles == null || record.BaseResolutions == null ||
+                    record.BaseFiles == null) return;
                 // The scene, the terrains and the stamp code are those of the save, so the heights are the saved heights.
                 world.HeightsMatchSave = true;
-                string dataFolder = Path.Combine(folder, record.Data);
                 for (int k = 0; k < record.BaseTiles.Length; k++)
                 {
                     int index = record.BaseTiles[k];
-                    int resolution = record.BaseResolutions[k];
                     UnityEngine.Terrain terrain = index < world.Terrains.Count ? world.Terrains[index] : null;
-                    if (!terrain || !terrain.terrainData || terrain.terrainData.heightmapResolution != resolution) continue;
-                    byte[] bytes = File.ReadAllBytes(Path.Combine(dataFolder, MapName("base", index)));
-                    if (bytes.Length != resolution * resolution * 2) continue;
-                    RenderTexture heights = HeightStampEvaluator.CreateOutput(new StampTile(terrain));
-                    if (heights.graphicsFormat != GraphicsFormat.R16_UNorm)
-                    {
-                        heights.Release();
-                        UnityEngine.Object.DestroyImmediate(heights);
-                        continue;
-                    }
-                    if (!upload || upload.width != resolution)
-                    {
-                        if (upload) UnityEngine.Object.DestroyImmediate(upload);
-                        upload = new Texture2D(resolution, resolution, GraphicsFormat.R16_UNorm, TextureCreationFlags.None)
-                        {
-                            hideFlags = HideFlags.HideAndDontSave
-                        };
-                    }
-                    upload.SetPixelData(bytes, 0);
-                    upload.Apply(false, false);
-                    Graphics.CopyTexture(upload, heights);
-                    world.AdoptBaseHeights(terrain, heights);
+                    if (!terrain || !terrain.terrainData) continue;
+                    var tile = new StampTile(terrain);
+                    RenderTextureDescriptor descriptor = HeightStampEvaluator.OutputDescriptor(tile);
+                    string path = Path.Combine(folder, record.BaseFiles[k]);
+                    if (tile.Resolution != record.BaseResolutions[k] ||
+                        descriptor.graphicsFormat != GraphicsFormat.R16_UNorm ||
+                        !StampMap.IsFileComplete(path, descriptor)) continue;
+                    world.AdoptBaseHeights(terrain,
+                        new StampMap(path, false, descriptor, HeightStampEvaluator.OutputName(tile), false));
                 }
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException ||
                                               exception is ArgumentException)
             {
                 // The heights only save time: the world evaluates the missing ones.
-            }
-            finally
-            {
-                if (upload) UnityEngine.Object.DestroyImmediate(upload);
             }
         }
 
@@ -579,38 +614,25 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             if (placements == null) return "the saved placements could not be read";
 
             var tiles = new List<TextureStampEvaluator.TileLayers>();
-            try
+            for (int k = 0; k < record.Tiles.Length; k++)
             {
-                for (int k = 0; k < record.Tiles.Length; k++)
+                int index = record.Tiles[k];
+                UnityEngine.Terrain terrain = index < world.Terrains.Count ? world.Terrains[index] : null;
+                if (!terrain || !terrain.terrainData ||
+                    TextureStampEvaluator.ControlResolution(terrain) != record.Widths[k])
                 {
-                    int index = record.Tiles[k];
-                    UnityEngine.Terrain terrain = index < world.Terrains.Count ? world.Terrains[index] : null;
-                    TerrainData data = terrain ? terrain.terrainData : null;
-                    int resolution = terrain ? TextureStampEvaluator.ControlResolution(terrain) : 0;
-                    if (!data || resolution != record.Widths[k] || resolution != record.Heights[k])
-                    {
-                        return "the alphamap size of a terrain changed";
-                    }
-                    var tile = new TextureStampEvaluator.TileLayers { Terrain = terrain };
-                    tiles.Add(tile);
-                    tile.Layers = LoadMap(Path.Combine(dataFolder, MapName("layers", index)), record.Widths[k],
-                        record.Heights[k], "Looga Stamps Layers");
-                    tile.Weights = LoadMap(Path.Combine(dataFolder, MapName("weights", index)), record.Widths[k],
-                        record.Heights[k], "Looga Stamps Weights");
-                    if (!tile.Layers || !tile.Weights) return "a saved map could not be read";
+                    return "the alphamap size of a terrain changed";
                 }
-            }
-            finally
-            {
-                // Incomplete maps go back to the pool. A complete set goes to the world below.
-                if (tiles.Count != record.Tiles.Length || tiles.Exists(tile => !tile.Layers || !tile.Weights))
+                RenderTextureDescriptor descriptor = TextureStampEvaluator.MapDescriptor(record.Widths[k]);
+                string layers = Path.Combine(folder, record.LayerFiles[k]);
+                string weights = Path.Combine(folder, record.WeightFiles[k]);
+                if (!StampMap.IsFileComplete(layers, descriptor) || !StampMap.IsFileComplete(weights, descriptor))
                 {
-                    foreach (TextureStampEvaluator.TileLayers tile in tiles)
-                    {
-                        tile.Dispose();
-                    }
-                    tiles.Clear();
+                    return "a saved map could not be read";
                 }
+                tiles.Add(new TextureStampEvaluator.TileLayers(terrain,
+                    new StampMap(layers, false, descriptor, TextureStampEvaluator.TileLayers.LayersName, true),
+                    new StampMap(weights, false, descriptor, TextureStampEvaluator.TileLayers.WeightsName, true)));
             }
             if (tiles.Count == 0) return "the save has no maps";
 
@@ -628,7 +650,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         private static string Mismatch(LoogaStampWorld world, Record record)
         {
             if (record == null || record.Tiles == null || record.Terrains == null || record.Objects == null ||
-                record.Widths == null || record.Heights == null || string.IsNullOrEmpty(record.Data))
+                record.Widths == null || record.LayerFiles == null || record.WeightFiles == null || string.IsNullOrEmpty(record.Data))
             {
                 return "the record is incomplete";
             }
@@ -678,33 +700,6 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 return index < world.Terrains.Count ? world.Terrains[index] : null;
             }
             return id < objects.Length ? objects[id] : null;
-        }
-
-        private static RenderTexture LoadMap(string path, int width, int height, string name)
-        {
-            byte[] bytes = File.ReadAllBytes(path);
-            if (bytes.Length != width * height * 4) return null;
-
-            if (!_upload || _upload.width != width || _upload.height != height)
-            {
-                if (_upload)
-                {
-                    UnityEngine.Object.DestroyImmediate(_upload);
-                }
-                _upload = new Texture2D(width, height, GraphicsFormat.R8G8B8A8_UNorm, TextureCreationFlags.None)
-                {
-                    name = "Looga Stamps Map Upload", hideFlags = HideFlags.HideAndDontSave
-                };
-            }
-            _upload.SetPixelData(bytes, 0);
-            _upload.Apply(false, false);
-            var descriptor = new RenderTextureDescriptor(width, height, GraphicsFormat.R8G8B8A8_UNorm, 0)
-            {
-                enableRandomWrite = true
-            };
-            RenderTexture map = TextureStampEvaluator.CreateMap(descriptor, name);
-            Graphics.CopyTexture(_upload, map);
-            return map;
         }
         #endregion
 

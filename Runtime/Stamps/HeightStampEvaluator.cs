@@ -387,19 +387,30 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Creates a 16-bit output texture in the heightmap format of the tile.</summary>
         internal static RenderTexture CreateOutput(in StampTile tile)
         {
-            GraphicsFormat format = tile.Terrain.terrainData.heightmapTexture.graphicsFormat;
-            var descriptor = new RenderTextureDescriptor(tile.Resolution, tile.Resolution, format, 0)
-            {
-                enableRandomWrite = true
-            };
+            return CreateOutput(OutputDescriptor(tile), OutputName(tile));
+        }
+
+        internal static RenderTexture CreateOutput(RenderTextureDescriptor descriptor, string name)
+        {
             var output = new RenderTexture(descriptor)
             {
                 wrapMode = TextureWrapMode.Clamp,
                 filterMode = FilterMode.Bilinear,
-                name = "Looga Stamps Heights " + tile.Terrain.name
+                name = name
             };
             output.Create();
             return output;
+        }
+
+        internal static RenderTextureDescriptor OutputDescriptor(in StampTile tile)
+        {
+            GraphicsFormat format = tile.Terrain.terrainData.heightmapTexture.graphicsFormat;
+            return new RenderTextureDescriptor(tile.Resolution, tile.Resolution, format, 0) { enableRandomWrite = true };
+        }
+
+        internal static string OutputName(in StampTile tile)
+        {
+            return "Looga Stamps Heights " + tile.Terrain.name;
         }
 
         /// <summary>Applies the modifiers, in list order, to one tile and writes the tile into the output.</summary>
