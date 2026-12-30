@@ -26,20 +26,22 @@
 #define PI 3.14159265
 #define GRAVITY 9.81
 
-// xy = h0(k), zw = h0(-k), for each cascade.
-RWTexture2DArray<float4> _Spectrum;
-// Two complex fields in each texel. A: (Dx + i Dz, Dy + i dDx/dz). B: (dDy/dx + i dDy/dz, dDx/dx + i dDz/dz).
-RWTexture2DArray<float4> _BufferA;
-RWTexture2DArray<float4> _BufferB;
+// h0(k) for each cascade.
+RWTexture2DArray<float2> _Spectrum;
+Texture2DArray<float2> _SpectrumRead;
+// The fields of the one cascade of a dispatch, two complex fields in each texel. A: (Dx + i Dz, Dy + i dDx/dz).
+// B: (dDy/dx + i dDy/dz, dDx/dx + i dDz/dz).
+RWTexture2D<float4> _BufferA;
+RWTexture2D<float4> _BufferB;
 // xyz = horizontal and vertical displacement in metres, w = Jacobian of the horizontal displacement (below 0 = the
 // surface folds over a crest).
 RWTexture2DArray<float4> _Displacement;
 // xy = slope of the height along x and z, divided by 1 + the horizontal compression, so the crests stay sharp. zw =
 // the squares of these slopes. The mips average them, so a mip gives the slope variance that it lost.
 RWTexture2DArray<float4> _Derivatives;
-// Whitecap foam from 0 to 1. The previous step is read with filtering, for the wind drift.
+// Whitecap foam from 0 to 1. The previous step of the one cascade is read with filtering, for the wind drift.
 RWTexture2DArray<float> _Foam;
-Texture2DArray<float> _FoamPrevious;
+Texture2D<float> _FoamPrevious;
 SamplerState sampler_linear_repeat;
 
 // For each cascade. Wind: x = wind speed in m/s, y = fetch in metres, z = wind direction in radians (spectrum angle),
@@ -55,8 +57,8 @@ float4 _CascadeTurn[4];
 // x = water depth in metres, y = height scale, z = choppiness, w = seed.
 float4 _Ocean;
 float _WaveTime;
-// First cascade of a dispatch. A dispatch can update some of the cascades (see the update rate of LoogaOceanWaves).
-uint _CascadeFirst;
+// The cascade of a dispatch. The buffers hold one cascade, so the cascades run one after the other.
+uint _Cascade;
 // x = streak share of this step, w = 0 to clear the foam.
 float4 _FoamStep;
 // xy = drift of this step along world X and Z in metres, zw = wind direction (unit vector in world XZ).
@@ -152,16 +154,11 @@ float2 Amplitude(uint2 texel, uint cascade, float2 k)
 }
 
 [numthreads(8, 8, 1)]
-void Init(uint3 id : SV_DispatchThreadID)
+void Init(uint2 id : SV_DispatchThreadID)
 {
-    id.z += _CascadeFirst;
-    float2 k = WaveVector(id.xy, _CascadeShape[id.z].z);
-    uint2 opposite = (SIZE - id.xy) % SIZE;
+    float2 k = WaveVector(id, _CascadeShape[_Cascade].z);
     // The middle texel is k = 0: no wave.
-    bool centre = all(id.xy == SIZE / 2);
-    float2 h0 = centre ? 0 : Amplitude(id.xy, id.z, k);
-    float2 h0Opposite = centre ? 0 : Amplitude(opposite, id.z, -k);
-    _Spectrum[id] = float4(h0, h0Opposite);
+    _Spectrum[uint3(id, _Cascade)] = all(id == SIZE / 2) ? 0 : Amplitude(id, _Cascade, k);
 }
 
 float2 Multiply(float2 a, float2 b)
@@ -176,15 +173,26 @@ float2 Pack(float2 a, float2 b)
 }
 
 [numthreads(8, 8, 1)]
-void Evolve(uint3 id : SV_DispatchThreadID)
+void Evolve(uint2 id : SV_DispatchThreadID)
 {
-    id.z += _CascadeFirst;
-    float2 k = WaveVector(id.xy, _CascadeShape[id.z].z);
+    float2 k = WaveVector(id, _CascadeShape[_Cascade].z);
     float kLength = length(k);
-    float4 spectrum = _Spectrum[id];
-    float phase = Frequency(kLength) * (_WaveTime + _CascadeShape[id.z].w);
+    float2 h0 = _SpectrumRead[uint3(id, _Cascade)];
+    // h0(-k) is in the texel on the other side of the centre. The first row and column have no such texel, because the
+    // spectrum ends one texel before -k.
+    uint2 opposite = (SIZE - id) % SIZE;
+    float2 h0Opposite;
+    [branch] if (any(id == 0))
+    {
+        h0Opposite = Amplitude(opposite, _Cascade, -k);
+    }
+    else
+    {
+        h0Opposite = _SpectrumRead[uint3(opposite, _Cascade)];
+    }
+    float phase = Frequency(kLength) * (_WaveTime + _CascadeShape[_Cascade].w);
     float2 turn = float2(cos(phase), sin(phase));
-    float2 h = Multiply(spectrum.xy, turn) + Multiply(float2(spectrum.z, -spectrum.w), float2(turn.x, -turn.y));
+    float2 h = Multiply(h0, turn) + Multiply(float2(h0Opposite.x, -h0Opposite.y), float2(turn.x, -turn.y));
     float2 ih = float2(-h.y, h.x);
     float2 unit = kLength > 1e-6 ? k / kLength : 0;
     // Horizontal displacement D = i k / |k| h moves the surface toward the crests (Gerstner trochoids), so the crests
@@ -242,8 +250,7 @@ uint Reverse(uint value)
 [numthreads(SIZE, 1, 1)]
 void FFTRows(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 {
-    group.z += _CascadeFirst;
-    uint3 texel = uint3(thread.x, group.y, group.z);
+    uint2 texel = uint2(thread.x, group.y);
     _SharedA[Reverse(thread.x)] = _BufferA[texel];
     _SharedB[Reverse(thread.x)] = _BufferB[texel];
     InverseFFT(thread.x);
@@ -254,8 +261,7 @@ void FFTRows(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 [numthreads(SIZE, 1, 1)]
 void FFTColumns(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 {
-    group.z += _CascadeFirst;
-    uint3 texel = uint3(group.y, thread.x, group.z);
+    uint2 texel = uint2(group.y, thread.x);
     _SharedA[Reverse(thread.x)] = _BufferA[texel];
     _SharedB[Reverse(thread.x)] = _BufferB[texel];
     InverseFFT(thread.x);
@@ -264,9 +270,9 @@ void FFTColumns(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 }
 
 [numthreads(8, 8, 1)]
-void Assemble(uint3 id : SV_DispatchThreadID)
+void Assemble(uint2 id : SV_DispatchThreadID)
 {
-    id.z += _CascadeFirst;
+    uint3 target = uint3(id, _Cascade);
     // The spectrum is centred on texel SIZE / 2, which shifts every result by (-1)^(x + y).
     float sign = ((id.x + id.y) & 1) ? -1.0 : 1.0;
     float4 a = _BufferA[id] * sign;
@@ -276,29 +282,29 @@ void Assemble(uint3 id : SV_DispatchThreadID)
     float dzz = chop * b.w;
     float dxz = chop * a.w;
     float jacobian = (1.0 + dxx) * (1.0 + dzz) - dxz * dxz;
-    _Displacement[id] = float4(chop * a.x, a.z, chop * a.y, jacobian);
+    _Displacement[target] = float4(chop * a.x, a.z, chop * a.y, jacobian);
     float2 slope = b.xy / (1.0 + abs(float2(dxx, dzz)));
-    _Derivatives[id] = float4(slope, slope * slope);
+    _Derivatives[target] = float4(slope, slope * slope);
 }
 
 // Foam grows where the Jacobian is below the whitecap value of the cascade and decays everywhere. It drifts with the
 // wind, and a blend with the texels one step up and down the wind stretches it into streaks.
 [numthreads(8, 8, 1)]
-void Foam(uint3 id : SV_DispatchThreadID)
+void Foam(uint2 id : SV_DispatchThreadID)
 {
-    id.z += _CascadeFirst;
-    float size = _CascadeShape[id.z].z;
-    float4 foam = _CascadeFoam[id.z];
+    uint3 target = uint3(id, _Cascade);
+    float size = _CascadeShape[_Cascade].z;
+    float4 foam = _CascadeFoam[_Cascade];
     // The drift and the wind are world XZ vectors. They turn with the tile of the cascade.
-    float2 turn = _CascadeTurn[id.z].xy;
+    float2 turn = _CascadeTurn[_Cascade].xy;
     float2 drift = float2(turn.x * _FoamDrift.x - turn.y * _FoamDrift.y, turn.y * _FoamDrift.x + turn.x * _FoamDrift.y);
     float2 wind = float2(turn.x * _FoamDrift.z - turn.y * _FoamDrift.w, turn.y * _FoamDrift.z + turn.x * _FoamDrift.w);
-    float2 uv = (id.xy + 0.5) / SIZE - drift / size;
+    float2 uv = (id + 0.5) / SIZE - drift / size;
     float2 streak = wind / SIZE;
-    float previous = _FoamPrevious.SampleLevel(sampler_linear_repeat, float3(uv, id.z), 0);
-    float along = 0.5 * (_FoamPrevious.SampleLevel(sampler_linear_repeat, float3(uv + streak, id.z), 0) +
-        _FoamPrevious.SampleLevel(sampler_linear_repeat, float3(uv - streak, id.z), 0));
+    float previous = _FoamPrevious.SampleLevel(sampler_linear_repeat, uv, 0);
+    float along = 0.5 * (_FoamPrevious.SampleLevel(sampler_linear_repeat, uv + streak, 0) +
+        _FoamPrevious.SampleLevel(sampler_linear_repeat, uv - streak, 0));
     previous = lerp(previous, along, _FoamStep.x) * _FoamStep.w;
-    float source = max(foam.x - _Displacement[id].w, 0.0);
-    _Foam[id] = saturate(previous * foam.z + source * foam.y);
+    float source = max(foam.x - _Displacement[target].w, 0.0);
+    _Foam[target] = saturate(previous * foam.z + source * foam.y);
 }

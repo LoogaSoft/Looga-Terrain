@@ -67,6 +67,7 @@ namespace LoogaSoft.Terrain.Water
         private const float WarmUpStep = 0.1f;
 
         private static readonly int SpectrumId = Shader.PropertyToID("_Spectrum");
+        private static readonly int SpectrumReadId = Shader.PropertyToID("_SpectrumRead");
         private static readonly int BufferAId = Shader.PropertyToID("_BufferA");
         private static readonly int BufferBId = Shader.PropertyToID("_BufferB");
         private static readonly int DisplacementId = Shader.PropertyToID("_Displacement");
@@ -86,7 +87,7 @@ namespace LoogaSoft.Terrain.Water
         };
         private static readonly int OceanId = Shader.PropertyToID("_Ocean");
         private static readonly int WaveTimeId = Shader.PropertyToID("_WaveTime");
-        private static readonly int CascadeFirstId = Shader.PropertyToID("_CascadeFirst");
+        private static readonly int CascadeId = Shader.PropertyToID("_Cascade");
         private static readonly int FoamId = Shader.PropertyToID("_Foam");
         private static readonly int FoamPreviousId = Shader.PropertyToID("_FoamPrevious");
         private static readonly int FoamStepId = Shader.PropertyToID("_FoamStep");
@@ -193,6 +194,7 @@ namespace LoogaSoft.Terrain.Water
         private int _assembleKernel;
         private int _foamKernel;
         private RenderTexture _spectrum;
+        // Scratch of one cascade: the fields of the FFT, and the foam before the step.
         private RenderTexture _bufferA;
         private RenderTexture _bufferB;
         private RenderTexture _displacement;
@@ -502,15 +504,15 @@ namespace LoogaSoft.Terrain.Water
                 _textureSize = Size;
                 _textureCascades = CascadeCount;
                 _textureHalf = _halfPrecisionFFT;
-                _spectrum = CreateArray("Looga Ocean Spectrum", GraphicsFormat.R32G32B32A32_SFloat, false);
+                _spectrum = CreateTexture("Looga Ocean Spectrum", GraphicsFormat.R32G32_SFloat, true, false);
                 GraphicsFormat bufferFormat = _halfPrecisionFFT ? GraphicsFormat.R16G16B16A16_SFloat :
                     GraphicsFormat.R32G32B32A32_SFloat;
-                _bufferA = CreateArray("Looga Ocean Buffer A", bufferFormat, false);
-                _bufferB = CreateArray("Looga Ocean Buffer B", bufferFormat, false);
-                _displacement = CreateArray("Looga Ocean Displacement", GraphicsFormat.R16G16B16A16_SFloat, true);
-                _derivatives = CreateArray("Looga Ocean Derivatives", GraphicsFormat.R16G16B16A16_SFloat, true);
-                _foam = CreateArray("Looga Ocean Foam", GraphicsFormat.R16_SFloat, true);
-                _foamPrevious = CreateArray("Looga Ocean Foam Previous", GraphicsFormat.R16_SFloat, true);
+                _bufferA = CreateTexture("Looga Ocean Buffer A", bufferFormat, false, false);
+                _bufferB = CreateTexture("Looga Ocean Buffer B", bufferFormat, false, false);
+                _displacement = CreateTexture("Looga Ocean Displacement", GraphicsFormat.R16G16B16A16_SFloat, true, true);
+                _derivatives = CreateTexture("Looga Ocean Derivatives", GraphicsFormat.R16G16B16A16_SFloat, true, true);
+                _foam = CreateTexture("Looga Ocean Foam", GraphicsFormat.R16_SFloat, true, true);
+                _foamPrevious = CreateTexture("Looga Ocean Foam Previous", GraphicsFormat.R16_SFloat, false, false);
                 _spectrumDirty = true;
                 restart = true;
             }
@@ -521,9 +523,12 @@ namespace LoogaSoft.Terrain.Water
             if (_spectrumDirty)
             {
                 SetParameters();
-                _commands.SetComputeIntParam(_compute, CascadeFirstId, 0);
                 _commands.SetComputeTextureParam(_compute, _initKernel, SpectrumId, _spectrum);
-                _commands.DispatchCompute(_compute, _initKernel, Size / 8, Size / 8, CascadeCount);
+                for (int cascade = 0; cascade < CascadeCount; cascade++)
+                {
+                    _commands.SetComputeIntParam(_compute, CascadeId, cascade);
+                    _commands.DispatchCompute(_compute, _initKernel, Size / 8, Size / 8, 1);
+                }
                 _spectrumDirty = false;
             }
 
@@ -610,26 +615,10 @@ namespace LoogaSoft.Terrain.Water
             _foamOffsetZ += wind.y * _foamDrift * step;
         }
 
-        // One wave and foam step of the cascades first to first + count - 1: the spectrum at the time, the FFT, the
-        // fields, then the foam. A clear step starts the foam from nothing.
+        // One wave and foam step of the cascades first to first + count - 1. A clear step starts the foam from nothing.
         private void Step(float time, float step, bool clear, int first, int count)
         {
-            int groups = Size / 8;
-            _commands.SetComputeIntParam(_compute, CascadeFirstId, first);
             _commands.SetComputeFloatParam(_compute, WaveTimeId, time);
-            _commands.SetComputeTextureParam(_compute, _evolveKernel, SpectrumId, _spectrum);
-            _commands.SetComputeTextureParam(_compute, _evolveKernel, BufferAId, _bufferA);
-            _commands.SetComputeTextureParam(_compute, _evolveKernel, BufferBId, _bufferB);
-            _commands.DispatchCompute(_compute, _evolveKernel, groups, groups, count);
-            DispatchFFT(_rowsKernel, count);
-            DispatchFFT(_columnsKernel, count);
-            _commands.SetComputeTextureParam(_compute, _assembleKernel, BufferAId, _bufferA);
-            _commands.SetComputeTextureParam(_compute, _assembleKernel, BufferBId, _bufferB);
-            _commands.SetComputeTextureParam(_compute, _assembleKernel, DisplacementId, _displacement);
-            _commands.SetComputeTextureParam(_compute, _assembleKernel, DerivativesId, _derivatives);
-            _commands.DispatchCompute(_compute, _assembleKernel, groups, groups, count);
-
-            // The step reads the foam of the previous step from the copy, then copies its new foam into the copy.
             Vector2 wind = WindVector();
             double drift = _foamDrift * step;
             // Foam growth and decay of GodotOceanWaves: more foam amount grows faster and decays slower.
@@ -645,14 +634,36 @@ namespace LoogaSoft.Terrain.Water
             _commands.SetComputeVectorParam(_compute, FoamStepId, new Vector4(streak, 0f, 0f, clear ? 0f : 1f));
             _commands.SetComputeVectorParam(_compute, FoamDriftId,
                 new Vector4(wind.x * (float)drift, wind.y * (float)drift, wind.x, wind.y));
+            for (int cascade = first; cascade < first + count; cascade++)
+            {
+                StepCascade(cascade);
+            }
+        }
+
+        // The spectrum of one cascade at the time, the FFT, the fields, then the foam. The buffers hold one cascade, so
+        // the memory does not grow with the number of cascades.
+        private void StepCascade(int cascade)
+        {
+            int groups = Size / 8;
+            _commands.SetComputeIntParam(_compute, CascadeId, cascade);
+            _commands.SetComputeTextureParam(_compute, _evolveKernel, SpectrumReadId, _spectrum);
+            _commands.SetComputeTextureParam(_compute, _evolveKernel, BufferAId, _bufferA);
+            _commands.SetComputeTextureParam(_compute, _evolveKernel, BufferBId, _bufferB);
+            _commands.DispatchCompute(_compute, _evolveKernel, groups, groups, 1);
+            DispatchFFT(_rowsKernel);
+            DispatchFFT(_columnsKernel);
+            _commands.SetComputeTextureParam(_compute, _assembleKernel, BufferAId, _bufferA);
+            _commands.SetComputeTextureParam(_compute, _assembleKernel, BufferBId, _bufferB);
+            _commands.SetComputeTextureParam(_compute, _assembleKernel, DisplacementId, _displacement);
+            _commands.SetComputeTextureParam(_compute, _assembleKernel, DerivativesId, _derivatives);
+            _commands.DispatchCompute(_compute, _assembleKernel, groups, groups, 1);
+
+            // The step reads the foam of the previous step from a copy.
+            _commands.CopyTexture(_foam, cascade, 0, _foamPrevious, 0, 0);
             _commands.SetComputeTextureParam(_compute, _foamKernel, DisplacementId, _displacement);
             _commands.SetComputeTextureParam(_compute, _foamKernel, FoamPreviousId, _foamPrevious);
             _commands.SetComputeTextureParam(_compute, _foamKernel, FoamId, _foam);
-            _commands.DispatchCompute(_compute, _foamKernel, groups, groups, count);
-            for (int cascade = first; cascade < first + count; cascade++)
-            {
-                _commands.CopyTexture(_foam, cascade, 0, _foamPrevious, cascade, 0);
-            }
+            _commands.DispatchCompute(_compute, _foamKernel, groups, groups, 1);
         }
 
         // Unit vector in world XZ of the wind of the first cascade.
@@ -662,11 +673,11 @@ namespace LoogaSoft.Terrain.Water
             return new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
         }
 
-        private void DispatchFFT(int kernel, int count)
+        private void DispatchFFT(int kernel)
         {
             _commands.SetComputeTextureParam(_compute, kernel, BufferAId, _bufferA);
             _commands.SetComputeTextureParam(_compute, kernel, BufferBId, _bufferB);
-            _commands.DispatchCompute(_compute, kernel, 1, Size, count);
+            _commands.DispatchCompute(_compute, kernel, 1, Size, 1);
         }
 
         // The compute shader keeps these values for every later dispatch.
@@ -708,12 +719,13 @@ namespace LoogaSoft.Terrain.Water
             return true;
         }
 
-        private RenderTexture CreateArray(string name, GraphicsFormat format, bool mips)
+        // A texture for all cascades, or for one.
+        private RenderTexture CreateTexture(string name, GraphicsFormat format, bool allCascades, bool mips)
         {
             var descriptor = new RenderTextureDescriptor(Size, Size, format, 0)
             {
-                dimension = TextureDimension.Tex2DArray,
-                volumeDepth = CascadeCount,
+                dimension = allCascades ? TextureDimension.Tex2DArray : TextureDimension.Tex2D,
+                volumeDepth = allCascades ? CascadeCount : 1,
                 enableRandomWrite = true,
                 useMipMap = mips,
                 autoGenerateMips = false

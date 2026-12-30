@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Changed: the ocean waves (`LoogaOceanWaves`) use less graphics memory, with the same waves. The spectrum keeps each wave once, not twice,
+  and the FFT and the foam use scratch textures of one cascade. Four cascades of 1024 texels: 146 MB, before 235 MB.
 - Changed: the release of the stamp textures after a load does not open the file of each texture any more
   (`LoogaStampSourceResidency`). Kubera World: 0.6 s less for each script reload.
 - Changed: a script reload does not wait for a cliff wall whose spline has no path, and the cave rock lining does not check its ground
