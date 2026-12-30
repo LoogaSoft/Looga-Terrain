@@ -13,7 +13,7 @@ namespace LoogaSoft.Terrain.Water
     /// the waves (its length is 1 / wave speed, in seconds per metre). A is 1 where the waves of one front arrive and
     /// falls to 0 where two fronts meet, so the shader has no crease there. With swell, A is also lower where the waves
     /// turned far from the swell direction, for example on a shore that faces away from it. The field comes from the
-    /// shore texture (R distance, G depth), so it is built again after a script reload. Built from lines, R is the time
+    /// shore texture (R distance, G depth). Built from lines, R is the time
     /// that a wave needs from the lines to a texel instead (the waves that run out from the plunge of a fall), and GB
     /// points back toward the lines.
     /// </summary>
@@ -245,11 +245,13 @@ namespace LoogaSoft.Terrain.Water
             _texture.Apply(false, false);
         }
 
-        /// <summary>Takes a built field texture, for example from a shipped file. Not for a field built from lines.</summary>
-        public void Adopt(Texture2D texture)
+        /// <summary>Takes a built field, for example from a shipped file or from before a script reload.</summary>
+        /// <param name="along">The distances of <see cref="AlongTexture"/> for a field built from lines, else null.</param>
+        public void Adopt(Texture2D texture, Texture2D along = null)
         {
             Release();
             _texture = texture;
+            _alongTexture = along;
         }
 
         /// <summary>Destroys the texture.</summary>

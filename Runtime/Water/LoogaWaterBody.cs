@@ -206,6 +206,10 @@ namespace LoogaSoft.Terrain.Water
         private readonly WaterShoreWaveField _plungeWaveField = new("Looga Water Plunge Waves");
         private readonly List<Vector4> _plungeLines = new();
         private Hash128 _plungeWaveInputs;
+        // The inputs of the last build of the shore waves.
+        private Hash128 _shoreWaveInputs;
+        // True after a script reload until the network has a solution: the kept plunge waves stay.
+        [NonSerialized] private bool _keepsPlungeWaves;
         private readonly WaterNearShoreField _nearShore = new();
         private readonly WaterCurrentField _currents = new();
         private static readonly List<LoogaWaterFlow> CurrentZones = new();
@@ -1116,12 +1120,23 @@ namespace LoogaSoft.Terrain.Water
                 _shoreWaveField.Release();
                 return;
             }
+            _shoreWaveInputs = ReadShoreWaveInputs(out float period, out Vector2 swell);
+            _shoreWaveField.Build(_shore.Texture, _shore.TexelSize, period, swell);
+        }
+
+        private Hash128 ReadShoreWaveInputs(out float period, out Vector2 swell)
+        {
             Material material = GetComponent<MeshRenderer>().sharedMaterial;
-            float period = material && material.HasProperty(ShoreWavePeriodId)
+            period = material && material.HasProperty(ShoreWavePeriodId)
                 ? material.GetFloat(ShoreWavePeriodId)
                 : DefaultShoreWavePeriod;
-            _shoreWaveField.Build(_shore.Texture, _shore.TexelSize, period,
-                _shoreWaveSwell ? SwellVector() : Vector2.zero);
+            swell = _shoreWaveSwell ? SwellVector() : Vector2.zero;
+            var inputs = new Hash128();
+            inputs.Append(_shore.Texture.GetEntityId().ToString());
+            inputs.Append(_shore.TexelSize);
+            inputs.Append(period);
+            inputs.Append(ref swell);
+            return inputs;
         }
 
         // The plunge waves run out from the plunge lines of the network falls into this body. They need the shore
@@ -1134,6 +1149,9 @@ namespace LoogaSoft.Terrain.Water
             // reload has no joints until its flow builds again.
             LoogaWaterNetwork network = _network ? _network : LoogaWaterNetwork.Find(this);
             WaterNetworkGraph graph = network ? network.SolvedGraph : null;
+            if (_keepsPlungeWaves && !force && network && graph == null) return false;
+
+            _keepsPlungeWaves = false;
             int jointCount = graph != null ? graph.JointFlows.Count : 0;
             for (int index = 0; index < jointCount; index++)
             {
@@ -1667,6 +1685,11 @@ namespace LoogaSoft.Terrain.Water
             public Rect CoverageRect;
             public bool CoverageOpen;
             public string OutputKey;
+            public ulong ShoreWaves;
+            public string ShoreWaveInputs;
+            public ulong PlungeWaves;
+            public ulong PlungeAlong;
+            public string PlungeWaveInputs;
         }
 
         // Stores the output for the next domain. Returns false when the body must build after the reload. The foam
@@ -1675,6 +1698,14 @@ namespace LoogaSoft.Terrain.Water
         {
 #if UNITY_EDITOR
             if (_buildQueued || _flowQueued || _shoreQueued || !_mesh || VertexCount == 0) return false;
+
+            // The DontSave textures of the waves outlive the domain. The next domain must adopt or destroy them, else each
+            // script reload leaks them (Kubera World 12-07: 295 textures, 1.5 GB GPU after a day of reloads).
+            if (UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                _shoreWaveField.Release();
+                _plungeWaveField.Release();
+            }
             GeneratedReloadHandover.Store(ReloadKey, new ReloadState
             {
                 Mesh = GeneratedReloadHandover.Id(_mesh),
@@ -1692,15 +1723,14 @@ namespace LoogaSoft.Terrain.Water
                 Coverage = _coverage.IsBuilt ? GeneratedReloadHandover.Id(_coverage.Texture) : 0,
                 CoverageRect = _coverage.Rect,
                 CoverageOpen = _coverage.OpenOutside,
-                OutputKey = _outputKey.ToString()
+                OutputKey = _outputKey.ToString(),
+                ShoreWaves = GeneratedReloadHandover.Id(_shoreWaveField.Texture),
+                ShoreWaveInputs = _shoreWaveInputs.ToString(),
+                PlungeWaves = GeneratedReloadHandover.Id(_plungeWaveField.Texture),
+                PlungeAlong = GeneratedReloadHandover.Id(_plungeWaveField.AlongTexture),
+                PlungeWaveInputs = _plungeWaveInputs.ToString()
             });
             _foam.Release();
-            // The wave fields are not handed over: the next domain builds them again (AdoptAfterReload, PrepareCamera).
-            // Their DontSave textures outlive the domain, so without the release each script reload leaked them
-            // (Kubera World 12-07: 295 textures, 1.5 GB GPU and 3.1 GB RAM after a day of reloads).
-            _shoreWaveField.Release();
-            _plungeWaveField.Release();
-            _plungeWaveInputs = default;
             return true;
 #else
             return false;
@@ -1716,6 +1746,9 @@ namespace LoogaSoft.Terrain.Water
             var shore = GeneratedReloadHandover.Find<Texture2D>(state.Shore);
             var regime = GeneratedReloadHandover.Find<Texture2D>(state.Regime);
             var coverage = GeneratedReloadHandover.Find<Texture2D>(state.Coverage);
+            _shoreWaveField.Adopt(GeneratedReloadHandover.Find<Texture2D>(state.ShoreWaves));
+            _plungeWaveField.Adopt(GeneratedReloadHandover.Find<Texture2D>(state.PlungeWaves),
+                GeneratedReloadHandover.Find<Texture2D>(state.PlungeAlong));
             if (!mesh || state.Shore != 0 && !shore || state.Coverage != 0 && !coverage ||
                 !GeneratedReloadHandover.CanAdoptFor(this))
             {
@@ -1723,6 +1756,8 @@ namespace LoogaSoft.Terrain.Water
                 if (shore) DestroyImmediate(shore);
                 if (regime) DestroyImmediate(regime);
                 if (coverage) DestroyImmediate(coverage);
+                _shoreWaveField.Release();
+                _plungeWaveField.Release();
                 return false;
             }
 
@@ -1748,7 +1783,12 @@ namespace LoogaSoft.Terrain.Water
             {
                 _coverage.Adopt(coverage, state.CoverageRect, state.CoverageOpen);
             }
-            RebuildShoreWaves();
+            _shoreWaveInputs = Hash128.Parse(state.ShoreWaveInputs ?? string.Empty);
+            bool sameWaves = _shoreWaves && _shore.IsBuilt && _shoreWaveField.Texture &&
+                _shoreWaveInputs == ReadShoreWaveInputs(out _, out _);
+            if (!sameWaves) RebuildShoreWaves();
+            _plungeWaveInputs = Hash128.Parse(state.PlungeWaveInputs ?? string.Empty);
+            _keepsPlungeWaves = _plungeWaveField.Texture;
             ApplyShore();
             return true;
 #else

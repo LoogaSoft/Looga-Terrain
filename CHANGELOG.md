@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Changed: a water body keeps its shore waves and plunge waves over a script reload (`LoogaWaterBody`), as it keeps its mesh and its shore.
+  It built them again after each reload. Kubera World: 0.8 s less for each script reload, with the same textures.
+- Changed: the stamp world reads the waiting height stamps only once for each editor update, also when many rocks and roads ask
+  (`LoogaStampWorld`). Kubera World: 0.8 s less for each script reload.
 - Fixed: Looga Vines far from the world origin could not build as virtual geometry ("A position is too far from the origin"). Each vine mesh
   now has its origin near its middle.
 - Fixed: the hash of an edited terrain read all its heights into one script array (64 MB with 4097 texels), so the script heap grew. It

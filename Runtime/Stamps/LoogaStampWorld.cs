@@ -1346,7 +1346,7 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 if (world.IsUpdating || world.HasRequestedUpdate || world._provisionalBaseHeights.Count > 0 ||
                     world.BaseHeightChecksOpen ||
-                    world.HeightStampsWait()) return false;
+                    world.HeightStampsWaitInUpdate()) return false;
             }
             return true;
         }
@@ -1446,6 +1446,40 @@ namespace LoogaSoft.Terrain.Stamps
                 }
             }
         }
+
+        // Many generated objects ask in the same editor update, and the check reads all stamps. The answer stays for the
+        // update until a stamp changes. A loop that waits inside one update gets a new answer after the longest time.
+        private bool HeightStampsWaitInUpdate()
+        {
+#if UNITY_EDITOR
+            const double longest = 0.1;
+            double now = UnityEditor.EditorApplication.timeSinceStartup;
+            var key = (_editorUpdates, RevisionChanges);
+            if (key != _waitKey || now - _waitTime > longest)
+            {
+                _waits = HeightStampsWait();
+                _waitKey = key;
+                _waitTime = now;
+            }
+            return _waits;
+#else
+            return HeightStampsWait();
+#endif
+        }
+
+#if UNITY_EDITOR
+        // Starts at 1, so the key of a new world is out of date.
+        private static int _editorUpdates = 1;
+        [NonSerialized] private (int Update, int Revision) _waitKey;
+        [NonSerialized] private double _waitTime;
+        [NonSerialized] private bool _waits;
+
+        [UnityEditor.InitializeOnLoadMethod]
+        private static void CountEditorUpdates()
+        {
+            UnityEditor.EditorApplication.update += () => _editorUpdates++;
+        }
+#endif
 
         // The base heights are without the ground rise stamps, so they do not wait for them.
         private bool HeightStampsWait()
