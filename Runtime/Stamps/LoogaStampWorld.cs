@@ -975,8 +975,8 @@ namespace LoogaSoft.Terrain.Stamps
             GetComponentsInChildren(false, modifiers);
             // A stamp that waits for the textures of its texture source has no result yet. Without the skip, a Min
             // stamp with an empty texture would cut its whole area down to its bottom.
-            modifiers.RemoveAll(modifier => !modifier.enabled || LoogaStampTextureSource.Waits(modifier) ||
-                modifier is LoogaNeighbourhoodStamp { IsReady: false });
+            modifiers.RemoveAll(modifier => !modifier.enabled || !modifier.IsReady ||
+                LoogaStampTextureSource.Waits(modifier));
         }
 
         #region Data upgrade
@@ -1091,10 +1091,7 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 if (modifier == snapshot) break;
                 if (!modifier.enabled) continue;
-                if (LoogaStampTextureSource.Waits(modifier) || modifier is LoogaNeighbourhoodStamp { IsReady: false })
-                {
-                    return false;
-                }
+                if (!modifier.IsReady || LoogaStampTextureSource.Waits(modifier)) return false;
             }
             return true;
         }
@@ -1814,8 +1811,8 @@ namespace LoogaSoft.Terrain.Stamps
             GetComponentsInChildren(false, _waitModifiers);
             foreach (LoogaHeightModifier modifier in _waitModifiers)
             {
-                if (modifier.enabled && modifier is not LoogaGroundRise && (LoogaStampTextureSource.Waits(modifier) ||
-                        modifier is LoogaNeighbourhoodStamp { IsReady: false })) return true;
+                if (modifier.enabled && modifier is not LoogaGroundRise &&
+                    (!modifier.IsReady || LoogaStampTextureSource.Waits(modifier))) return true;
             }
             return false;
         }

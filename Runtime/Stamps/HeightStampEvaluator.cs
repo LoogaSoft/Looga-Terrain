@@ -109,6 +109,10 @@ namespace LoogaSoft.Terrain.Stamps
             new Vector4(0f, 0f, 0f, 1f)
         };
 
+        // The falloff of the height layers: the weight map, or full weight.
+        private static readonly StampFalloff LayerFalloff = CreateFalloff(FalloffShape.Texture);
+        private static readonly StampFalloff FullWeight = CreateFalloff(FalloffShape.Global);
+
         #region Parameter targets
         // Compute kernels and raster passes take the same parameters through this interface.
         internal interface IParameterTarget
@@ -693,6 +697,13 @@ namespace LoogaSoft.Terrain.Stamps
                     SetStampParameters(_computeTarget, tile, stamp, tileToStamp);
                     Dispatch(_applyKernel, texels.width, texels.height);
                 }
+                else if (modifier is LoogaHeightLayerStamp layers)
+                {
+                    foreach (HeightLayer layer in layers.Layers)
+                    {
+                        if (StampMapping.Touches(layer.Area, tileRect)) ApplyLayer(tile, layer, heights);
+                    }
+                }
                 else if (modifier is LoogaSplinePath path)
                 {
                     // A path changes every texel that its distance field reaches, so it runs on the full tile.
@@ -742,6 +753,36 @@ namespace LoogaSoft.Terrain.Stamps
                 }
                 LastStampCount++;
             }
+        }
+
+        private void ApplyLayer(in StampTile tile, in HeightLayer layer, RenderTexture heights)
+        {
+            Matrix4x4 tileToArea = StampMapping.TileToArea(tile, layer.Area);
+            RectInt texels = StampMapping.StampTexels(tileToArea, tile.Resolution);
+            if (texels.width <= 0 || texels.height <= 0) return;
+            _computeTarget.Kernel = _applyKernel;
+            _compute.SetTexture(_applyKernel, HeightsId, heights);
+            _compute.SetInts(RectOffsetId, texels.x, texels.y);
+            _compute.SetInts(RectSizeId, texels.width, texels.height);
+            // An Add layer adds its height to the ground, so the height of the tile does not count.
+            float bottom = layer.Mode == HeightCombineMode.Add ? layer.Bottom : layer.Bottom - tile.Position.y;
+            _compute.SetMatrix(TileToStampId, tileToArea);
+            _compute.SetTexture(_applyKernel, StampTextureId, HeightLayer.TextureOf(layer.Height));
+            _compute.SetFloat(MipBiasId, 0f);
+            _compute.SetInt(UsePowerTiltId, 0);
+            _compute.SetVector(HeightRangeId, new Vector2(bottom, bottom + layer.Range) / tile.RealHeight);
+            _compute.SetInt(CombineModeId, (int)layer.Mode);
+            _compute.SetInt(FalloffApplyId, (int)FalloffApply.Weight);
+            SetFalloff(_computeTarget, tile, layer.HasFalloff ? LayerFalloff : FullWeight, _distanceField, _waterFields,
+                layer.HasFalloff ? HeightLayer.TextureOf(layer.Falloff) : null);
+            Dispatch(_applyKernel, texels.width, texels.height);
+        }
+
+        private static StampFalloff CreateFalloff(FalloffShape shape)
+        {
+            var falloff = new StampFalloff();
+            falloff.SetShape(shape, new Vector2(0f, 1f), FalloffEasing.Linear);
+            return falloff;
         }
 
         private void EnsureWork(in StampTile tile)

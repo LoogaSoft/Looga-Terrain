@@ -49,6 +49,15 @@ namespace LoogaSoft.Terrain.Stamps
                 Matrix4x4.Scale(new Vector3(tile.Size.x, tile.Size.z, 1f));
         }
 
+        /// <summary>Matrix from the tile position to the UV of a world XZ rectangle.</summary>
+        internal static Matrix4x4 TileToArea(in StampTile tile, Rect area)
+        {
+            return Matrix4x4.Translate(new Vector3(0.5f, 0.5f, 0f)) *
+                Matrix4x4.Scale(new Vector3(1f / area.width, 1f / area.height, 0f)) *
+                Matrix4x4.Translate(new Vector3(tile.Position.x - area.center.x, tile.Position.z - area.center.y, 0f)) *
+                Matrix4x4.Scale(new Vector3(tile.Size.x, tile.Size.z, 1f));
+        }
+
         /// <summary>
         /// Noise UV of a tile position: position * zw + xy. It is the world position in units of
         /// <see cref="NoiseUnit"/>, so the noise continues over tiles of all sizes.

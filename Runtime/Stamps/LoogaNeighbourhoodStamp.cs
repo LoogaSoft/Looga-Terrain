@@ -14,14 +14,8 @@ namespace LoogaSoft.Terrain.Stamps
     /// </remarks>
     public abstract class LoogaNeighbourhoodStamp : LoogaHeightModifier
     {
-        private Rect? _changedRegion;
-
         /// <summary>Distance in metres that the stamp reads around each sample.</summary>
         public abstract float Reach { get; }
-
-        /// <summary>False while the stamp has no result, for example before a generator prepares it. The stamp world
-        /// then leaves the stamp out.</summary>
-        public virtual bool IsReady => true;
 
         /// <summary>False for a stamp that reads no neighbour heights. Its tiles then need no border rings.</summary>
         internal virtual bool ReadsNeighbours => true;
@@ -35,31 +29,6 @@ namespace LoogaSoft.Terrain.Stamps
         internal void ApplyTile(NeighbourhoodTile tile)
         {
             Apply(tile);
-        }
-
-        /// <summary>
-        /// Marks a change of the result inside a world XZ region only, so the editor updater updates only that region,
-        /// not the whole area. Outside the region, the stamp must give the same result as before. Call
-        /// <see cref="LoogaHeightModifier.MarkChanged()"/> for a change of the whole area.
-        /// </summary>
-        protected void MarkChanged(Rect changedRegion)
-        {
-            _changedRegion = _changedRegion.HasValue
-                ? Rect.MinMaxRect(Mathf.Min(_changedRegion.Value.xMin, changedRegion.xMin),
-                    Mathf.Min(_changedRegion.Value.yMin, changedRegion.yMin),
-                    Mathf.Max(_changedRegion.Value.xMax, changedRegion.xMax),
-                    Mathf.Max(_changedRegion.Value.yMax, changedRegion.yMax))
-                : changedRegion;
-            LoogaStampWorld.RevisionChanges++;
-        }
-
-        /// <summary>Takes the region of the changes since the last call. The editor updater calls it.</summary>
-        internal bool TakeChangedRegion(out Rect region)
-        {
-            region = _changedRegion ?? default;
-            bool changed = _changedRegion.HasValue;
-            _changedRegion = null;
-            return changed;
         }
 
         internal override Rect GetCullRect()

@@ -13,6 +13,19 @@ namespace LoogaSoft.Terrain.Stamps
         internal int Revision { get; private set; }
 
         [System.NonSerialized] private int _serializedHash;
+        private Rect? _changedRegion;
+
+        /// <summary>
+        /// False while the modifier has no result, for example before a generator prepares it. The stamp world then leaves
+        /// the modifier out.
+        /// </summary>
+        public virtual bool IsReady => true;
+
+        /// <summary>
+        /// True when the modifier marks the region of each change of its area, so a change of its culling rectangle alone
+        /// updates nothing.
+        /// </summary>
+        internal virtual bool ReportsChangedArea => false;
 
         /// <summary>
         /// Marks the settings as changed, so the editor updater applies them again. Scripts call it after they change
@@ -22,6 +35,26 @@ namespace LoogaSoft.Terrain.Stamps
         {
             Revision++;
             LoogaStampWorld.RevisionChanges++;
+        }
+
+        /// <summary>
+        /// Marks a change of the result inside a world XZ region only, so the editor updater updates only that region,
+        /// not the whole area. Outside the region, the modifier must give the same result as before. Call
+        /// <see cref="MarkChanged()"/> for a change of the whole area.
+        /// </summary>
+        protected void MarkChanged(Rect changedRegion)
+        {
+            _changedRegion = SplineGeometry.Union(_changedRegion, changedRegion);
+            LoogaStampWorld.RevisionChanges++;
+        }
+
+        /// <summary>Takes the region of the changes since the last call. The editor updater calls it.</summary>
+        internal bool TakeChangedRegion(out Rect region)
+        {
+            region = _changedRegion ?? default;
+            bool changed = _changedRegion.HasValue;
+            _changedRegion = null;
+            return changed;
         }
 
         // Unity also calls OnValidate after a script reload and after an undo of another object in the same hierarchy,

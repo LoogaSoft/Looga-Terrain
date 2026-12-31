@@ -983,9 +983,10 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             Rect? dirty = null;
             current.Cull = GetCullRect(modifier);
             bool cullChanged = current.Cull != previous.Cull;
-            // The culling rectangle around many outlines can cover all terrains. A change of one outline updates only the
+            // The culling rectangle around many outlines or layers can cover all terrains. A change of one updates only the
             // ground near it.
-            if (ownChange || (cullChanged && !HasOutlines(modifier)))
+            if (ownChange || (cullChanged && !HasOutlines(modifier) &&
+                    modifier is not LoogaHeightModifier { ReportsChangedArea: true }))
             {
                 // A settings, transform or bounds change can affect the whole culling rectangle. The distance field of a
                 // texture or placement modifier depends only on its spline area or path.
@@ -1019,15 +1020,15 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             return dirty;
         }
 
-        // Area where the textures of the modifier's texture source changed since the last tick, or where a
-        // neighbourhood stamp reported a change of its result, or null.
+        // Area where the textures of the modifier's texture source changed since the last tick, or where a height
+        // modifier reported a change of its result, or null.
         private static Rect? SourceChange(MonoBehaviour modifier)
         {
             Rect? change = modifier.TryGetComponent(out LoogaStampTextureSource source) &&
                 source.TakeChangedRegion(out Rect region)
                 ? region
                 : null;
-            if (modifier is LoogaNeighbourhoodStamp neighbourhood && neighbourhood.TakeChangedRegion(out Rect stampRegion))
+            if (modifier is LoogaHeightModifier height && height.TakeChangedRegion(out Rect stampRegion))
             {
                 change = Union(change, stampRegion);
             }
@@ -1046,7 +1047,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 Transform = modifier.transform.localToWorldMatrix,
                 // A stamp without a result counts as inactive, as in LoogaStampWorld.GetHeightModifiers.
                 Active = modifier.isActiveAndEnabled && !LoogaStampTextureSource.Waits(modifier) &&
-                    modifier is not LoogaNeighbourhoodStamp { IsReady: false }
+                    modifier is not LoogaHeightModifier { IsReady: false }
             };
             StampFalloff falloff = null;
             if (modifier is LoogaHeightModifier height)

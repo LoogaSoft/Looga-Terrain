@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: `LoogaHeightLayerStamp`, a base for generators. One stamp applies any number of generated height maps, for example all cliffs of a
+  coast, in place of one height stamp for each map. A change of one map updates only its ground.
 - Added: Pad Stamp. One stamp makes level ground for any number of pads, for example building sites. Each child object with a closed spline is one
   pad: the ground inside gets the height of the object and goes back to the old ground over the fade. Move, turn or reshape a pad through its
   object, and duplicate it for a new pad. The Pad component (or a Road Pad) gives a pad its own fade, or keeps its ground as it is.

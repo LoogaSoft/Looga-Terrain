@@ -719,7 +719,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             return file.Exists ? file.Length + ":" + file.LastWriteTimeUtc.Ticks : "missing";
         }
 
-        // True when an enabled modifier waits for its texture source. The terrains then lack its result.
+        // True when an enabled modifier waits for its texture source or its layers. The terrains then lack its result.
         private static bool AnyModifierWaits(LoogaStampWorld world)
         {
             world.GetComponentsInChildren(false, Sources);
@@ -728,6 +728,10 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 if (!source.isActiveAndEnabled) continue;
                 if (Waits<LoogaTextureModifier>(source) || Waits<LoogaPlacementModifier>(source) ||
                     Waits<LoogaHeightModifier>(source)) return true;
+            }
+            foreach (LoogaHeightLayerStamp stamp in world.GetComponentsInChildren<LoogaHeightLayerStamp>(false))
+            {
+                if (stamp.enabled && !stamp.IsReady) return true;
             }
             return false;
         }
