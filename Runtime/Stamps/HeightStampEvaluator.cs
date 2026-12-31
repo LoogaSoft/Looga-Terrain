@@ -963,7 +963,7 @@ namespace LoogaSoft.Terrain.Stamps
 
             target.SetMatrix(TileToStampId, tileToStamp);
             target.SetTexture(StampTextureId, texture ? texture : Texture2D.blackTexture);
-            target.SetFloat(MipBiasId, stamp.MipBias);
+            target.SetFloat(MipBiasId, stamp.MipLevelOf(area, texture));
             target.SetInt(UsePowerTiltId, usePowerTilt ? 1 : 0);
             target.SetFloat(PowerId, stamp.Power);
             target.SetVector(TiltId, stamp.Tilt);

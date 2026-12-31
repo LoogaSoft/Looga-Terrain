@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: Detail Size of the height stamp. It sets the smallest detail of the height texture in metres, so places of different size and with
+  different textures get the same smoothness without a mip bias for each one.
 - Added: Passes of the smooth stamp. One stamp repeats its smoothing up to 8 times, for wide and very smooth ground.
 - Added: Area Profile of the height stamp. A curve sets the height over the distance from the edge of the spline area or water area of the stamp,
   so one stamp makes a complete shore, bank or ramp along any outline.

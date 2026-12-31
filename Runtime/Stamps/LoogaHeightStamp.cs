@@ -49,6 +49,9 @@ namespace LoogaSoft.Terrain.Stamps
         [System.NonSerialized] private Texture2D _unsavedTexture;
         [Tooltip("Mip level of the texture samples. Fractions blend two levels. Textures without mipmaps ignore it.")]
         [SerializeField, Range(0f, 6f)] private float _mipBias;
+        [Tooltip("Smallest detail of the height texture in metres. It sets the mip level from the size of the stamp or place, " +
+                 "so all places get the same smoothness. 0 = use the mip bias.")]
+        [SerializeField, Min(0f)] private float _detailSize;
         [Tooltip("Exponent on the texture sample. 1 = unchanged.")]
         [SerializeField, Range(0.1f, 8f)] private float _power = 1f;
         [Tooltip("Height added across the stamp, in stamp height units. " +
@@ -91,6 +94,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>The entity ID of the height texture. It does not load the texture.</summary>
         internal EntityId TextureId => StampTexture.IdOf(_texture, _unsavedTexture);
         public float MipBias => _mipBias;
+        public float DetailSize => _detailSize;
         public float Power => _power;
         public Vector2 Tilt => _tilt;
         public StampFalloff Falloff => _falloff;
@@ -135,6 +139,22 @@ namespace LoogaSoft.Terrain.Stamps
             _power = power;
             _tilt = tilt;
             MarkChanged();
+        }
+
+        /// <summary>Sets the smallest detail of the height texture in metres. 0 uses the mip bias.</summary>
+        public void SetDetailSize(float metres)
+        {
+            _detailSize = Mathf.Max(0f, metres);
+            MarkChanged();
+        }
+
+        /// <summary>The mip level of a height texture on an area: from the detail size, or the mip bias.</summary>
+        internal float MipLevelOf(Transform area, Texture texture)
+        {
+            if (_detailSize <= 0f || !texture) return _mipBias;
+            Vector3 size = area.lossyScale;
+            float texel = Mathf.Max(Mathf.Abs(size.x) / texture.width, Mathf.Abs(size.z) / texture.height);
+            return texel > 0f ? Mathf.Max(0f, Mathf.Log(_detailSize / texel, 2f)) : 0f;
         }
 
         /// <summary>Sets how the falloff applies. Converters and tests use it.</summary>

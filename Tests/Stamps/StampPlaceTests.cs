@@ -102,6 +102,46 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             }
         }
 
+        // The places have a texel size of 0.5 m and 1 m, so a detail of 4 m is mip level 3 and 2.
+        [Test]
+        public void DetailSizeGivesEachPlaceItsMipLevel()
+        {
+            var texture = new Texture2D(128, 128, TextureFormat.RFloat, true, true);
+            _owned.Add(texture);
+            var values = new float[128 * 128];
+            for (int i = 0; i < values.Length; i++)
+            {
+                values[i] = Mathf.PerlinNoise(i % 128 * 0.31f, i / 128 * 0.31f);
+            }
+            texture.SetPixelData(values, 0);
+            texture.Apply(true);
+            var places = new (Vector3 position, Vector3 scale, float mip)[]
+            {
+                (new Vector3(60f, 15f, 50f), new Vector3(64f, 30f, 64f), 3f),
+                (new Vector3(210f, 15f, 50f), new Vector3(128f, 30f, 128f), 2f)
+            };
+            var single = new List<GameObject>();
+            foreach ((Vector3 position, Vector3 scale, float mip) in places)
+            {
+                LoogaHeightStamp one = AddStamp("Single", texture, FalloffShape.Range, HeightCombineMode.Max);
+                one.SetHeight(HeightCombineMode.Max, texture, mip, 1f, Vector2.zero);
+                Place(one.transform, position, 0f, scale);
+                single.Add(one.gameObject);
+            }
+            ushort[][] expected = Evaluate();
+            single.ForEach(Object.DestroyImmediate);
+
+            LoogaHeightStamp stamp = AddStamp("Places", texture, FalloffShape.Range, HeightCombineMode.Max);
+            stamp.SetChildPlaces(true);
+            foreach ((Vector3 position, Vector3 scale, float _) in places)
+            {
+                AddPlace(stamp, position, 0f, scale);
+            }
+            Assert.That(Evaluate(), Is.Not.EqualTo(expected), "Full detail");
+            stamp.SetDetailSize(4f);
+            Assert.That(Evaluate(), Is.EqualTo(expected));
+        }
+
         // Before the profile, a slope along an outline needed one Override stamp for each step.
         [Test]
         public void AreaProfileGivesTheSameHeightsAsOneStampForEachStep()
