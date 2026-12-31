@@ -145,8 +145,8 @@ namespace LoogaSoft.Terrain.Geology
             terrain.WaitForReads();
             _groundHash = terrain.Hash();
             var placements = new List<CliffWallKitBuilder.Placement>();
-            Coverage = CaveRockLiningBuilder.Build(cave, _rocks.Copy(), CliffWallKitPiece.Read(_rocks.Pieces),
-                terrain, placements);
+            Coverage = CaveRockLiningBuilder.Build(cave.Segments, _system.BumpSize, _rocks.Copy(),
+                CliffWallKitPiece.Read(_rocks.Pieces), terrain, placements);
             _output = RockKitOutput.Create(this, placements, _rocks.Colliders, false);
 #if UNITY_EDITOR
             if (!Application.isPlaying) Write(CacheKey());
@@ -288,8 +288,6 @@ namespace LoogaSoft.Terrain.Geology
                 ReleaseGroundRead();
                 if (same) return;
                 _builtKey = default;
-                _output?.Release();
-                _output = null;
                 StartBuild(CacheKey());
                 return;
             }
@@ -308,6 +306,7 @@ namespace LoogaSoft.Terrain.Geology
 
         private void StartBuild(Hash128 key)
         {
+            CancelBuild();
             CaveSpace cave = _system.CopyLinedSpace(out Bounds bounds);
             if (cave.Segments.Length == 0)
             {
@@ -321,9 +320,10 @@ namespace LoogaSoft.Terrain.Geology
             build.GroundHash = build.Terrain.Hash();
             CaveRockLining rocks = _rocks.Copy();
             List<CliffWallKitPiece> pieces = CliffWallKitPiece.Read(rocks.Pieces);
+            float bumpSize = _system.BumpSize;
             CancellationToken cancel = build.Cancel.Token;
-            build.Task = Task.Run(() =>
-                CaveRockLiningBuilder.Build(cave, rocks, pieces, build.Terrain, build.Placements, cancel));
+            build.Task = Task.Run(() => CaveRockLiningBuilder.Build(cave.Segments, bumpSize, rocks, pieces, build.Terrain,
+                build.Placements, cancel));
             _build = build;
         }
 
