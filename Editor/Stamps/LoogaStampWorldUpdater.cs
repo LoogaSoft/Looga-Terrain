@@ -167,6 +167,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             internal double RetryTime;
             // Editor time of the last height or texture write.
             internal double LastWrite;
+            // Terrains with content that are new under the world and wait for the user.
+            internal int NewTerrains;
             // The change signal and revision counts and the editor time of the last capture.
             internal int CapturedSignals;
             internal int CapturedRevisions = -1;
@@ -403,7 +405,15 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                         state.CapturedSignals = _changeSignals;
                         state.CapturedRevisions = LoogaStampWorld.RevisionChanges;
                         state.LastCapture = now;
+                        FindNewTerrains(world, state, first);
+                        Rect? terrains = world.TakeTerrainChange();
                         Capture(world, state, first, out heights, out textures, _placementChange);
+                        if (terrains.HasValue)
+                        {
+                            NoteChange(world, "terrains added, moved or removed " + terrains.Value);
+                            heights = Union(heights, terrains);
+                            textures = Union(textures, terrains);
+                        }
                     }
                     else
                     {
@@ -584,6 +594,21 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 _step = "surface fields";
                 world.StepSurfaceFields();
             }
+        }
+
+        // Adds blank terrains that are new under the world. Other new terrains wait for the user, because the stamps would
+        // replace their content.
+        private static void FindNewTerrains(LoogaStampWorld world, WorldState state, bool first)
+        {
+            int waiting = world.AddBlankTerrains(out bool added);
+            if (added) EditorUtility.SetDirty(world);
+            if (!first && waiting > state.NewTerrains)
+            {
+                Debug.Log("Looga Stamps: " + waiting + (waiting == 1 ? " terrain is" : " terrains are") + " new under '" +
+                    world.name + "' and not changed yet. Select it and press Add to shape " +
+                    (waiting == 1 ? "it" : "them") + " with the stamps.", world);
+            }
+            state.NewTerrains = waiting;
         }
 
         // Gives the collected areas of the modifiers that waited for their texture source at the load to this tick, when

@@ -9,7 +9,14 @@
   stamp. The terrain changes a little, so look at it before you save the scene.
 - Changed: slope filters use the true slope angle for all tile sizes. A stamp of an older version converts its limits one time, for the most
   common tile size of its world, so the look stays about the same there. Tiles of another size change.
-- Changed: the stamp world shows only the terrains, the collider area with its margin, and a rebuild button.
+- Changed: a stamp world controls the terrains below it in the hierarchy. Drag a terrain in, and the stamps shape it. Drag it out, and the stamps
+  leave it as it is. A terrain with content waits: the inspector shows a button that adds it, because the stamps replace its heights, texture
+  layers, trees and details. A new or moved terrain updates only its own area.
+- Changed: the inspector of the stamp world shows the number of active and inactive terrains and stamps and a rebuild button. The terrain list is hidden.
+- Added: GameObject > Looga > Stamp World makes a stamp world with one group for the terrains and one for the stamps. Selected terrains move into it.
+- Removed: the collider area and its margin. All placed objects near a collider user get colliders. Kubera World: 5 MB more memory, no more time.
+- API: `SetTerrains` moves terrains that are outside the stamp world into it. New: `AddTerrains`, `GetNewTerrains`, `GetOutsideTerrains`,
+  `ForgetOutsideTerrains`.
 - Changed: the memory budgets of the distance fields and the water fields are settings for each computer
   (Preferences > LoogaSoft > Stamps), from 64 to 1024 MB.
 - Changed: the falloff edge noise of all stamps is in metres for all shapes. Before, height, smooth, talus and erosion stamps divided it by twice the

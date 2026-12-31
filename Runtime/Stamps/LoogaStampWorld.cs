@@ -11,12 +11,14 @@ using Unity.Jobs;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
+using UnityEngine.Serialization;
 
 namespace LoogaSoft.Terrain.Stamps
 {
     /// <summary>
-    /// Root of a Looga stamp set. The heights of the listed terrains come only from the child height modifiers
-    /// (height stamps and spline paths), in hierarchy order, starting from height 0.
+    /// Root of a Looga stamp set. The terrains and the stamps are children of this object, at any depth. The heights of the
+    /// terrains come only from the height modifiers (height stamps and spline paths), in hierarchy order, starting from
+    /// height 0.
     /// </summary>
     /// <remarks>
     /// A full rebuild evaluates every terrain. A region update evaluates only the terrains that a world rectangle
@@ -44,22 +46,21 @@ namespace LoogaSoft.Terrain.Stamps
         // texture source. The editor updater compares all modifiers with their last state only after a change.
         internal static int RevisionChanges;
 
-        [Header("Terrain")]
-        [Tooltip("Terrains that this stamp set owns. Their heightmaps are replaced on a rebuild.")]
-        [SerializeField] private UnityEngine.Terrain[] _terrains = Array.Empty<UnityEngine.Terrain>();
+        // The terrains that belong to the stamps. Each one is used only while it is under this object. The order stays the
+        // same when the hierarchy changes, and the saved results of the stamps name the terrains by their index.
+        [SerializeField, HideInInspector, FormerlySerializedAs("_terrains")]
+        private UnityEngine.Terrain[] _addedTerrains = Array.Empty<UnityEngine.Terrain>();
+        private readonly List<UnityEngine.Terrain> _newTerrains = new();
+        // The added terrains under this object. Null = find them again.
+        [NonSerialized] private UnityEngine.Terrain[] _ownedTerrains;
+        // Position and size of the owned terrains at the last TakeTerrainChange. Null = not read yet.
+        [NonSerialized] private Dictionary<UnityEngine.Terrain, TerrainPlace> _terrainPlaces;
 
         // Turned off only by scripts, for example for a long job.
         [SerializeField, HideInInspector] private bool _updateInEditor = true;
         // Holds the object stamp placements. The world creates it as a child on the first write.
         [SerializeField, HideInInspector] private InstanceSet _placementSet;
 
-        [Header("Colliders")]
-        [Tooltip("Optional area for collider copies. Object placements outside the area and its margin get no " +
-                 "colliders, for example placements far from the playable area. Empty gives all placements colliders. " +
-                 "A change applies at the next placement write.")]
-        [SerializeField] private LoogaSplineArea _colliderArea;
-        [Tooltip("Distance in metres outside the collider area in which placements still get colliders.")]
-        [SerializeField, Min(0f)] private float _colliderAreaMargin = 100f;
         // Detail layers that the detail stamps painted at the last placement write. The list is saved with the scene.
         // A full write after a script reload or a scene load has no stored placements, so the list tells it which
         // layers to clear when their stamps are gone. A layer that no stamp painted, for example a hand-painted
@@ -97,9 +98,6 @@ namespace LoogaSoft.Terrain.Stamps
         [NonSerialized] private string _keptPlacementsPath;
         [NonSerialized] private UnityEngine.Object[] _keptPlacementsObjects;
 #endif
-        // Positions that get collider copies, from the collider area. One filter object, so the set sees no change.
-        private readonly ColliderAreaMask _colliderMask = new();
-        private Func<Vector3, bool> _colliderFilter;
         // Height writes of UpdateRegionWithoutWait whose check of the samples outside the copied area is on the GPU.
         private readonly List<PendingHeights> _pendingHeights = new();
         // Modifiers of IsSnapshotReady, used again for each check. The rock face queue checks it for each build.
@@ -112,7 +110,10 @@ namespace LoogaSoft.Terrain.Stamps
         private bool _requestedAll;
         private Rect _requestedRegion;
 
-        public IReadOnlyList<UnityEngine.Terrain> Terrains => _terrains;
+        /// <summary>
+        /// The terrains that the stamps change: the added terrains under this object. See <see cref="AddTerrains"/>.
+        /// </summary>
+        public IReadOnlyList<UnityEngine.Terrain> Terrains => OwnedTerrains;
         /// <summary>True when the terrains update in the editor when a stamp, spline or painted area changes.</summary>
         public bool UpdateInEditor => _updateInEditor;
 
@@ -257,11 +258,6 @@ namespace LoogaSoft.Terrain.Stamps
         {
             Enabled.Add(this);
             TerrainCallbacks.heightmapChanged += OnHeightmapChanged;
-            // The set makes its collider copies when it is enabled. The filter is not saved, so set it again.
-            if (_placementSet)
-            {
-                ApplyColliderArea(_placementSet);
-            }
             TakeTextureLayersAfterReload();
             TakePlacementsAfterReload();
             TakeBaseHeightsAfterReload();
@@ -356,7 +352,7 @@ namespace LoogaSoft.Terrain.Stamps
             for (int i = 0; i < count; i++)
             {
                 var terrain = Geology.GeneratedReloadHandover.Find<UnityEngine.Terrain>(kept.Terrains[i]);
-                if (!valid || !terrain || !terrain.terrainData || Array.IndexOf(_terrains, terrain) < 0)
+                if (!valid || !terrain || !terrain.terrainData || Array.IndexOf(OwnedTerrains, terrain) < 0)
                 {
                     StampMap.Release(kept.Layers[i], true);
                     StampMap.Release(kept.Weights[i], true);
@@ -523,7 +519,7 @@ namespace LoogaSoft.Terrain.Stamps
             for (int i = 0; i < count; i++)
             {
                 var terrain = Geology.GeneratedReloadHandover.Find<UnityEngine.Terrain>(kept.Terrains[i]);
-                if (!terrain || !terrain.terrainData || Array.IndexOf(_terrains, terrain) < 0)
+                if (!terrain || !terrain.terrainData || Array.IndexOf(OwnedTerrains, terrain) < 0)
                 {
                     StampMap.Release(kept.Heights[i], false);
                     continue;
@@ -702,19 +698,205 @@ namespace LoogaSoft.Terrain.Stamps
         // Every height write reports here, also a terrain brush or an undo outside the world.
         private void OnHeightmapChanged(UnityEngine.Terrain terrain, RectInt region, bool synchronized)
         {
-            if (_surfaceFields == null || Array.IndexOf(_terrains, terrain) < 0) return;
+            if (_surfaceFields == null || Array.IndexOf(OwnedTerrains, terrain) < 0) return;
             Rect changed = SampleRect(new StampTile(terrain), region);
             _fieldMaps?.InvalidateFlow(changed);
             _surfaceFields.MarkChanged(changed);
         }
 
-        /// <summary>Sets the owned terrains. Their order is the tile order of seam averaging.</summary>
+        #region Terrains
+        private UnityEngine.Terrain[] OwnedTerrains => _ownedTerrains ??= Array.FindAll(_addedTerrains, IsUnder);
+
+        /// <summary>
+        /// Replaces the terrains of the world. A terrain that is not under this object moves under it, into the child
+        /// "Terrains" when there is one. Request an update after it. Their order is the tile order of seam averaging.
+        /// </summary>
         public void SetTerrains(UnityEngine.Terrain[] terrains)
         {
-            _terrains = terrains ?? Array.Empty<UnityEngine.Terrain>();
+            _addedTerrains = terrains ?? Array.Empty<UnityEngine.Terrain>();
+            foreach (UnityEngine.Terrain terrain in _addedTerrains)
+            {
+                if (terrain && !IsUnder(terrain)) terrain.transform.SetParent(TerrainParent, true);
+            }
+            _ownedTerrains = null;
+            _terrainPlaces = null;
             AdoptStoredPlacements(null);
             ReleaseResources();
         }
+
+        /// <summary>
+        /// Adds terrains under this object to the world. The stamps replace their heights, texture layers and details. With
+        /// live updates, only the new terrains and the edges next to them update.
+        /// </summary>
+        public void AddTerrains(IEnumerable<UnityEngine.Terrain> terrains)
+        {
+            var added = new List<UnityEngine.Terrain>(_addedTerrains);
+            added.RemoveAll(terrain => !terrain);
+            foreach (UnityEngine.Terrain terrain in terrains)
+            {
+                if (terrain && IsUnder(terrain) && !added.Contains(terrain)) added.Add(terrain);
+            }
+            _addedTerrains = added.ToArray();
+            _ownedTerrains = null;
+        }
+
+        /// <summary>Gets the terrains under this object that are not added yet. The stamps do not change them.</summary>
+        public void GetNewTerrains(List<UnityEngine.Terrain> terrains)
+        {
+            GetComponentsInChildren(true, terrains);
+            terrains.RemoveAll(terrain => Array.IndexOf(_addedTerrains, terrain) >= 0 || !terrain.terrainData ||
+                !IsUnder(terrain));
+        }
+
+        /// <summary>Gets the added terrains that are not under this object now. The stamps do not change them.</summary>
+        public void GetOutsideTerrains(List<UnityEngine.Terrain> terrains)
+        {
+            terrains.Clear();
+            foreach (UnityEngine.Terrain terrain in _addedTerrains)
+            {
+                if (terrain && !IsUnder(terrain)) terrains.Add(terrain);
+            }
+        }
+
+        /// <summary>Forgets the added terrains that are not under this object now. They keep their current state.</summary>
+        public void ForgetOutsideTerrains()
+        {
+            _addedTerrains = Array.FindAll(_addedTerrains, IsUnder);
+        }
+
+        /// <summary>The object that holds the terrains of the world: the child "Terrains", or the world itself.</summary>
+        internal Transform TerrainParent
+        {
+            get
+            {
+                Transform parent = transform.Find("Terrains");
+                return parent ? parent : transform;
+            }
+        }
+
+        private bool IsUnder(UnityEngine.Terrain terrain)
+        {
+            return terrain && terrain.GetComponentInParent<LoogaStampWorld>(true) == this;
+        }
+
+        // A terrain without heights, painted layers, details or trees, so the stamps replace nothing.
+        private static bool IsBlank(TerrainData data)
+        {
+            // The bounds of flat ground are 0.1 mm higher than the ground.
+            return data.bounds.max.y < 0.001f && data.alphamapLayers <= 1 && data.detailPrototypes.Length == 0 &&
+                data.treeInstanceCount == 0;
+        }
+
+        /// <summary>
+        /// Adds the new terrains under this object that are blank. Returns the number of the other new terrains: they hold
+        /// work that the stamps would replace, so the user adds them in the inspector.
+        /// </summary>
+        internal int AddBlankTerrains(out bool added)
+        {
+            added = false;
+            GetNewTerrains(_newTerrains);
+            if (_newTerrains.Count == 0) return 0;
+            List<UnityEngine.Terrain> blank = _newTerrains.FindAll(terrain => IsBlank(terrain.terrainData));
+            added = blank.Count > 0;
+            if (added) AddTerrains(blank);
+            return _newTerrains.Count - blank.Count;
+        }
+
+        /// <summary>
+        /// Finds the terrains of the world again. Returns the area of the terrains that are new, moved or gone since the
+        /// last call, or null. The first call only stores them. The results of gone and moved terrains are dropped.
+        /// </summary>
+        internal Rect? TakeTerrainChange()
+        {
+            Dictionary<UnityEngine.Terrain, TerrainPlace> previous = _terrainPlaces;
+            if (previous != null && SamePlaces(previous)) return null;
+
+            _ownedTerrains = null;
+            _terrainPlaces = new Dictionary<UnityEngine.Terrain, TerrainPlace>();
+            foreach (UnityEngine.Terrain terrain in OwnedTerrains)
+            {
+                if (terrain.terrainData) _terrainPlaces[terrain] = new TerrainPlace(terrain);
+            }
+            if (previous == null) return null;
+
+            Rect? changed = null;
+            foreach (KeyValuePair<UnityEngine.Terrain, TerrainPlace> pair in _terrainPlaces)
+            {
+                if (!previous.TryGetValue(pair.Key, out TerrainPlace place) || !place.Equals(pair.Value))
+                {
+                    changed = Union(changed, pair.Value.Rect);
+                }
+            }
+            var gone = new List<UnityEngine.Terrain>();
+            foreach (KeyValuePair<UnityEngine.Terrain, TerrainPlace> pair in previous)
+            {
+                if (_terrainPlaces.TryGetValue(pair.Key, out TerrainPlace place) && place.Equals(pair.Value)) continue;
+                changed = Union(changed, pair.Value.Rect);
+                gone.Add(pair.Key);
+            }
+            Forget(gone);
+            // The terrains next to the area update their edges.
+            return changed.HasValue ? Grow(changed.Value, 1f) : null;
+        }
+
+        private bool SamePlaces(Dictionary<UnityEngine.Terrain, TerrainPlace> places)
+        {
+            int count = 0;
+            foreach (UnityEngine.Terrain terrain in _addedTerrains)
+            {
+                if (!IsUnder(terrain) || !terrain.terrainData) continue;
+                if (!places.TryGetValue(terrain, out TerrainPlace place) || !place.Equals(new TerrainPlace(terrain)))
+                {
+                    return false;
+                }
+                count++;
+            }
+            return count == places.Count;
+        }
+
+        // Drops the stored results of terrains, and the objects that the stamps placed on them.
+        private void Forget(List<UnityEngine.Terrain> terrains)
+        {
+            if (terrains.Count == 0) return;
+            foreach (UnityEngine.Terrain terrain in terrains)
+            {
+                ForgetTextureLayers(terrain);
+                if (_baseHeights.Remove(terrain, out StampMap heights)) heights.Dispose();
+                _validBaseHeights.Remove(terrain);
+                _provisionalBaseHeights.Remove(terrain);
+            }
+            if (!HasStoredPlacements) return;
+            CancelPendingPlacements();
+            if (StoredPlacements == null) return;
+            StoredPlacements.Remove(terrains);
+            WritePlacements(StoredPlacements);
+        }
+
+        private static Rect Union(Rect? a, Rect b)
+        {
+            return a.HasValue ? Rect.MinMaxRect(Mathf.Min(a.Value.xMin, b.xMin), Mathf.Min(a.Value.yMin, b.yMin),
+                Mathf.Max(a.Value.xMax, b.xMax), Mathf.Max(a.Value.yMax, b.yMax)) : b;
+        }
+
+        private readonly struct TerrainPlace : IEquatable<TerrainPlace>
+        {
+            private readonly Vector3 _position;
+            private readonly Vector3 _size;
+
+            internal TerrainPlace(UnityEngine.Terrain terrain)
+            {
+                _position = terrain.GetPosition();
+                _size = terrain.terrainData.size;
+            }
+
+            internal Rect Rect => new(_position.x, _position.z, _size.x, _size.z);
+
+            public bool Equals(TerrainPlace other)
+            {
+                return _position == other._position && _size == other._size;
+            }
+        }
+        #endregion
 
         /// <summary>Turns the live updates in the editor on or off. The scene keeps the value.</summary>
         public void SetUpdateInEditor(bool update)
@@ -764,6 +946,27 @@ namespace LoogaSoft.Terrain.Stamps
         {
             _placementSet = set;
             AdoptStoredPlacements(null);
+        }
+
+        /// <summary>
+        /// Gets the objects under this object that have a stamp. The value is true when a stamp of the object is active.
+        /// </summary>
+        internal void GetStampObjects(Dictionary<GameObject, bool> stamps)
+        {
+            stamps.Clear();
+            Add(GetComponentsInChildren<LoogaHeightModifier>(true));
+            Add(GetComponentsInChildren<LoogaTextureModifier>(true));
+            Add(GetComponentsInChildren<LoogaPlacementModifier>(true));
+            Add(GetComponentsInChildren<LoogaPathClear>(true));
+
+            void Add(MonoBehaviour[] modifiers)
+            {
+                foreach (MonoBehaviour modifier in modifiers)
+                {
+                    stamps.TryGetValue(modifier.gameObject, out bool active);
+                    stamps[modifier.gameObject] = active || modifier.isActiveAndEnabled;
+                }
+            }
         }
 
         /// <summary>Gets the active height modifiers in apply order.</summary>
@@ -1443,7 +1646,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             foreach (LoogaStampWorld world in Enabled)
             {
-                if (Array.IndexOf(world._terrains, terrain) >= 0) return world.GetBaseHeights(terrain);
+                if (Array.IndexOf(world.OwnedTerrains, terrain) >= 0) return world.GetBaseHeights(terrain);
             }
             return null;
         }
@@ -1486,7 +1689,7 @@ namespace LoogaSoft.Terrain.Stamps
         private List<UnityEngine.Terrain> FindMissingBaseHeights(UnityEngine.Terrain terrain)
         {
             var missing = new List<UnityEngine.Terrain>();
-            foreach (UnityEngine.Terrain other in _terrains)
+            foreach (UnityEngine.Terrain other in OwnedTerrains)
             {
                 if (other && other != terrain && other.terrainData && TouchesRise(other) && !HasValidBaseHeights(other))
                 {
@@ -1771,7 +1974,7 @@ namespace LoogaSoft.Terrain.Stamps
             }
             if (Application.isPlaying) return;
             var batch = new List<UnityEngine.Terrain>();
-            foreach (UnityEngine.Terrain terrain in _terrains)
+            foreach (UnityEngine.Terrain terrain in OwnedTerrains)
             {
                 if (!terrain || !terrain.terrainData || !terrains.Contains(terrain) || !TouchesRise(terrain) ||
                     LoadValidBaseHeights(terrain)) continue;
@@ -2099,8 +2302,8 @@ namespace LoogaSoft.Terrain.Stamps
         // Terrains in the world order. A region keeps only the terrains whose rectangle touches it.
         private List<StampTile> GetTiles(Rect? region)
         {
-            var tiles = new List<StampTile>(_terrains.Length);
-            foreach (UnityEngine.Terrain terrain in _terrains)
+            var tiles = new List<StampTile>(OwnedTerrains.Length);
+            foreach (UnityEngine.Terrain terrain in OwnedTerrains)
             {
                 if (!terrain || !terrain.terrainData) continue;
                 var tile = new StampTile(terrain);
@@ -2114,7 +2317,7 @@ namespace LoogaSoft.Terrain.Stamps
         internal Rect WorldRect()
         {
             Rect? all = null;
-            foreach (UnityEngine.Terrain terrain in _terrains)
+            foreach (UnityEngine.Terrain terrain in OwnedTerrains)
             {
                 if (!terrain || !terrain.terrainData) continue;
                 Rect rect = new StampTile(terrain).WorldRect;
@@ -2162,9 +2365,15 @@ namespace LoogaSoft.Terrain.Stamps
         /// <returns>The number of terrains that changed.</returns>
         public int SyncTerrainLayers()
         {
+            return SyncTerrainLayers(null);
+        }
+
+        // Adds the changed terrains to the list.
+        private int SyncTerrainLayers(List<UnityEngine.Terrain> changedTerrains)
+        {
             TerrainLayer[] layers = GetTerrainLayers().ToArray();
             int changed = 0;
-            foreach (UnityEngine.Terrain terrain in _terrains)
+            foreach (UnityEngine.Terrain terrain in OwnedTerrains)
             {
                 if (!terrain || !terrain.terrainData) continue;
                 TerrainLayer[] current = terrain.terrainData.terrainLayers;
@@ -2180,12 +2389,13 @@ namespace LoogaSoft.Terrain.Stamps
                 {
                     renderer.RefreshSource();
                 }
+                changedTerrains?.Add(terrain);
                 changed++;
             }
             // Terrains that draw with a Looga terrain surface need the same layer list in the surface.
             if (changed > 0)
             {
-                LoogaTerrainSurfaceBinding.SyncSurfaceLayers(_terrains);
+                LoogaTerrainSurfaceBinding.SyncSurfaceLayers(OwnedTerrains);
             }
             return changed;
         }
@@ -2300,7 +2510,7 @@ namespace LoogaSoft.Terrain.Stamps
             if (!needed) return null;
             sources ??= CreateFieldSources(new List<StampTile>());
             _placementFieldMaps ??= new PlacementFieldMaps();
-            Texture fields = _placementFieldMaps.Build(tile, sources, _terrains);
+            Texture fields = _placementFieldMaps.Build(tile, sources, OwnedTerrains);
             NoteRefusedReads(tile.WorldRect);
             return fields;
         }
@@ -2326,7 +2536,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             PrepareBaseHeights(tiles);
             var world = new HashSet<UnityEngine.Terrain>();
-            foreach (UnityEngine.Terrain terrain in _terrains)
+            foreach (UnityEngine.Terrain terrain in OwnedTerrains)
             {
                 if (terrain && terrain.terrainData) world.Add(terrain);
             }
@@ -2403,19 +2613,16 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>
         /// Evaluates the textures of the terrains near a world XZ rectangle and writes them on the GPU. The rectangle
         /// grows by two alphamap texels, so a change next to a tile edge also updates the neighbor. Edges and corners
-        /// against other terrains keep their stored texels. Without stored maps of every terrain, or after a change of
-        /// the layer list, all terrains are rebuilt.
+        /// against other terrains keep their stored texels. Without stored maps of a terrain that the region does not
+        /// cover, or after a change of its layer list, all terrains are rebuilt.
         /// </summary>
         /// <returns>The number of terrains written.</returns>
         public int UpdateTextureRegion(Rect worldRegion)
         {
-            if (SyncTerrainLayers() > 0 || !HasAllTextureLayers())
-            {
-                RebuildTextures();
-                return _textureLayers.Count;
-            }
+            var relayered = new List<UnityEngine.Terrain>();
+            SyncTerrainLayers(relayered);
             float margin = 0f;
-            foreach (UnityEngine.Terrain terrain in _terrains)
+            foreach (UnityEngine.Terrain terrain in OwnedTerrains)
             {
                 if (!terrain || !terrain.terrainData) continue;
                 margin = Mathf.Max(margin,
@@ -2423,9 +2630,16 @@ namespace LoogaSoft.Terrain.Stamps
             }
             Rect region = Rect.MinMaxRect(worldRegion.xMin - margin, worldRegion.yMin - margin,
                 worldRegion.xMax + margin, worldRegion.yMax + margin);
+            if (relayered.Exists(terrain => !Covers(region, terrain)) || !HasTextureLayers(region))
+            {
+                RebuildTextures();
+                return _textureLayers.Count;
+            }
+            // Their stored maps count the layers of the old list.
+            relayered.ForEach(ForgetTextureLayers);
             List<StampTile> tiles = GetTiles(region);
             if (tiles.Count == 0) return 0;
-            if (!LoadTextureLayers(tiles))
+            if (!LoadTextureLayers(tiles, region))
             {
                 RebuildTextures();
                 return _textureLayers.Count;
@@ -2494,7 +2708,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// </summary>
         public Texture2D MeasureTerrainFlow(UnityEngine.Terrain terrain)
         {
-            if (!terrain || !terrain.terrainData || Array.IndexOf(_terrains, terrain) < 0) return null;
+            if (!terrain || !terrain.terrainData || Array.IndexOf(OwnedTerrains, terrain) < 0) return null;
             CreateTextureEvaluator();
             using HeightSampling heights = CreateHeightSampling(new[] { new StampTile(terrain) });
             Texture2D flow = _fieldMaps.Get(new StampTile(terrain), heights.Get, true)?.Water;
@@ -2514,7 +2728,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             shape = null;
             faces = null;
-            if (!terrain || !terrain.terrainData || Array.IndexOf(_terrains, terrain) < 0) return false;
+            if (!terrain || !terrain.terrainData || Array.IndexOf(OwnedTerrains, terrain) < 0) return false;
             CreateTextureEvaluator();
             using HeightSampling heights = CreateHeightSampling(new[] { new StampTile(terrain) });
             TerrainFieldMaps.TileFields fields = _fieldMaps.Measure(new StampTile(terrain), heights.Get);
@@ -2531,13 +2745,13 @@ namespace LoogaSoft.Terrain.Stamps
         /// </summary>
         public Texture2D MeasurePlacementFields(UnityEngine.Terrain terrain)
         {
-            if (!terrain || !terrain.terrainData || Array.IndexOf(_terrains, terrain) < 0 || !HasStoredPlacements)
+            if (!terrain || !terrain.terrainData || Array.IndexOf(OwnedTerrains, terrain) < 0 || !HasStoredPlacements)
             {
                 return null;
             }
             _placementFieldMaps ??= new PlacementFieldMaps();
             var tile = new StampTile(terrain);
-            Texture2D fields = _placementFieldMaps.Build(tile, CreateFieldSources(new List<StampTile>()), _terrains);
+            Texture2D fields = _placementFieldMaps.Build(tile, CreateFieldSources(new List<StampTile>()), OwnedTerrains);
             NoteRefusedReads(tile.WorldRect);
             return fields;
         }
@@ -2583,7 +2797,7 @@ namespace LoogaSoft.Terrain.Stamps
             _surfaceFields ??= new SurfaceFieldMaps();
             CreateTextureEvaluator();
             using HeightSampling heights = CreateHeightSampling(_surfaceFields.Pending > 0 ? GetTiles(null) : null);
-            _surfaceFields.Step(_terrains, _fieldMaps, heights.Get);
+            _surfaceFields.Step(OwnedTerrains, _fieldMaps, heights.Get);
             // A player does not use the flow again, and the flow of a tile takes about 1 MB.
             if (Application.isPlaying && _surfaceFields.Pending == 0)
             {
@@ -2753,9 +2967,15 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>True when the world has layer and weight maps of every terrain, so texture edits update regions.</summary>
         internal bool HasAllTextureLayers()
         {
-            foreach (UnityEngine.Terrain terrain in _terrains)
+            return HasTextureLayers(null);
+        }
+
+        // All texels of a terrain that the region covers are evaluated again, so it needs no stored maps.
+        private bool HasTextureLayers(Rect? region)
+        {
+            foreach (UnityEngine.Terrain terrain in OwnedTerrains)
             {
-                if (!terrain || !terrain.terrainData) continue;
+                if (!terrain || !terrain.terrainData || region.HasValue && Covers(region.Value, terrain)) continue;
                 if (!_textureLayers.TryGetValue(terrain, out TextureStampEvaluator.TileLayers tile) ||
                     !tile.HasContent || tile.Width != TextureStampEvaluator.ControlResolution(terrain))
                 {
@@ -2765,15 +2985,29 @@ namespace LoogaSoft.Terrain.Stamps
             return true;
         }
 
+        private static bool Covers(Rect region, UnityEngine.Terrain terrain)
+        {
+            Rect rect = new StampTile(terrain).WorldRect;
+            return region.xMin <= rect.xMin && region.yMin <= rect.yMin && region.xMax >= rect.xMax &&
+                region.yMax >= rect.yMax;
+        }
+
         // Reads the maps of the tiles that are only in their files. False when a file is not readable.
-        private bool LoadTextureLayers(List<StampTile> tiles)
+        private bool LoadTextureLayers(List<StampTile> tiles, Rect region)
         {
             foreach (StampTile tile in tiles)
             {
-                if (!_textureLayers.TryGetValue(tile.Terrain, out TextureStampEvaluator.TileLayers layers) ||
-                    !layers.Load()) return false;
+                bool stored = _textureLayers.TryGetValue(tile.Terrain, out TextureStampEvaluator.TileLayers layers);
+                if (stored && layers.Load()) continue;
+                if (!Covers(region, tile.Terrain)) return false;
+                if (stored) ForgetTextureLayers(tile.Terrain);
             }
             return true;
+        }
+
+        private void ForgetTextureLayers(UnityEngine.Terrain terrain)
+        {
+            if (_textureLayers.Remove(terrain, out TextureStampEvaluator.TileLayers layers)) layers.Dispose();
         }
 
         private void ReleaseTextureLayers()
@@ -2868,7 +3102,7 @@ namespace LoogaSoft.Terrain.Stamps
             }
             Dictionary<UnityEngine.Terrain, TextureStampEvaluator.TileLayers> stored =
                 HasAllTextureLayers() ? _textureLayers : null;
-            if (stored != null && !LoadTextureLayers(tiles)) return null;
+            if (stored != null && !LoadTextureLayers(tiles, Rect.zero)) return null;
             List<TextureStampEvaluator.TileLayers> layers = EvaluateTextureLayers(tiles, null, stored);
             try
             {
@@ -3378,7 +3612,7 @@ namespace LoogaSoft.Terrain.Stamps
                 if (needsPlacementFields)
                 {
                     _placementFieldMaps ??= new PlacementFieldMaps();
-                    placementFields = _placementFieldMaps.Build(tile, fieldSources, _terrains);
+                    placementFields = _placementFieldMaps.Build(tile, fieldSources, OwnedTerrains);
                 }
                 RenderTexture steepness = needsSteepness ? _fieldMaps.GetSteepness(tile, heights.Get) : null;
                 _placementEvaluator.EvaluateTile(tile, modifiers, pathClears, PathMaskSize(),
@@ -3425,7 +3659,6 @@ namespace LoogaSoft.Terrain.Stamps
         {
             using StampSections.Scope section = StampSections.Measure(StampSection.InstanceSetWrite);
             InstanceSet set = AcquirePlacementSet();
-            ApplyColliderArea(set);
             Matrix4x4 worldToSet = set.transform.worldToLocalMatrix;
             GetComponentsInChildren(false, _rises);
             // The lists are reused for each stamp: SetEntry copies the placements, and the other calls only read them.
@@ -3526,7 +3759,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// </summary>
         public void WriteDetails(StampPlacements placements)
         {
-            WriteDetails(placements, _terrains);
+            WriteDetails(placements, OwnedTerrains);
         }
 
         // The detail layers that terrains hold: the stored layers and the painted layer list before an update.
@@ -3737,7 +3970,7 @@ namespace LoogaSoft.Terrain.Stamps
         // resolution, whichever is larger, clamped to 512..1024.
         private int PathMaskSize()
         {
-            foreach (UnityEngine.Terrain terrain in _terrains)
+            foreach (UnityEngine.Terrain terrain in OwnedTerrains)
             {
                 if (!terrain || !terrain.terrainData) continue;
                 TerrainData data = terrain.terrainData;
@@ -3754,17 +3987,6 @@ namespace LoogaSoft.Terrain.Stamps
             holder.transform.SetParent(transform, false);
             _placementSet = holder.AddComponent<InstanceSet>();
             return _placementSet;
-        }
-
-        // Gives the set the collider filter of the collider area. The set makes its collider copies again only when the
-        // area splines, the margin or the filter changed.
-        private void ApplyColliderArea(InstanceSet set)
-        {
-            bool changed = _colliderMask.Update(_colliderArea, _colliderAreaMargin);
-            _colliderFilter ??= _colliderMask.Contains;
-            Func<Vector3, bool> filter = _colliderMask.IsEmpty ? null : _colliderFilter;
-            if (set.ColliderFilter == filter && (!changed || filter == null)) return;
-            set.SetColliderFilter(filter);
         }
         #endregion
     }
@@ -4158,6 +4380,20 @@ namespace LoogaSoft.Terrain.Stamps
             }
             // Layers that no stamp paints now stay in the list, so the next write clears their old details.
             _detailLayers.UnionWith(evaluated._detailLayers);
+        }
+
+        /// <summary>Removes the results of all stamps on some terrains.</summary>
+        internal void Remove(IEnumerable<UnityEngine.Terrain> terrains)
+        {
+            foreach (UnityEngine.Terrain terrain in terrains)
+            {
+                foreach (Dictionary<UnityEngine.Terrain, List<Placement>[]> stored in _stamps.Values)
+                {
+                    stored.Remove(terrain);
+                }
+                _details.Remove(terrain);
+            }
+            _pruned = null;
         }
 
         internal void RegisterDetailLayer(int layer)
