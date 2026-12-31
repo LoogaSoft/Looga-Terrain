@@ -9,6 +9,7 @@
     "Unity.RenderPipelines.Universal.Runtime",
     "Unity.Collections",
     "LoogaSoft.Terrain.Instances",
+    "LoogaSoft.Lighting.Runtime",
     "LoogaSoft.Instancing.Runtime",
     "LoogaSoft.Instancing.Universal",
     "LoogaSoft.Instancing.Editor",

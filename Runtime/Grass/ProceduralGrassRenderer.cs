@@ -16,7 +16,7 @@ namespace LoogaSoft.Terrain.Grass
     /// tiles from the terrain heights and the detail layer coverage. A G-buffer pass then builds each blade in the
     /// vertex shader. The blades are opaque and cast no shadow-map shadows. Blades also grow on the ground parts of
     /// meshes in <see cref="GrassGround"/>, such as cliff wall tops, with the grass of the terrain that they show.
-    /// The renderer also adds its grass to the ground cover maps of the <see cref="LoogaTerrainSurfaceGlobals"/> on the
+    /// The renderer also adds its grass to the ground cover maps of the <see cref="GroundTint"/> on the
     /// GPU (<see cref="ILoogaGroundCoverComposer"/>), so the far ground follows each grass edit in the next frame.
     /// </summary>
     [ExecuteAlways]
@@ -200,9 +200,8 @@ namespace LoogaSoft.Terrain.Grass
         // True after the first build of the terrains. Later builds and type uploads raise GrassChanged.
         private bool _built;
         private int _readbackFrame;
-        // The surface globals that bind the ground cover maps with this grass, and the next time to search for them.
-        private LoogaTerrainSurfaceGlobals _globals;
-        private float _globalsSearchTime;
+        // The ground tint that adds this grass to its maps.
+        private GroundTint _groundTint;
 
         /// <summary>Blade counts of the last read back: near and far level of detail.</summary>
         public Vector2Int LastBladeCounts { get; private set; }
@@ -251,8 +250,7 @@ namespace LoogaSoft.Terrain.Grass
             }
             ActiveRenderers.Add(this);
             _cover.MarkGrassChanged();
-            _globalsSearchTime = 0f;
-            FindGlobals();
+            ConnectGroundTint();
         }
 
         private void OnDisable()
@@ -290,11 +288,11 @@ namespace LoogaSoft.Terrain.Grass
             _material = null;
             _pass = null;
             _motionPass = null;
-            if (_globals && _globals.GroundCoverComposer == (ILoogaGroundCoverComposer)this)
+            if (_groundTint != null)
             {
-                _globals.SetGroundCoverComposer(null);
+                _groundTint.Composer = null;
+                _groundTint = null;
             }
-            _globals = null;
             _cover.Dispose();
         }
 
@@ -362,10 +360,7 @@ namespace LoogaSoft.Terrain.Grass
                 UploadTypes();
                 GrassChanged?.Invoke(this);
             }
-            if (!_globals)
-            {
-                FindGlobals();
-            }
+            ConnectGroundTint();
             if (_terrainStates.Count > 0 && _typeCount > 0)
             {
                 UploadCoverage();
@@ -534,7 +529,7 @@ namespace LoogaSoft.Terrain.Grass
             RequestCounts(state);
         }
 
-        // Compute shaders do not read global properties, so the world color map of LoogaTerrainSurfaceGlobals is
+        // Compute shaders do not read global properties, so the world color map of GroundTint is
         // bound here. Without a map the state is 0 and placeholders fill the texture slots.
         private void BindWorldColor(UnsafeCommandBuffer commands)
         {
@@ -722,17 +717,41 @@ namespace LoogaSoft.Terrain.Grass
             return true;
         }
 
-        // The surface globals of the scene take this renderer as their ground cover composer. A renderer that enables
-        // before the globals searches again at most once per second.
-        private void FindGlobals()
+        /// <inheritdoc/>
+        bool ILoogaGroundCoverComposer.TryGetColorMapShade(out Vector3 factor, out float saturation)
         {
-            if (Time.realtimeSinceStartup < _globalsSearchTime) return;
-            _globalsSearchTime = Time.realtimeSinceStartup + 1f;
-            _globals = FindAnyObjectByType<LoogaTerrainSurfaceGlobals>();
-            if (_globals && _globals.GroundCoverComposer == null)
+            factor = Vector3.zero;
+            saturation = 0f;
+            float weight = 0f;
+            // The mean of the grass types, weighted by the share of the color map in each type.
+            foreach (GrassLayer layer in _layers)
             {
-                _globals.SetGroundCoverComposer(this);
+                ProceduralGrassType type = layer?.Type;
+                if (!type || type.ColorMapShare <= 0f) continue;
+
+                factor += type.DistantShade * (type.ColorMapBrightness * type.ColorMapShare);
+                saturation += type.Saturation * type.ColorMapShare;
+                weight += type.ColorMapShare;
             }
+            if (weight <= 0f) return false;
+
+            factor /= weight;
+            saturation /= weight;
+            return true;
+        }
+
+        // The ground tint takes the first renderer as its composer.
+        private void ConnectGroundTint()
+        {
+            GroundTint current = GroundTint.Current;
+            if (current == null || current == _groundTint || current.Composer != null) return;
+
+            if (_groundTint != null)
+            {
+                _groundTint.Composer = null;
+            }
+            _groundTint = current;
+            _groundTint.Composer = this;
         }
         #endregion
 
@@ -1135,7 +1154,7 @@ namespace LoogaSoft.Terrain.Grass
             internal static readonly int DrawParameters3 = Shader.PropertyToID("_GrassDrawParameters3");            internal static readonly int Level = Shader.PropertyToID("_GrassLevel");
             internal static readonly int AmbientProbe = Shader.PropertyToID("_GrassAmbientProbe");
             internal static readonly int DrawParameters4 = Shader.PropertyToID("_GrassDrawParameters4");
-            // World color map of LoogaTerrainSurfaceGlobals (LoogaTerrainSurfaceWorld.hlsl).
+            // World color map of GroundTint (LoogaTerrainSurfaceWorld.hlsl).
             internal static readonly int WorldColorState = Shader.PropertyToID("_LoogaWorldColorState");
             internal static readonly int WorldColorMap = Shader.PropertyToID("_LoogaWorldColorMap");
             internal static readonly int WorldColorArea = Shader.PropertyToID("_LoogaWorldColorArea");

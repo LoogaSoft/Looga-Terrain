@@ -50,7 +50,7 @@ namespace LoogaSoft.Terrain.Grass
         [Header("Color")]
         [Tooltip("Mid-blade color without a world color map.")]
         [SerializeField, ColorUsage(false)] private Color _baseColor = new Color(0.3f, 0.36f, 0.12f);
-        [Tooltip("Share of the terrain world color map (LoogaTerrainSurfaceGlobals) in the base color, read at the " +
+        [Tooltip("Share of the terrain world color map (Ground Tint of Looga Terrain) in the base color, read at the " +
                  "clump centre. 0 = only the base color.")]
         [SerializeField, Range(0f, 1f)] private float _colorMapShare = 0.7f;
         [Tooltip("Multiplier of the world color map color.")]

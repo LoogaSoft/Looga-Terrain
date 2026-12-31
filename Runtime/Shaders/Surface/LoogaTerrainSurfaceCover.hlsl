@@ -194,7 +194,7 @@ void ApplyLoogaGroundCoverView(inout half3 albedo, inout float3 surfaceGradient,
             if (hasColor)
             {
                 // The plants shade the map colour as their blades do
-                // (LoogaTerrainSurfaceGlobals.SetGroundCoverMapShade).
+                // (GroundTint.FarPlantShade).
                 half3 mapColor = LoogaWorldColorGrad(coord, positionDx, positionDy) *
                     (half3)_LoogaGroundCoverMapShade.rgb;
                 mapColor = max(lerp(dot(mapColor, LoogaLuminanceWeights).xxx, mapColor,

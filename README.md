@@ -31,8 +31,9 @@ Terrain patch Hi-Z uses the shared camera visibility context of Graphics Pro Ins
 
 - **Overview**: the groups of terrains with their plants, stored ground, shadows and colliders, all features, and buttons to add a terrain or
   to connect the scene again.
-- **Ground**: the surface, and virtual texturing.
-- **Plants**: the plant settings, the preview in the Scene view and the streaming limits.
+- **Ground**: the surface, the color that the ground takes from its plants (Ground Tint), and virtual texturing.
+- **Plants**: the plant settings, the preview in the Scene view and the streaming limits, and the features of all plants: Wind, Color Grades, Moss
+  And Snow, and Canopy Shade.
 - **Rendering**: terrain detail, culling, shadows and cameras.
 
 It controls the terrains below its object and below the root of each group. The first group that contains a terrain applies. A group can use
@@ -41,8 +42,13 @@ the same patch count, so this value is the same for all groups. To give the terr
 colliders and source materials do not change.
 
 Scenes with the earlier components (Terrain Renderer, Terrain Vegetation Provider, Looga Terrain Surface Binding, Terrain Virtual Texture,
-Terrain Ground Cache Bindings and Looga World Controller) change to the new components when they open. Save the scene to keep the change.
+Terrain Ground Cache Bindings, Looga World Controller and the separate components for wind, color grades, covering, canopy occlusion and
+surface globals) change to the new components when they open. Save the scene to keep the change.
 Player builds change such scenes too.
+
+Ground Tint reads a **Looga Ground Maps** asset (Create > Looga > Terrain > Ground Maps) with a world color map and the coverage and color of the
+plants seen from above. A tool of the project writes the maps, or `LoogaGroundCoverProducer` makes them from the terrain details. A live tool can
+replace them in memory with `LoogaTerrain.Main.GroundTintPart`.
 
 Dense placed objects draw through virtual geometry by themselves (see the Virtual Geometry page of Looga Graphics Pro). For other
 authored scene vegetation, rocks, or repeated props, add a `SceneInstanceProvider` and assign their top-level static or LODGroup objects.

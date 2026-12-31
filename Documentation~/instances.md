@@ -312,7 +312,7 @@ The core rejects a baked prototype whose lightmap is unavailable. Source assets 
 
 ## Shared Looga wind
 
-Add one `VegetationWindField` (Looga Graphics Pro) for world-space direction and gust controls. Strength and gust amplitude are bounded to zero through one.
+Switch **Wind** on in the Plants tab of Looga Terrain for world-space direction and gust controls. A scene without a Looga Terrain can use a `VegetationWindField` (Looga Graphics Pro). Strength and gust amplitude are bounded to zero through one.
 Up to eight local spherical volumes blend direction using a smooth edge. The volume transform supplies position and forward direction.
 Gusts travel downwind as fronts. Gust Wavelength sets the distance between fronts; they move at Gust Frequency x Gust Wavelength / 2 pi
 meters per second. A moving noise curves the fronts and changes their strength. Lean is the part of the trunk amplitude that bends

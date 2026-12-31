@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
+using LoogaSoft.Instancing;
+using LoogaSoft.Lighting;
 using LoogaSoft.Terrain.Instances;
 using LoogaSoft.Terrain.Stamps;
 using LoogaSoft.Terrain.Surface;
@@ -18,7 +20,7 @@ namespace LoogaSoft.Terrain.Editor
     /// a scene opens and after a script reload. The scene is changed but not saved.
     /// </summary>
     [InitializeOnLoad]
-    internal static class LoogaTerrainUpgrade
+    public static class LoogaTerrainUpgrade
     {
         // The old components of one terrain.
         private sealed class OldTerrain
@@ -65,11 +67,104 @@ namespace LoogaSoft.Terrain.Editor
             Debug.Log("[Looga Terrain] " + scene.name + ": " + report + " Save the scene to keep the change.");
         }
 
-        /// <summary>Converts the old components of a scene. Returns false when it has none.</summary>
-        internal static bool Upgrade(Scene scene, out string report)
+        /// <summary>
+        /// Converts the old components of a scene. Returns false when it has none. A project that upgrades its own
+        /// components to Looga Terrain calls this first.
+        /// </summary>
+        public static bool Upgrade(Scene scene, out string report)
+        {
+            GameObject[] roots = scene.GetRootGameObjects();
+            bool upgraded = UpgradeTerrains(scene, roots, out report);
+            LoogaTerrain world = Find<LoogaTerrain>(roots).FirstOrDefault();
+            // A scene without terrains keeps its separate features.
+            if (!world || world.OwnsFeatures) return upgraded;
+
+            string moved = MoveFeatures(world, false);
+            report = (report + (moved.Length > 0 ? " Moved " + moved + " to Looga Terrain on " + world.name + "." : "")).Trim();
+            return upgraded || moved.Length > 0;
+        }
+
+        /// <summary>
+        /// Moves the features that are on their own components in the scene to Looga Terrain. Returns their names. The
+        /// objects of the components stay.
+        /// </summary>
+        /// <param name="undo">Records the removed components for Undo.</param>
+        internal static string MoveFeatures(LoogaTerrain world, bool undo)
+        {
+            var moved = new List<string>();
+            GameObject[] roots = world.gameObject.scene.GetRootGameObjects();
+            Move<LegacySurfaceGlobals>(roots, "Ground Tint", moved, undo, old =>
+            {
+                GroundTintSettings settings = world.GroundTint;
+                settings.ColorScale = old._worldColorScale;
+                settings.PlantColorScale = old._groundCoverColorScale;
+                settings.BareCanopyColor = old._bareCanopyColor;
+                if (old._worldColorMap || old._groundCoverMap)
+                {
+                    settings.Maps = ReadMaps(old);
+                }
+                world.UseGroundTint = old.isActiveAndEnabled;
+            });
+            Move<VegetationWindField>(roots, "Wind", moved, undo, old =>
+            {
+                old.WriteSettings(world.Wind);
+                world.UseWind = old.isActiveAndEnabled;
+            });
+            Move<VegetationGradeField>(roots, "Color Grades", moved, undo, old =>
+            {
+                old.WriteSettings(world.Grades);
+                world.UseGrades = old.isActiveAndEnabled;
+            });
+            Move<VegetationCoveringField>(roots, "Moss And Snow", moved, undo, old =>
+            {
+                old.WriteSettings(world.Covering);
+                world.UseCovering = old.isActiveAndEnabled;
+            });
+            Move<CanopySkyOcclusion>(roots, "Canopy Shade", moved, undo, old =>
+            {
+                old.WriteSettings(world.CanopyShade);
+                world.UseCanopyShade = old.isActiveAndEnabled;
+            });
+            world.OwnsFeatures = true;
+            world.Apply();
+            return string.Join(", ", moved);
+        }
+
+        // The first enabled component gives the settings. The others had no effect.
+        private static void Move<T>(GameObject[] roots, string name, List<string> moved, bool undo,
+            System.Action<T> read) where T : MonoBehaviour
+        {
+            List<T> found = Find<T>(roots);
+            if (found.Count == 0) return;
+
+            read(found.FirstOrDefault(item => item.isActiveAndEnabled) ?? found[0]);
+            foreach (T item in found)
+            {
+                if (undo)
+                {
+                    Undo.DestroyObjectImmediate(item);
+                }
+                else
+                {
+                    Object.DestroyImmediate(item);
+                }
+            }
+            moved.Add(name);
+        }
+
+        // The scene holds the new maps object. It needs no asset.
+        private static LoogaGroundMaps ReadMaps(LegacySurfaceGlobals old)
+        {
+            var maps = ScriptableObject.CreateInstance<LoogaGroundMaps>();
+            maps.name = "Ground Maps";
+            maps.SetColorMap(old._worldColorMap, old._worldColorArea);
+            maps.SetCoverage(old._groundCoverMap, 0, old._groundCoverCanopy, 0, old._groundCoverArea, true);
+            return maps;
+        }
+
+        private static bool UpgradeTerrains(Scene scene, GameObject[] roots, out string report)
         {
             report = string.Empty;
-            GameObject[] roots = scene.GetRootGameObjects();
             var controller = Find<LegacyWorldController>(roots).FirstOrDefault();
             List<LegacyGroundCacheBindings> bindings = Find<LegacyGroundCacheBindings>(roots);
             List<OldTerrain> terrains = Find<UnityEngine.Terrain>(roots).Select(Read).Where(terrain => terrain.IsOld).ToList();

@@ -1,8 +1,8 @@
 #ifndef LOOGA_TERRAIN_SURFACE_WORLD_INCLUDED
 #define LOOGA_TERRAIN_SURFACE_WORLD_INCLUDED
 
-// World data of the terrain surfaces: the world colour map and the ground cover maps. LoogaTerrainSurfaceGlobals
-// binds them as global properties, so terrain, grass and other shaders read the same data. Other shaders can include
+// World data of the terrain surfaces: the world colour map and the ground cover maps. GroundTint binds them
+// as global properties, so terrain, grass and other shaders read the same data. Other shaders can include
 // this file to read the world colour map.
 
 // World colour map. One texture over an area, or tiles: one array slice per square cell and an index texture.

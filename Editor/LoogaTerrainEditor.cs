@@ -60,10 +60,22 @@ namespace LoogaSoft.Terrain.Editor
             {
                 new() { Tab = "Ground", Title = "Surface", Draw = DrawSurface,
                     Keywords = "layers steep slopes depth near camera far detail pack controls" },
+                new() { Tab = "Ground", Title = "Ground Tint", Toggle = "_useGroundTint",
+                    Draw = () => DrawChildren(serializedObject.FindProperty("_groundTint")),
+                    Keywords = "color map maps far plant canopy grass saturation scale" },
                 new() { Tab = "Ground", Title = "Virtual Texturing", Toggle = "_useVirtualTexture", Draw = DrawVirtualTexture,
                     Keywords = "share with plants pages resident compress cache" },
                 new() { Tab = "Plants", Title = "Plants", Toggle = "_renderPlants", Draw = DrawPlants,
                     Keywords = "vegetation trees grass preview shadow distance streaming limits overrides" },
+                new() { Tab = "Plants", Title = "Wind", Toggle = "_useWind", Draw = DrawWind,
+                    Keywords = "direction strength gust lean waves" },
+                new() { Tab = "Plants", Title = "Color Grades", Toggle = "_useGrades", Draw = DrawGrades,
+                    Keywords = "shades hue saturation region backlight subsurface" },
+                new() { Tab = "Plants", Title = "Moss And Snow", Toggle = "_useCovering", Draw = DrawCovering,
+                    Keywords = "covering region mask layers amount noise" },
+                new() { Tab = "Plants", Title = "Canopy Shade", Toggle = "_useCanopyShade",
+                    Draw = () => DrawChildren(serializedObject.FindProperty("_canopyShade")),
+                    Keywords = "sky occlusion darkest distance observer" },
                 new() { Tab = "Rendering", Title = "Terrain Detail", Toggle = "_renderTerrain", Draw = DrawDetail,
                     Keywords = "error pixels patch count batch" },
                 new() { Tab = "Rendering", Title = "Culling", Draw = DrawCulling, Keywords = "outside the view behind hills occlusion" },
@@ -326,17 +338,7 @@ namespace LoogaSoft.Terrain.Editor
             bool expanded = SessionState.GetBool(key, false);
             bool next = LoogaGUILayout.ToggleFoldout(title, toggle.boolValue, expanded, () =>
             {
-                SerializedProperty child = feature.Copy();
-                SerializedProperty end = feature.GetEndProperty();
-                bool enter = true;
-                while (child.NextVisible(enter) && !SerializedProperty.EqualContents(child, end))
-                {
-                    enter = false;
-                    if (child.name != "_enabled")
-                    {
-                        EditorGUILayout.PropertyField(child, true);
-                    }
-                }
+                DrawChildren(feature, "_enabled");
             }, out bool enabled);
             toggle.boolValue = enabled;
             SaveState(key, expanded, next);
@@ -391,20 +393,40 @@ namespace LoogaSoft.Terrain.Editor
             _plants.Draw();
             serializedObject.Update();
             DrawFoldout("Plants Advanced", false, () =>
+                DrawChildren(serializedObject.FindProperty("_plantSettings"), "ShadowDistance"), "Advanced");
+        }
+
+        private void DrawWind()
+        {
+            DrawChildren(serializedObject.FindProperty("_wind"), "Volumes");
+            Draw("_wind.Volumes", "Local Winds", "Places with another wind direction, at most eight.");
+        }
+
+        private void DrawGrades()
+        {
+            string problem = World.Grades.FindProblem();
+            if (problem != null)
             {
-                SerializedProperty settings = serializedObject.FindProperty("_plantSettings");
-                SerializedProperty child = settings.Copy();
-                SerializedProperty end = settings.GetEndProperty();
-                bool enter = true;
-                while (child.NextVisible(enter) && !SerializedProperty.EqualContents(child, end))
-                {
-                    enter = false;
-                    if (child.name != "ShadowDistance")
-                    {
-                        EditorGUILayout.PropertyField(child, true);
-                    }
-                }
-            }, "Advanced");
+                EditorGUILayout.HelpBox("The color grades are off: " + problem, MessageType.Warning);
+            }
+            Draw("_grades.SubsurfaceGrade", "Backlight Share", "Share of the grade that the light through the leaves takes.");
+            Draw("_grades.Shades", "Shades", "The recolors. A Vegetation Grade Group on a stamp gives its plants some of them.");
+            DrawFoldout("Color Grades By Region", false, () =>
+                DrawChildren(serializedObject.FindProperty("_grades"), "SubsurfaceGrade", "Shades"), "By Region");
+        }
+
+        private void DrawCovering()
+        {
+            Draw("_covering.RegionMask", "Region Mask", "Up to four region weights over the world, one in each channel.");
+            Draw("_covering.RegionArea", "Region Area", "World rectangle of the region mask: X, Z, width, depth.");
+            SerializedProperty layers = serializedObject.FindProperty("_covering.Layers");
+            for (int index = 0; index < layers.arraySize; index++)
+            {
+                SerializedProperty layer = layers.GetArrayElementAtIndex(index);
+                string title = layer.FindPropertyRelative("Name").stringValue;
+                bool used = layer.FindPropertyRelative("Amount").floatValue > 0f;
+                DrawFoldout("Covering " + index, used, () => DrawChildren(layer), used ? title : title + " (amount 0)");
+            }
         }
         #endregion
 
@@ -507,6 +529,22 @@ namespace LoogaSoft.Terrain.Editor
             if (before != after)
             {
                 SessionState.SetBool(key, after);
+            }
+        }
+
+        // Draws the fields of a settings object without its own foldout.
+        private static void DrawChildren(SerializedProperty parent, params string[] skipped)
+        {
+            SerializedProperty child = parent.Copy();
+            SerializedProperty end = parent.GetEndProperty();
+            bool enter = true;
+            while (child.NextVisible(enter) && !SerializedProperty.EqualContents(child, end))
+            {
+                enter = false;
+                if (Array.IndexOf(skipped, child.name) < 0)
+                {
+                    EditorGUILayout.PropertyField(child, true);
+                }
             }
         }
 

@@ -50,6 +50,7 @@ namespace LoogaSoft.Terrain.Editor
             Undo.SetCurrentGroupName("Set Up Looga Terrain");
             var context = new LoogaTerrainSetupContext(world);
             List<UnityEngine.Terrain> terrains = world.FindInScene<UnityEngine.Terrain>();
+            string moved = string.Empty;
             HierarchySafeUndo.Change(world, "Set Up Looga Terrain", () =>
             {
                 AssignPackageAssets(world, context);
@@ -58,6 +59,7 @@ namespace LoogaSoft.Terrain.Editor
                     world.VirtualTextureSettings = GetOrCreateVirtualTextureSettings(world.GeneratedAssetFolder, context);
                 }
                 AddMissingGroups(world, terrains);
+                moved = LoogaTerrainUpgrade.MoveFeatures(world, true);
             });
             List<LoogaTerrainSetupExtension> extensions = LoadExtensions(context);
             foreach (UnityEngine.Terrain terrain in terrains)
@@ -70,6 +72,10 @@ namespace LoogaSoft.Terrain.Editor
             EditorSceneManager.MarkSceneDirty(world.gameObject.scene);
             Undo.CollapseUndoOperations(undoGroup);
             string summary = terrains.Count + " terrains and " + cameras + " cameras use Looga Terrain.";
+            if (moved.Length > 0)
+            {
+                summary += " Moved from other objects: " + moved + ".";
+            }
             return context.Messages.Count == 0 ? summary : summary + "\n\n" + string.Join("\n", context.Messages);
         }
 

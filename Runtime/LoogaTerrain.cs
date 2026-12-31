@@ -15,7 +15,7 @@ namespace LoogaSoft.Terrain
     /// </summary>
     [ExecuteAlways, DisallowMultipleComponent]
     [AddComponentMenu("Looga/Terrain/Looga Terrain")]
-    public sealed class LoogaTerrain : MonoBehaviour
+    public sealed partial class LoogaTerrain : MonoBehaviour
     {
         /// <summary>The features of all terrains below one object. The first group that contains a terrain applies.</summary>
         [Serializable]
@@ -32,6 +32,10 @@ namespace LoogaSoft.Terrain
         }
 
         private static readonly List<LoogaTerrain> Active = new();
+
+        /// <summary>The first active Looga Terrain, or null.</summary>
+        public static LoogaTerrain Main => Active.Count > 0 ? Active[0] : null;
+
         // Terrains without a group use all features.
         private static readonly Group DefaultGroup = new();
 
@@ -200,13 +204,20 @@ namespace LoogaSoft.Terrain
                 ApplyToInstanceSources(_vegetationSettings, new List<Action>());
             }
             ApplyCameras();
+            ApplyFeatures(true);
             ConnectTiles();
             ApplyGroundCache();
+        }
+
+        private void LateUpdate()
+        {
+            UpdateFeatures();
         }
 
         private void OnDisable()
         {
             Active.Remove(this);
+            ApplyFeatures(false);
             _groundCache?.Stop();
             _groundCache = null;
             ConnectTiles();
@@ -216,6 +227,8 @@ namespace LoogaSoft.Terrain
         {
             _detail = _detail.Normalized();
             _plantSettings = _plantSettings.Normalized();
+            _grades.Normalize();
+            _covering.Normalize();
             QueueApply();
         }
         #endregion
@@ -259,6 +272,8 @@ namespace LoogaSoft.Terrain
             if (!isActiveAndEnabled) return;
 
             ApplyCameras();
+            ApplyFeatures(true);
+            UpdateFeatures();
             // A changed group can add terrains or remove them.
             ConnectTiles();
             ApplyGroundCache();

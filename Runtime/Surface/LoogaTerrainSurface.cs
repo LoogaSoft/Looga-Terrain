@@ -331,7 +331,7 @@ namespace LoogaSoft.Terrain.Surface
         }
 
         /// <summary>
-        /// Terrain tint from the world colour map that <see cref="LoogaTerrainSurfaceGlobals"/> binds. The map data is
+        /// Terrain tint from the world colour map that <see cref="GroundTint"/> binds. The map data is
         /// world data. These settings are the look of this surface.
         /// </summary>
         [Serializable]
@@ -365,7 +365,7 @@ namespace LoogaSoft.Terrain.Surface
         /// <summary>
         /// Lighting rules of the ground cover: how the ground under plants is shaded, and how the ground changes to the
         /// plant colour beyond the foliage draw distance. The ground cover maps (coverage and canopy colour) are world
-        /// data that <see cref="LoogaTerrainSurfaceGlobals"/> binds. These settings do not decide where plants grow.
+        /// data that <see cref="GroundTint"/> binds. These settings do not decide where plants grow.
         /// </summary>
         [Serializable]
         public sealed class GroundCoverSettings

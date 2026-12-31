@@ -6,6 +6,13 @@
   each feature and for each group of terrains. It replaces Looga World Controller, Terrain Renderer Settings and Terrain Ground Cache Bindings.
 - Changed: each terrain has one `LoogaTerrainTile` in place of Terrain Renderer, Terrain Vegetation Provider, Looga Terrain Surface Binding and
   Terrain Virtual Texture. These are now parts of the tile, for example `tile.Renderer`. Old scenes change when they open.
+- Added: Ground Tint, Wind, Color Grades, Moss And Snow and Canopy Shade are parts of `LoogaTerrain`, each with its own switch. Old scenes move
+  the separate components (Vegetation Wind Field, Vegetation Grade Field, Vegetation Covering Field, Canopy Sky Occlusion and Looga Terrain Surface
+  Globals) to it when they open. A scene without a Looga Terrain can still use the separate components of Graphics Pro.
+- Added: `LoogaGroundMaps`, an asset with the world color map and the plant maps of the ground tint. A tool can replace its maps in memory
+  (`LoogaTerrain.GroundTintPart`). It and `GroundTint` replace `LoogaTerrainSurfaceGlobals`.
+- Changed: the ground tint takes the color of the procedural grass by itself (`ILoogaGroundCoverComposer.TryGetColorMapShade`).
+- Fixed: a change of the far plant color did not reach the stored ground pages.
 - Changed: `LoogaTerrainSetupUtility` and `LoogaTerrainSetupExtension` replace the world setup classes. The ground cache assembly is part of the
   runtime assembly.
 - Fixed: an undo of a setting of Looga Terrain or the stamp world turned all terrains, stamps and plants off and on again. The inspectors now use an undo that changes only the settings.

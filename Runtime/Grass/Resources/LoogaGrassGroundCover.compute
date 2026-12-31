@@ -1,4 +1,4 @@
-// Adds the procedural grass to the ground cover maps of LoogaTerrainSurfaceGlobals (GrassGroundCover). The base maps
+// Adds the procedural grass to the ground cover maps of GroundTint (GrassGroundCover). The base maps
 // hold the other plants. Each texel takes the detail cells whose centres lie in it, as the CPU ground tools sum them.
 #pragma kernel CopyBase
 #pragma kernel AddGrass

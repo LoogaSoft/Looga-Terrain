@@ -9,7 +9,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
     /// object and all objects below it off and on again, and then all terrains, stamps and plants start again. This undo
     /// records a hidden copy of the component, so the objects in the scene stay on.
     /// </summary>
-    internal sealed class HierarchySafeUndo : ScriptableObject
+    public sealed class HierarchySafeUndo : ScriptableObject
     {
         [SerializeField] private Component _target;
         [SerializeField] private Component _copy;

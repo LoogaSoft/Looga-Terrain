@@ -6,8 +6,7 @@ using UnityEngine;
 namespace LoogaSoft.Terrain.Surface
 {
     /// <summary>
-    /// Makes the ground cover maps from the terrain detail layers and binds them to a
-    /// <see cref="LoogaTerrainSurfaceGlobals"/>. Coverage: the canopy closure of all detail prototypes. Canopy colour:
+    /// Makes the plant maps of the <see cref="GroundTint"/> from the terrain detail layers. Coverage: the canopy closure of all detail prototypes. Canopy colour:
     /// the mean colour of the prototypes, weighted by their coverage. The maps are kept in memory and are not saved.
     /// </summary>
     /// <remarks>
@@ -32,8 +31,6 @@ namespace LoogaSoft.Terrain.Surface
 
         [Tooltip("Terrains below this object give the details. Empty: all active terrains.")]
         [SerializeField] private Transform _terrainRoot;
-        [Tooltip("The globals component that gets the maps. Empty: the first one in the scenes.")]
-        [SerializeField] private LoogaTerrainSurfaceGlobals _globals;
         [Tooltip("Size of one map texel in meters.")]
         [Min(0.25f)]
         [SerializeField] private float _texelSize = 2f;
@@ -58,6 +55,8 @@ namespace LoogaSoft.Terrain.Surface
         private int _depth;
         private Rect? _dirty;
         private bool _rebuildAll = true;
+        // The ground tint that has the maps.
+        private GroundTint _bound;
         private readonly Dictionary<Texture, Color> _textureColors = new();
 
         /// <summary>Enabled producers. The editor updater reads them.</summary>
@@ -94,16 +93,17 @@ namespace LoogaSoft.Terrain.Surface
             {
                 Process();
             }
+            if (_coverage && GroundTint.Current != _bound)
+            {
+                Bind();
+            }
         }
 
         private void OnDisable()
         {
             Producers.Remove(this);
-            LoogaTerrainSurfaceGlobals globals = FindGlobals();
-            if (globals)
-            {
-                globals.ClearGroundCoverOverride();
-            }
+            _bound?.SetLiveCoverage(null, null, Vector4.zero);
+            _bound = null;
             Release();
         }
         #endregion
@@ -160,17 +160,18 @@ namespace LoogaSoft.Terrain.Surface
                 _coverage.Apply(true, false);
                 _canopy.Apply(true, false);
             }
-            LoogaTerrainSurfaceGlobals globals = FindGlobals();
-            if (globals)
-            {
-                globals.SetGroundCoverOverride(_coverage, _canopy,
-                    new Vector4(_area.xMin, _area.yMin, _area.width, _area.height), 1f);
-            }
+            Bind();
             LastBuildSeconds = clock.Elapsed.TotalSeconds;
         }
         #endregion
 
         #region Maps
+        private void Bind()
+        {
+            _bound = GroundTint.Current;
+            _bound?.SetLiveCoverage(_coverage, _canopy, new Vector4(_area.xMin, _area.yMin, _area.width, _area.height));
+        }
+
         private void Allocate(Rect area)
         {
             Release();
@@ -415,10 +416,6 @@ namespace LoogaSoft.Terrain.Surface
             return Rect.MinMaxRect(min.x, min.z, max.x, max.z);
         }
 
-        private LoogaTerrainSurfaceGlobals FindGlobals()
-        {
-            return _globals ? _globals : FindAnyObjectByType<LoogaTerrainSurfaceGlobals>();
-        }
 
         private static void DestroyResource(UnityEngine.Object resource)
         {

@@ -1347,7 +1347,7 @@ float3 ApplyLoogaNoises(inout half3 albedo, LoogaTriplanar triplanar, float came
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// World colour map and ground cover. LoogaTerrainSurfaceGlobals binds the data. The settings of the surface are
+// World colour map and ground cover. GroundTint binds the data. The settings of the surface are
 // lighting rules: they decide how the ground shows the data, not where a colour or a plant is.
 // ---------------------------------------------------------------------------------------------------------------
 
