@@ -22,6 +22,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
         private LoogaStampWorld _world;
         private Texture2D _slope;
         private Texture2D _dome;
+        private Rect? _updated;
 
         [SetUp]
         public void SetUp()
@@ -220,12 +221,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             AddPlace(stamp, new Vector3(40f, 25f, 50f), 0f, new Vector3(50f, 20f, 50f));
             AddPlace(stamp, new Vector3(150f, 25f, 50f), 0f, new Vector3(30f, 20f, 30f));
             LoogaStampPlace place = AddPlace(stamp, new Vector3(250f, 25f, 50f), 0f, new Vector3(40f, 20f, 40f));
-            _world.RequestUpdate();
-            yield return Settle();
-            Rect? heights = null;
-            _world.HeightsUpdated += region => heights = heights.HasValue
-                ? Rect.MinMaxRect(Mathf.Min(heights.Value.xMin, region.xMin), 0f, Mathf.Max(heights.Value.xMax, region.xMax), 100f)
-                : region;
+            yield return Watch();
 
             place.transform.position += new Vector3(6f, 3f, 4f);
             yield return Check("moved");
@@ -244,18 +240,146 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             yield return Check("off");
             place.gameObject.SetActive(true);
             yield return Check("on");
+        }
 
-            IEnumerator Check(string step)
+        // The first and the last place overlap, at different heights.
+        [Test]
+        public void ChildSplinesGiveTheSameHeightsAsOnePathForEachPlace([Values] bool squareEnds,
+            [Values(HeightCombineMode.Override, HeightCombineMode.Max)] HeightCombineMode mode)
+        {
+            ushort[][] flat = Evaluate();
+            var places = new (Vector3 position, float turn, bool closed, float width)[]
             {
-                heights = null;
-                yield return Settle();
-                Assert.That(heights.HasValue, Is.True, step + ": the ground updates");
-                Assert.That(heights.Value.xMin, Is.GreaterThan(195f), step + ": only near the place");
-                List<float[,]> live = Read();
-                _world.RebuildHeights();
-                Assert.That(live, Is.EqualTo(Read()), step + ": same as a full rebuild");
-                yield return Settle();
+                (new Vector3(40f, 25f, 50f), 20f, false, 0f), (new Vector3(110f, 30f, 45f), 0f, true, 0f),
+                (new Vector3(240f, 14f, 55f), 70f, false, 6f), (new Vector3(44f, 28f, 54f), 20f, false, 2f)
+            };
+            var single = new List<GameObject>();
+            foreach ((Vector3 position, float turn, bool closed, float width) in places)
+            {
+                LoogaSplinePath one = AddPath(squareEnds, mode);
+                var widths = new LoogaSplinePath.SplineWidths();
+                widths.Set(new List<Vector2> { new(0f, 0f), new(1f, width) });
+                one.SetSpline(AddLine(one.transform, position, turn, closed),
+                    new List<LoogaSplinePath.SplineWidths> { widths }, FalloffEasing.Linear);
+                single.Add(one.gameObject);
             }
+            ushort[][] expected = Evaluate();
+            single.ForEach(Object.DestroyImmediate);
+
+            LoogaSplinePath path = AddPath(squareEnds, mode);
+            path.SetChildSplines(true);
+            Assert.That(Evaluate(), Is.EqualTo(flat), "No child splines");
+            foreach ((Vector3 position, float turn, bool closed, float width) in places)
+            {
+                AddPathSpline(path, position, turn, closed, width);
+            }
+            ushort[][] actual = Evaluate();
+            for (int i = 0; i < TileCount; i++)
+            {
+                // The place on the last tile is below the ground, so the Max mode does not change that tile.
+                bool changes = i < 2 || mode == HeightCombineMode.Override;
+                Assert.That(expected[i], changes ? Is.Not.EqualTo(flat[i]) : Is.EqualTo(flat[i]), "Changed tile " + i);
+                Assert.That(actual[i], Is.EqualTo(expected[i]), "Tile " + i);
+            }
+        }
+
+        [Test]
+        public void SquareEndsDoNotCutAClosedSpline()
+        {
+            LoogaSplinePath path = AddPath(false);
+            path.SetChildSplines(true);
+            AddPathSpline(path, new Vector3(50f, 30f, 50f), 0f, true, 0f);
+            ushort[][] round = Evaluate();
+            path.SetSquareEnds(true);
+            Assert.That(Evaluate(), Is.EqualTo(round));
+        }
+
+        [UnityTest]
+        public IEnumerator AnEditOfOnePathSplineUpdatesOnlyTheGroundNearIt()
+        {
+            LoogaSplinePath path = AddPath(false);
+            path.SetChildSplines(true);
+            AddPathSpline(path, new Vector3(40f, 25f, 50f), 0f, false, 0f);
+            LoogaPathSpline place = AddPathSpline(path, new Vector3(260f, 25f, 50f), 0f, false, 0f);
+            yield return Watch();
+
+            place.transform.position += new Vector3(2f, 3f, 4f);
+            yield return Check("moved");
+            Spline spline = place.Spline.Spline;
+            BezierKnot knot = spline[1];
+            knot.Position += new float3(0f, 5f, 6f);
+            spline[1] = knot;
+            yield return Check("knot");
+            place.SetWidths(new List<Vector2> { new(0f, 6f) });
+            yield return Check("wider");
+            place.SetWidths(new List<Vector2> { new(0f, 6f), new(1f, 1f) });
+            yield return Check("one end narrower");
+            place.SetWidths(new List<Vector2>());
+            yield return Check("narrower");
+            LoogaPathSpline copy = Object.Instantiate(place, path.transform);
+            copy.transform.position += new Vector3(4f, 6f, 20f);
+            copy.SetWidths(new List<Vector2> { new(0f, 4f) });
+            yield return Check("added");
+            Object.DestroyImmediate(copy.gameObject);
+            yield return Check("removed");
+            place.enabled = false;
+            yield return Check("off");
+            place.enabled = true;
+            yield return Check("on");
+        }
+
+        // Settles the world and starts to collect the area of the height updates.
+        private IEnumerator Watch()
+        {
+            _world.RequestUpdate();
+            yield return Settle();
+            _world.HeightsUpdated += region => _updated = _updated.HasValue
+                ? Rect.MinMaxRect(Mathf.Min(_updated.Value.xMin, region.xMin), 0f,
+                    Mathf.Max(_updated.Value.xMax, region.xMax), 100f)
+                : region;
+        }
+
+        // The last edit updated only the right tile and a small part of the middle tile, with the result of a full rebuild.
+        private IEnumerator Check(string step)
+        {
+            _updated = null;
+            yield return Settle();
+            Assert.That(_updated.HasValue, Is.True, step + ": the ground updates");
+            Assert.That(_updated.Value.xMin, Is.GreaterThan(195f), step + ": only near the place");
+            List<float[,]> live = Read();
+            _world.RebuildHeights();
+            Assert.That(live, Is.EqualTo(Read()), step + ": same as a full rebuild");
+            yield return Settle();
+        }
+
+        private LoogaSplinePath AddPath(bool squareEnds, HeightCombineMode mode = HeightCombineMode.Override)
+        {
+            var path = new GameObject("Path").AddComponent<LoogaSplinePath>();
+            path.transform.SetParent(_world.transform, false);
+            path.SetHeight(mode, 3f, 6f, 0f, null, FalloffEasing.Smoothstep);
+            path.SetDistanceField(256, 32, 10f, 20f);
+            path.SetSquareEnds(squareEnds);
+            return path;
+        }
+
+        private static LoogaPathSpline AddPathSpline(LoogaSplinePath path, Vector3 position, float turn, bool closed,
+            float width)
+        {
+            var child = AddLine(path.transform, position, turn, closed).gameObject.AddComponent<LoogaPathSpline>();
+            child.SetWidths(new List<Vector2> { new(0f, 0f), new(1f, width) });
+            return child;
+        }
+
+        // A line 20 m long, or a closed square with this side.
+        private static SplineContainer AddLine(Transform parent, Vector3 position, float turn, bool closed)
+        {
+            var line = new GameObject("Line").AddComponent<SplineContainer>();
+            line.transform.SetParent(parent, false);
+            line.transform.SetPositionAndRotation(position, Quaternion.Euler(0f, turn, 0f));
+            var knots = new List<float3> { new(-10f, 0f, -10f), new(10f, 0f, -10f) };
+            if (closed) knots.AddRange(new float3[] { new(10f, 0f, 10f), new(-10f, 0f, 10f) });
+            line.Spline = new Spline(knots, TangentMode.Linear, closed);
+            return line;
         }
 
         private LoogaHeightStamp AddStamp(string name, Texture2D texture, FalloffShape shape, HeightCombineMode mode)

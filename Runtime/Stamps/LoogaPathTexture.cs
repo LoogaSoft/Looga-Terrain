@@ -43,5 +43,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             return Path ? Path.GetCullRect() : Rect.zero;
         }
+
+        internal override bool ReachesRegion(Rect region) => Path && Path.ReachesRegion(region);
     }
 }

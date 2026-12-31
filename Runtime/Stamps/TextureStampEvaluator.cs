@@ -180,6 +180,7 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly int _writeOneKernel;
         private readonly int _checkKernel;
         private readonly SplineDistanceField _distanceFields;
+        private readonly List<LoogaPathSpline> _pathPlaces = new();
         private readonly WaterDistanceField _waterFields;
         private readonly RenderBuffer[] _renderTargets = new RenderBuffer[2];
         private readonly float[] _remap = new float[256];
@@ -283,7 +284,6 @@ namespace LoogaSoft.Terrain.Stamps
                     if (!modifier.Touches(tileRect)) continue;
                     int layer = Array.IndexOf(terrainLayers, modifier.Layer);
                     if (layer < 0) continue;
-                    int pass;
                     if (modifier is LoogaTextureStamp stamp)
                     {
                         if (stamp.ReadsPlacementFields && !placementFields) continue;
@@ -293,17 +293,21 @@ namespace LoogaSoft.Terrain.Stamps
                             stamp.UsesTerrainFields ? fields.Get(tile, heights, flow) : null;
                         TerrainFieldMaps.SetFilters(_material, stamp.FieldFilter, stamp.FieldFilter2, tileFields,
                             placementFields);
-                        pass = StampPass;
+                        Apply(StampPass);
                     }
                     else if (modifier is LoogaPathTexture pathTexture && pathTexture.Path)
                     {
-                        SetPathTexture(tile, pathTexture, layer);
-                        pass = PathPass;
+                        pathTexture.Path.GetPlaces(tileRect, _pathPlaces);
+                        foreach (LoogaPathSpline place in _pathPlaces)
+                        {
+                            SetPathTexture(tile, pathTexture, place, layer);
+                            Apply(PathPass);
+                        }
                     }
-                    else
-                    {
-                        continue;
-                    }
+                }
+
+                void Apply(int pass)
+                {
                     _material.SetTexture(LayerMapId, layers);
                     _material.SetTexture(WeightMapId, weights);
                     _renderTargets[0] = nextLayers.colorBuffer;
@@ -345,9 +349,9 @@ namespace LoogaSoft.Terrain.Stamps
             HeightStampEvaluator.SetWaterFilter(_target, tile, stamp.WaterFilter, _waterFields);
         }
 
-        private void SetPathTexture(in StampTile tile, LoogaPathTexture pathTexture, int layer)
+        private void SetPathTexture(in StampTile tile, LoogaPathTexture pathTexture, LoogaPathSpline place, int layer)
         {
-            Texture distance = _distanceFields.GetPath(tile, pathTexture.Path);
+            Texture distance = _distanceFields.GetPath(tile, pathTexture.Path, place);
             _material.SetTexture(PathDistanceId, distance);
             _material.SetFloat(LayerId, layer);
             _material.SetFloat(PathTextureWidthId, pathTexture.Width);

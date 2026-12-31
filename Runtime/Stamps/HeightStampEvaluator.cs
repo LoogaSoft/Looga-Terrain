@@ -194,6 +194,7 @@ namespace LoogaSoft.Terrain.Stamps
             _carriedSnapshots = new();
         // The places of the current stamp.
         private readonly List<LoogaStampPlace> _places = new();
+        private readonly List<LoogaPathSpline> _pathPlaces = new();
         // The area of each modifier of the open pass, or null outside a pass. See BeginPass.
         private Dictionary<LoogaHeightModifier, Rect> _passAreas;
 
@@ -714,13 +715,17 @@ namespace LoogaSoft.Terrain.Stamps
                 }
                 else if (modifier is LoogaSplinePath path)
                 {
-                    // A path changes every texel that its distance field reaches, so it runs on the full tile.
-                    _computeTarget.Kernel = _pathKernel;
-                    _compute.SetTexture(_pathKernel, HeightsId, heights);
-                    _compute.SetInts(RectOffsetId, 0, 0);
-                    _compute.SetInts(RectSizeId, size, size);
-                    SetPathParameters(_computeTarget, path, _distanceField.GetPath(tile, path));
-                    Dispatch(_pathKernel, size, size);
+                    path.GetPlaces(tileRect, _pathPlaces);
+                    foreach (LoogaPathSpline place in _pathPlaces)
+                    {
+                        // A path changes every texel that its distance field reaches, so it runs on the full tile.
+                        _computeTarget.Kernel = _pathKernel;
+                        _compute.SetTexture(_pathKernel, HeightsId, heights);
+                        _compute.SetInts(RectOffsetId, 0, 0);
+                        _compute.SetInts(RectSizeId, size, size);
+                        SetPathParameters(_computeTarget, path, _distanceField.GetPath(tile, path, place));
+                        Dispatch(_pathKernel, size, size);
+                    }
                 }
                 else if (modifier is LoogaSnapshotLimit limit && TryGetSnapshot(limit, out RenderTexture copy))
                 {

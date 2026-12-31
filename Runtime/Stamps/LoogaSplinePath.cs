@@ -8,7 +8,8 @@ namespace LoogaSoft.Terrain.Stamps
     /// <summary>
     /// Sets terrain height along splines: the spline height inside the width, then an embankment that blends back to
     /// the previous height over the smoothness distance. A parent <see cref="LoogaStampWorld"/> applies it in hierarchy
-    /// order with the height stamps.
+    /// order with the height stamps. With child splines, one path works at any number of places: each child object with a
+    /// <see cref="LoogaPathSpline"/> is one place. An edit of one place updates only the ground near it.
     /// </summary>
     [AddComponentMenu("Looga/Stamps/Spline Path")]
     public sealed class LoogaSplinePath : LoogaHeightModifier
@@ -27,10 +28,30 @@ namespace LoogaSoft.Terrain.Stamps
                 _points = points ?? new List<Vector2>();
                 _points.Sort((a, b) => a.x.CompareTo(b.x));
             }
+
+            /// <summary>Largest extra width in metres.</summary>
+            internal float Maximum()
+            {
+                float maximum = 0f;
+                foreach (Vector2 point in _points)
+                {
+                    maximum = Mathf.Max(maximum, point.y);
+                }
+                return maximum;
+            }
         }
 
+        // Scratch lists (editor main thread).
+        private static readonly List<LoogaPathSpline> Children = new();
+        private static readonly List<SplineContainer> Containers = new();
+
         [Header("Spline")]
+        [Tooltip("Splines of the path. It can be empty with Child Splines.")]
         [SerializeField] private SplineContainer _spline;
+        [Tooltip("Also use the child objects with a Path Spline component, in hierarchy order. Each one has its own splines " +
+                 "and widths. To add a place, add or duplicate a child. Splines that must join, such as the roads of a " +
+                 "junction, belong in one object.")]
+        [SerializeField] private bool _childSplines;
         [Tooltip("Extra width for each spline in the container, in metres. Missing entries give no extra width.")]
         [SerializeField] private List<SplineWidths> _splineWidths = new List<SplineWidths>();
         [Tooltip("Shape between two width points.")]
@@ -62,7 +83,7 @@ namespace LoogaSoft.Terrain.Stamps
             "first metre of fill, so cut and level stretches keep the plain width.")]
         [SerializeField, Min(0f)] private float _fillShoulder;
         [Tooltip("Ends the path square at the first and the last spline point: past them, seen along the spline, the " +
-            "path changes nothing (no round cap and no embankment).")]
+            "path changes nothing (no round cap and no embankment). A closed spline has no ends.")]
         [SerializeField] private bool _squareEnds;
 
         [Header("Distance Field")]
@@ -79,6 +100,8 @@ namespace LoogaSoft.Terrain.Stamps
         private bool _trenchCurveChanged;
 
         public SplineContainer Spline => _spline;
+        /// <summary>True when the child objects with a Path Spline are part of the path.</summary>
+        public bool ChildSplines => _childSplines;
         public IReadOnlyList<SplineWidths> Widths => _splineWidths;
         public FalloffEasing WidthEasing => _widthEasing;
         public StampNoiseSettings WidthNoise => _widthNoise;
@@ -106,6 +129,59 @@ namespace LoogaSoft.Terrain.Stamps
             _splineWidths = widths ?? new List<SplineWidths>();
             _widthEasing = widthEasing;
             MarkChanged();
+        }
+
+        /// <summary>Uses the child objects with a Path Spline as part of the path.</summary>
+        public void SetChildSplines(bool childSplines)
+        {
+            _childSplines = childSplines;
+            MarkChanged();
+        }
+
+        /// <summary>Gets the active child splines in apply order. Without child splines the list is empty.</summary>
+        public void GetChildSplines(List<LoogaPathSpline> children)
+        {
+            children.Clear();
+            if (!_childSplines) return;
+            Transform parent = transform;
+            for (int i = 0; i < parent.childCount; i++)
+            {
+                Transform child = parent.GetChild(i);
+                if (!child.gameObject.activeSelf || !child.TryGetComponent(out LoogaPathSpline spline)) continue;
+                if (spline.enabled) children.Add(spline);
+            }
+        }
+
+        /// <summary>Gets the spline containers of the path: its own one and the ones of the child splines.</summary>
+        internal void GetContainers(List<SplineContainer> containers)
+        {
+            containers.Clear();
+            if (_spline) containers.Add(_spline);
+            GetChildSplines(Children);
+            foreach (LoogaPathSpline child in Children)
+            {
+                if (child.Spline != _spline) containers.Add(child.Spline);
+            }
+        }
+
+        /// <summary>
+        /// Gets the places that reach a world XZ rectangle, in apply order. Each place has its own distance field. A null
+        /// entry is the own spline of the path.
+        /// </summary>
+        internal void GetPlaces(Rect region, List<LoogaPathSpline> places)
+        {
+            places.Clear();
+            if (_spline && Reaches(_spline, region)) places.Add(null);
+            GetChildSplines(Children);
+            foreach (LoogaPathSpline child in Children)
+            {
+                if (child.Spline != _spline && Reaches(child.Spline, region)) places.Add(child);
+            }
+        }
+
+        private bool Reaches(SplineContainer container, Rect region)
+        {
+            return StampMapping.Touches(SplineGeometry.CullRect(container, _boundsPadding), region);
         }
 
         /// <summary>Sets the height settings. Converters and tests use it.</summary>
@@ -159,17 +235,41 @@ namespace LoogaSoft.Terrain.Stamps
 
         internal override Rect GetCullRect()
         {
-            return SplineGeometry.CullRect(_spline, _boundsPadding);
+            if (!_childSplines) return SplineGeometry.CullRect(_spline, _boundsPadding);
+
+            Rect? all = null;
+            GetContainers(Containers);
+            foreach (SplineContainer container in Containers)
+            {
+                if (container.Splines.Count == 0) continue;
+                all = SplineGeometry.Union(all, SplineGeometry.CullRect(container, _boundsPadding));
+            }
+            return all ?? SplineGeometry.CullRect(null, 0f);
         }
 
-        /// <summary>Largest extra width of one spline.</summary>
-        internal float GetMaximumWidth(int splineIndex)
+        internal override bool ReachesRegion(Rect region)
         {
-            if (splineIndex >= _splineWidths.Count || _splineWidths[splineIndex] == null) return 0f;
-            float maximum = 0f;
-            foreach (Vector2 point in _splineWidths[splineIndex].Points)
+            if (!_childSplines) return true;
+            GetContainers(Containers);
+            foreach (SplineContainer container in Containers)
             {
-                maximum = Mathf.Max(maximum, point.y);
+                if (Reaches(container, region)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Largest extra width of all splines, in metres.</summary>
+        internal float GetMaximumWidth()
+        {
+            float maximum = 0f;
+            foreach (SplineWidths widths in _splineWidths)
+            {
+                if (widths != null) maximum = Mathf.Max(maximum, widths.Maximum());
+            }
+            GetChildSplines(Children);
+            foreach (LoogaPathSpline child in Children)
+            {
+                maximum = Mathf.Max(maximum, child.Widths.Maximum());
             }
             return maximum;
         }

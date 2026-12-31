@@ -110,9 +110,11 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             internal Matrix4x4 Transform;
             internal readonly List<BezierKnot[]> Knots = new();
             internal readonly List<bool> Closed = new();
-            // Settings of a pad, or the defaults.
+            // Settings of a pad or a path spline, or the defaults. Fade = distance from the splines that they reach past
+            // the reach of the modifier.
             internal float Fade;
             internal bool LevelGround;
+            internal int Revision;
         }
 
         // Last state of a water source that a used water area lists.
@@ -149,8 +151,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             internal readonly Dictionary<LoogaWaterSource, SourceState> Sources = new();
             internal readonly Dictionary<LoogaWaterArea, int> AreaRevisions = new();
             internal readonly Dictionary<SplineContainer, ContainerState> Containers = new();
-            // Last outlines of each spline area with child outlines.
-            internal readonly Dictionary<LoogaSplineArea, Dictionary<SplineContainer, ContainerState>> Outlines = new();
+            // Last outlines of each spline area with child outlines, and last splines of each path with child splines.
+            internal readonly Dictionary<MonoBehaviour, Dictionary<SplineContainer, ContainerState>> Outlines = new();
             // The places of each stamp with child places.
             internal readonly Dictionary<MonoBehaviour, List<PlaceState>> Places = new();
             internal readonly List<MonoBehaviour> HeightOrder = new();
@@ -218,8 +220,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         private static readonly PlacementChange _placementChange = new();
         // Changed region of each container in this tick (unwidened). Null = unchanged.
         private static readonly Dictionary<SplineContainer, Rect?> _containerChanges = new();
-        // The same for the outlines of each spline area with child outlines.
-        private static readonly Dictionary<LoogaSplineArea, Rect?> _outlineChanges = new();
+        // The same for each spline area with child outlines and each path with child splines.
+        private static readonly Dictionary<MonoBehaviour, Rect?> _outlineChanges = new();
         private static readonly List<SplineContainer> _outlines = new();
         private static readonly List<SplineContainer> _removedOutlines = new();
         private static readonly List<LoogaStampPlace> _places = new();
@@ -1254,7 +1256,9 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
         private static bool HasOutlines(MonoBehaviour modifier)
         {
-            LoogaSplineArea area = PathOf(modifier) ? null : AreaOf(modifier);
+            LoogaSplinePath path = PathOf(modifier);
+            if (path) return path.ChildSplines;
+            LoogaSplineArea area = AreaOf(modifier);
             return area && area.CombinesOutlines;
         }
 
@@ -1279,13 +1283,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             LoogaSplinePath path = PathOf(modifier);
             if (path)
             {
-                float widest = 0f;
-                for (int i = 0; i < path.Widths.Count; i++)
-                {
-                    widest = Mathf.Max(widest, path.GetMaximumWidth(i));
-                }
                 float noise = path.WidthNoise.Type == StampNoiseType.None ? 0f : Mathf.Abs(path.WidthNoise.Amplitude);
-                return 2f * (path.SearchDistance + widest) + noise;
+                return 2f * (path.SearchDistance + path.GetMaximumWidth()) + noise;
             }
             if (modifier is LoogaPadStamp pads) return pads.LargestFade();
             LoogaSplineArea area = FalloffOf(modifier)?.SplineArea;
@@ -1616,46 +1615,62 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         private static Rect? SplineChange(WorldState state, MonoBehaviour modifier)
         {
             LoogaSplinePath path = PathOf(modifier);
-            if (path) return ContainerChange(state, path.Spline);
+            if (path)
+            {
+                if (!path.ChildSplines) return ContainerChange(state, path.Spline);
+                path.GetContainers(_outlines);
+                return OutlineChange(state, path);
+            }
             LoogaSplineArea area = AreaOf(modifier);
             if (!area) return null;
-            return area.CombinesOutlines ? OutlineChange(state, area) : ContainerChange(state, area.Spline);
+            if (!area.CombinesOutlines) return ContainerChange(state, area.Spline);
+            area.GetOutlines(_outlines);
+            return OutlineChange(state, area);
         }
 
-        // World region of the outlines of an area that changed, came or went since the last capture, or null.
-        private static Rect? OutlineChange(WorldState state, LoogaSplineArea area)
+        // World region of the outlines in the scratch list that changed, came or went since the last capture, or null. The
+        // owner is a spline area or a path.
+        private static Rect? OutlineChange(WorldState state, MonoBehaviour owner)
         {
-            if (_outlineChanges.TryGetValue(area, out Rect? cached)) return cached;
-            bool first = !state.Outlines.TryGetValue(area, out Dictionary<SplineContainer, ContainerState> stored);
+            if (_outlineChanges.TryGetValue(owner, out Rect? cached)) return cached;
+            bool first = !state.Outlines.TryGetValue(owner, out Dictionary<SplineContainer, ContainerState> stored);
             if (first)
             {
                 stored = new Dictionary<SplineContainer, ContainerState>();
-                state.Outlines[area] = stored;
+                state.Outlines[owner] = stored;
             }
             Rect? region = null;
-            area.GetOutlines(_outlines);
             foreach (SplineContainer outline in _outlines)
             {
                 bool hasSettings = outline.TryGetComponent(out LoogaPad pad);
                 float fade = hasSettings ? pad.Fade : 0f;
                 bool levelGround = !hasSettings || pad.LevelGround;
+                int revision = 0;
+                if (owner is LoogaSplinePath && outline.TryGetComponent(out LoogaPathSpline place))
+                {
+                    // The path searches twice the extra width.
+                    fade = 2f * place.Widths.Maximum();
+                    revision = place.Revision;
+                }
                 if (!stored.TryGetValue(outline, out ContainerState previous))
                 {
                     ContainerState added = Capture(outline);
                     added.Fade = fade;
                     added.LevelGround = levelGround;
+                    added.Revision = revision;
                     stored[outline] = added;
                     region = Union(region, Bounds(added));
                     continue;
                 }
                 region = Union(region, Compare(previous, outline, out ContainerState current));
-                if (fade != previous.Fade || levelGround != previous.LevelGround)
+                if (fade != previous.Fade || levelGround != previous.LevelGround || revision != previous.Revision)
                 {
                     Rect? bounds = Bounds(current);
                     if (bounds.HasValue) region = Union(region, Grow(bounds.Value, Mathf.Max(fade, previous.Fade)));
                 }
                 current.Fade = fade;
                 current.LevelGround = levelGround;
+                current.Revision = revision;
                 stored[outline] = current;
             }
             if (stored.Count != _outlines.Count)
@@ -1665,7 +1680,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 {
                     if (_outlines.Contains(pair.Key)) continue;
                     _removedOutlines.Add(pair.Key);
-                    region = Union(region, Bounds(pair.Value));
+                    Rect? bounds = Bounds(pair.Value);
+                    if (bounds.HasValue) region = Union(region, Grow(bounds.Value, pair.Value.Fade));
                 }
                 foreach (SplineContainer outline in _removedOutlines)
                 {
@@ -1673,7 +1689,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 }
             }
             if (first) region = null;
-            _outlineChanges[area] = region;
+            _outlineChanges[owner] = region;
             return region;
         }
 

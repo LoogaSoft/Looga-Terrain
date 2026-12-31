@@ -24,6 +24,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             LoogaBanner.Register(typeof(LoogaDetailStamp));
             LoogaBanner.Register(typeof(LoogaClearStamp));
             LoogaBanner.Register(typeof(LoogaSplinePath));
+            LoogaBanner.Register(typeof(LoogaPathSpline));
             LoogaBanner.Register(typeof(LoogaPathTexture));
             LoogaBanner.Register(typeof(LoogaPathClear));
             LoogaBanner.Register(typeof(LoogaSplineArea));

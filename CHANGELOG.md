@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added: Child Splines of the spline path. One path works at any number of places: each child object with a Path Spline has its own splines and
+  extra width. All other settings are on the path. The places apply in hierarchy order, like one path for each, and an edit of one place
+  updates only the ground near it.
+- Fixed: Square Ends no longer cuts a closed spline at its first point.
 - Changed: one noise for all stamps. Its hash is exact, so it has no stripes far from the world origin and is the same on each graphics card. Fbm
   replaces Precise Fbm, which had the exact hash before. Noise edges and patches move once in old scenes.
 - Changed: the width noise of a spline path uses units of 1000 m like all other noises, not 100 m. Multiply an old frequency by 10.

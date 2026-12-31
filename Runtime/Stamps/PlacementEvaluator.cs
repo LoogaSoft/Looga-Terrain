@@ -294,6 +294,7 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly Material _material;
         private readonly HeightStampEvaluator.MaterialTarget _target;
         private readonly SplineDistanceField _distanceFields;
+        private readonly List<LoogaPathSpline> _pathPlaces = new();
         private readonly WaterDistanceField _waterFields;
         private readonly RenderBuffer[] _renderTargets = new RenderBuffer[3];
         private readonly Vector4[] _textureWeights = new Vector4[TextureFilterLayers];
@@ -485,15 +486,18 @@ namespace LoogaSoft.Terrain.Stamps
             Rect tileRect = tile.WorldRect;
             foreach (LoogaPathClear clear in clears)
             {
-                if (!clear.Path || !clear.Path.Spline) continue;
-                if (!StampMapping.Touches(clear.GetCullRect(), tileRect)) continue;
+                if (!clear.Path || !StampMapping.Touches(clear.GetCullRect(), tileRect)) continue;
                 LoogaPathClear.ClearShape objects = clear.Objects;
                 LoogaPathClear.ClearShape details = clear.Details;
                 if (!objects.Enabled && !details.Enabled) continue;
-                mask ??= CreateMask(size);
                 var width = new Vector2(objects.Enabled ? objects.Width : -1f, details.Enabled ? details.Width : -1f);
-                mask = AddPathClear(mask, _distanceFields.GetPath(tile, clear.Path), width,
-                    new Vector2(objects.Smoothness, details.Smoothness));
+                clear.Path.GetPlaces(tileRect, _pathPlaces);
+                foreach (LoogaPathSpline place in _pathPlaces)
+                {
+                    mask ??= CreateMask(size);
+                    mask = AddPathClear(mask, _distanceFields.GetPath(tile, clear.Path, place), width,
+                        new Vector2(objects.Smoothness, details.Smoothness));
+                }
             }
             return mask;
         }

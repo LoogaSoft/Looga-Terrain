@@ -64,6 +64,7 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly List<Vector4> _chunkBoxes = new();
         private readonly List<Vector2> _widths = new();
         private readonly List<SplineContainer> _outlines = new();
+        private readonly List<LoogaPathSpline> _childSplines = new();
         private RenderTexture _front;
         private RenderTexture _back;
         private GraphicsBuffer _curveBuffer;
@@ -139,14 +140,18 @@ namespace LoogaSoft.Terrain.Stamps
             return texture ? 16L * texture.width * texture.height : 0;
         }
 
-        /// <summary>Cached path field for one tile: x = distance outside the width, y = height.</summary>
-        internal Texture GetPath(in StampTile tile, LoogaSplinePath path)
+        /// <summary>
+        /// Cached field of one place of a path for one tile: x = distance outside the width, y = height. A null place is
+        /// the own spline of the path.
+        /// </summary>
+        internal Texture GetPath(in StampTile tile, LoogaSplinePath path, LoogaPathSpline place)
         {
-            if (_cache.TryGet(path, tile, out RenderTexture cached)) return cached;
+            UnityEngine.Object owner = place ? place : path;
+            if (_cache.TryGet(owner, tile, out RenderTexture cached)) return cached;
             using (StampSections.Measure(StampSection.FieldBuild))
             {
-                RenderTexture field = BuildPath(tile, path);
-                return Store(path, tile, field, GraphicsFormat.R32G32_SFloat, CopyPathPass);
+                RenderTexture field = BuildPath(tile, path, place);
+                return Store(owner, tile, field, GraphicsFormat.R32G32_SFloat, CopyPathPass);
             }
         }
 
@@ -218,10 +223,19 @@ namespace LoogaSoft.Terrain.Stamps
             return band;
         }
 
-        /// <summary>Removes the cached fields of one owner on the tiles that a world rectangle touches.</summary>
+        /// <summary>
+        /// Removes the cached fields of one owner on the tiles that a world rectangle touches. For a path it also removes
+        /// the fields of its child splines.
+        /// </summary>
         internal void Invalidate(UnityEngine.Object owner, Rect? region = null)
         {
             _cache.Invalidate(owner, region);
+            if (owner is not LoogaSplinePath path) return;
+            path.GetChildSplines(_childSplines);
+            foreach (LoogaPathSpline child in _childSplines)
+            {
+                _cache.Invalidate(child, region);
+            }
         }
 
         internal void ClearCache()
@@ -252,7 +266,6 @@ namespace LoogaSoft.Terrain.Stamps
         {
             Begin(tile, area.Resolution);
             _material.SetFloat(OverlapBlendId, 0f);
-            _material.SetInteger(SquareEndsId, 0);
             area.GetOutlines(_outlines);
             foreach (SplineContainer container in _outlines)
             {
@@ -271,8 +284,8 @@ namespace LoogaSoft.Terrain.Stamps
             return _front;
         }
 
-        /// <summary>Distance field of a spline path for one tile, with its widths and width noise.</summary>
-        internal RenderTexture BuildPath(in StampTile tile, LoogaSplinePath path)
+        /// <summary>Distance field of one place of a path for one tile, with its widths and width noise.</summary>
+        internal RenderTexture BuildPath(in StampTile tile, LoogaSplinePath path, LoogaPathSpline place)
         {
             Begin(tile, path.Resolution);
             // A spline weighs fully on its surface (the path width) and fades out over the embankment. The copy pass
@@ -280,16 +293,16 @@ namespace LoogaSoft.Terrain.Stamps
             _material.SetFloat(OverlapBlendId, path.OverlapBlend);
             _material.SetFloat(BlendInnerId, path.Width + path.FillShoulder);
             _material.SetFloat(BlendOuterId, path.Width + path.FillShoulder + Mathf.Max(path.Smoothness, 0.01f));
-            _material.SetInteger(SquareEndsId, path.SquareEnds ? 1 : 0);
-            SplineContainer container = path.Spline;
+            SplineContainer container = place ? place.Spline : path.Spline;
             if (!container) return _front;
             Matrix4x4 localToWorld = container.transform.localToWorldMatrix;
             IReadOnlyList<Spline> splines = container.Splines;
             for (int i = 0; i < splines.Count; i++)
             {
-                LoogaSplinePath.SplineWidths widths = i < path.Widths.Count ? path.Widths[i] : null;
-                AddSpline(splines[i], localToWorld, path.SegmentsPerCurve, path.SearchDistance, false,
-                    widths, path.WidthEasing, path.WidthNoise, path.SquareEnds);
+                LoogaSplinePath.SplineWidths widths = place ? place.Widths : i < path.Widths.Count ? path.Widths[i] : null;
+                // A closed spline has no ends.
+                AddSpline(splines[i], localToWorld, path.SegmentsPerCurve, path.SearchDistance, false, widths,
+                    path.WidthEasing, path.WidthNoise, path.SquareEnds && !splines[i].Closed);
             }
             return _front;
         }
@@ -314,7 +327,7 @@ namespace LoogaSoft.Terrain.Stamps
             SplineGeometry.GetWorldCurves(spline, localToWorld, _curves);
             // An open spline gets a last curve of zero length at its last knot. It adds no distance, but square ends
             // need the last real curve, which has the end direction.
-            if (squareEnds && !spline.Closed) _curves.RemoveAt(_curves.Count - 1);
+            if (squareEnds) _curves.RemoveAt(_curves.Count - 1);
             _widths.Clear();
             float maximumWidth = 0f;
             if (widths != null)
@@ -352,6 +365,7 @@ namespace LoogaSoft.Terrain.Stamps
             _material.SetInteger(ChunkCountId, chunkCount);
             _material.SetBuffer(WidthsId, _widthBuffer);
             _material.SetInteger(CurveCountId, _keptCurves.Count);
+            _material.SetInteger(SquareEndsId, squareEnds ? 1 : 0);
             _material.SetInteger(LastCurveId, _curves.Count - 1);
             _material.SetInteger(SegmentsId, Mathf.Max(2, segments));
             _material.SetFloat(SearchLimitId, searchLimit);
