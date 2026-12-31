@@ -1064,13 +1064,7 @@ namespace LoogaSoft.Terrain.Geology
                 }
             }
 
-            // The spline has no tangent at a knot without handles. Use the direction between the samples there.
-            for (int ring = 0; ring < ringCount; ring++)
-            {
-                if (tangents[ring].sqrMagnitude > 0.5f) continue;
-                tangents[ring] = (centers[Mathf.Min(ring + 1, segmentCount)] -
-                    centers[Mathf.Max(ring - 1, 0)]).normalized;
-            }
+            RockArchBuilder.FillMissingTangents(centers, tangents, 0, segmentCount);
 
             Vector3[] sides = new Vector3[ringCount];
             Vector3[] ups = new Vector3[ringCount];
