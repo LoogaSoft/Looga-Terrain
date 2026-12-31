@@ -10,6 +10,8 @@
   textures, which wait while a stamp is dragged. The water flow of the textures no longer stops the editor, and the pruning
   of the objects takes much less time. Single height samples that two evaluations round differently no longer update a large area with
   its roads, rocks and caves. Water far from the edit does no work.
+- Changed: an edit near a road stops the editor for less time. Only the 50 m chunks of the road that changed are built again, and an edit
+  away from the roads does no road work.
 - Added: Child Outlines of the spline area. The area uses the splines of all child objects, so one texture, clear, object or height stamp works at
   any number of places. A change of one outline updates only the ground near it.
 - Changed: the road tools find pads at any depth under the pad root and accept pads of a pad stamp. The road pad is a pad with road links.

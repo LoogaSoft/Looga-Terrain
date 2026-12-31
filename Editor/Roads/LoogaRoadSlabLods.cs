@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using LoogaSoft.Terrain.Geology;
 using Unity.Collections;
 using Unity.Mathematics;
@@ -8,6 +10,7 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
+using Object = UnityEngine.Object;
 
 namespace LoogaSoft.Terrain.Roads.Editor
 {
@@ -50,17 +53,16 @@ namespace LoogaSoft.Terrain.Roads.Editor
         }
 
         /// <summary>
-        /// Makes the chunks and their levels of detail of one slab again from its full mesh. The chunk meshes are
-        /// sub-assets of the slab mesh asset. Returns true when the slab has other chunks, meshes or submeshes than
-        /// before, so the scene must be saved.
+        /// Brings the chunks and their levels of detail of one slab up to date with its full mesh. A chunk whose triangles
+        /// did not change keeps its objects and meshes, so a small change of a long road costs only the chunks at the change.
+        /// The chunk meshes are sub-assets of the slab mesh asset. Returns true when the slab has other chunks, meshes or
+        /// submeshes than before, so the scene must be saved.
         /// </summary>
-        public static bool Apply(Transform slab, Mesh full, Material material, LoogaRoadNetwork network)
+        public static bool Apply(Transform slab, Mesh full, Material material, LoogaRoadNetwork network,
+            bool rebuildAll = false)
         {
             var before = new HashSet<(string, string, Mesh, int)>();
             AddLevels(slab, before);
-            RemoveChunks(slab);
-            Dictionary<string, Mesh> meshes = ChunkMeshes(full);
-            NewChunks.Add(full);
             if (slab.TryGetComponent(out MeshRenderer slabRenderer))
             {
                 // The chunks take the material of the slab, which can differ from the network material.
@@ -71,56 +73,110 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 slabRenderer.enabled = false;
             }
 
-            var source = new SourceMesh(full);
-            Vector3 origin = slab.position;
-            foreach (KeyValuePair<long, List<int>[]> cell in SplitIntoCells(source, origin))
+            Dictionary<string, Transform> oldChunks = Chunks(slab);
+            // The meshes of the asset. They load only when a chunk changed.
+            Dictionary<string, Mesh> meshes = null;
+            using (var source = new SourceMesh(full))
             {
-                List<int>[] submeshes = cell.Value;
-                var chunkObject = new GameObject(ChunkPrefix + (int)(cell.Key >> 32) + " " + (int)cell.Key);
-                chunkObject.transform.SetParent(slab, false);
-                chunkObject.isStatic = slab.gameObject.isStatic;
-                ChunkMesh chunk = ChunkMesh.Create(source, submeshes);
-                var lods = new LOD[LevelErrors.Length + 1];
-                for (int level = 0; level <= LevelErrors.Length; level++)
+                foreach (KeyValuePair<long, List<int>[]> cell in SplitIntoCells(source, slab.position))
                 {
-                    string meshName = full.name + " " + chunkObject.name + " LOD" + level;
-                    bool exists = meshes.TryGetValue(meshName, out Mesh mesh);
-                    if (!exists)
+                    string name = ChunkPrefix + (int)(cell.Key >> 32) + " " + (int)cell.Key;
+                    var chunk = new ChunkMesh(source, cell.Value);
+                    int place = -1;
+                    if (oldChunks.TryGetValue(name, out Transform old))
                     {
-                        mesh = new Mesh { name = meshName };
+                        oldChunks.Remove(name);
+                        if (!rebuildAll && IsCurrent(old, chunk, material)) continue;
+
+                        place = old.GetSiblingIndex();
+                        Object.DestroyImmediate(old.gameObject);
                     }
-                    if (level == 0)
+                    meshes ??= ChunkMeshes(full);
+                    Transform built = BuildChunk(slab, name, chunk, full, meshes, material, network);
+                    if (place >= 0)
                     {
-                        chunk.Fill(mesh);
+                        built.SetSiblingIndex(place);
                     }
-                    else
-                    {
-                        chunk.Reduce(mesh, LevelErrors[level - 1]);
-                    }
-                    if (exists)
-                    {
-                        EditorUtility.SetDirty(mesh);
-                    }
-                    else
-                    {
-                        AssetDatabase.AddObjectToAsset(mesh, full);
-                    }
-                    MeshRenderer renderer = AddLevel(chunkObject.transform, "LOD" + level, mesh, material);
-                    network.ApplyGround(renderer);
-                    // Provisional heights in falling order: SetLODs rejects equal heights. The real heights need the
-                    // group size, which the group knows only after it has its renderers.
-                    lods[level] = new LOD(0.5f / (level + 1), new Renderer[] { renderer });
                 }
-                var group = chunkObject.AddComponent<LODGroup>();
-                group.fadeMode = LODFadeMode.None;
-                group.SetLODs(lods);
-                group.RecalculateBounds();
-                SetSwitchDistances(group, lods);
             }
-            EditorUtility.SetDirty(full);
+            foreach (Transform old in oldChunks.Values)
+            {
+                Object.DestroyImmediate(old.gameObject);
+            }
+            if (meshes != null || oldChunks.Count > 0)
+            {
+                NewChunks.Add(full);
+                EditorUtility.SetDirty(full);
+            }
             var after = new HashSet<(string, string, Mesh, int)>();
             AddLevels(slab, after);
             return !before.SetEquals(after);
+        }
+
+        // Makes the object of a chunk with all its levels. A chunk mesh that the asset has already gets the new shape.
+        private static Transform BuildChunk(Transform slab, string name, ChunkMesh chunk, Mesh full,
+            Dictionary<string, Mesh> meshes, Material material, LoogaRoadNetwork network)
+        {
+            var chunkObject = new GameObject(name);
+            chunkObject.transform.SetParent(slab, false);
+            chunkObject.isStatic = slab.gameObject.isStatic;
+            var lods = new LOD[LevelErrors.Length + 1];
+            for (int level = 0; level < lods.Length; level++)
+            {
+                string meshName = full.name + " " + name + " LOD" + level;
+                bool exists = meshes.TryGetValue(meshName, out Mesh mesh);
+                if (!exists)
+                {
+                    mesh = new Mesh { name = meshName };
+                }
+                if (level == 0)
+                {
+                    chunk.Fill(mesh);
+                }
+                else
+                {
+                    chunk.Reduce(mesh, LevelErrors[level - 1]);
+                }
+                if (exists)
+                {
+                    EditorUtility.SetDirty(mesh);
+                }
+                else
+                {
+                    AssetDatabase.AddObjectToAsset(mesh, full);
+                }
+                MeshRenderer renderer = AddLevel(chunkObject.transform, "LOD" + level, mesh, material);
+                network.ApplyGround(renderer);
+                // Provisional heights in falling order: SetLODs rejects equal heights. The real heights need the
+                // group size, which the group knows only after it has its renderers.
+                lods[level] = new LOD(0.5f / (level + 1), new Renderer[] { renderer });
+            }
+            var group = chunkObject.AddComponent<LODGroup>();
+            group.fadeMode = LODFadeMode.None;
+            group.SetLODs(lods);
+            group.RecalculateBounds();
+            SetSwitchDistances(group, lods);
+            return chunkObject.transform;
+        }
+
+        // True when the chunk object has all its levels with this material and its full level is the given chunk. The
+        // coarser levels follow from the full level.
+        private static bool IsCurrent(Transform chunkObject, ChunkMesh chunk, Material material)
+        {
+            if (!chunkObject.TryGetComponent(out LODGroup _) || chunkObject.childCount != LevelErrors.Length + 1) return false;
+
+            Mesh fullLevel = null;
+            foreach (Transform level in chunkObject)
+            {
+                if (!level.TryGetComponent(out MeshFilter filter) || !filter.sharedMesh ||
+                    !level.TryGetComponent(out MeshRenderer renderer) || renderer.sharedMaterial != material) return false;
+
+                if (level.name == "LOD0")
+                {
+                    fullLevel = filter.sharedMesh;
+                }
+            }
+            return fullLevel && chunk.Matches(fullLevel);
         }
 
         /// <summary>
@@ -219,17 +275,19 @@ namespace LoogaSoft.Terrain.Roads.Editor
             }
         }
 
-        // The old chunk objects go before a new build of the chunks.
-        private static void RemoveChunks(Transform slab)
+        // The chunk objects of the slab by name. A second object with the same name goes.
+        private static Dictionary<string, Transform> Chunks(Transform slab)
         {
+            var chunks = new Dictionary<string, Transform>();
             for (int index = slab.childCount - 1; index >= 0; index--)
             {
                 Transform child = slab.GetChild(index);
-                if (child.name.StartsWith(ChunkPrefix))
+                if (child.name.StartsWith(ChunkPrefix) && !chunks.TryAdd(child.name, child))
                 {
                     Object.DestroyImmediate(child.gameObject);
                 }
             }
+            return chunks;
         }
 
         // The chunk meshes of the slab asset by name.
@@ -282,13 +340,14 @@ namespace LoogaSoft.Terrain.Roads.Editor
         private static Dictionary<long, List<int>[]> SplitIntoCells(SourceMesh source, Vector3 origin)
         {
             var cells = new Dictionary<long, List<int>[]>();
+            ReadOnlySpan<Vector3> vertices = source.Vertices.AsReadOnlySpan();
             for (int submesh = 0; submesh < source.Submeshes.Length; submesh++)
             {
-                int[] triangles = source.Submeshes[submesh];
+                ReadOnlySpan<int> triangles = source.Submeshes[submesh].AsReadOnlySpan();
                 for (int corner = 0; corner < triangles.Length; corner += 3)
                 {
-                    Vector3 center = (source.Vertices[triangles[corner]] + source.Vertices[triangles[corner + 1]] +
-                        source.Vertices[triangles[corner + 2]]) / 3f + origin;
+                    int a = triangles[corner], b = triangles[corner + 1], c = triangles[corner + 2];
+                    Vector3 center = (vertices[a] + vertices[b] + vertices[c]) / 3f + origin;
                     long key = ((long)Mathf.FloorToInt(center.x / ChunkSize) << 32) |
                         (uint)Mathf.FloorToInt(center.z / ChunkSize);
                     if (!cells.TryGetValue(key, out List<int>[] lists))
@@ -296,40 +355,73 @@ namespace LoogaSoft.Terrain.Roads.Editor
                         lists = new List<int>[source.Submeshes.Length];
                         cells.Add(key, lists);
                     }
-                    lists[submesh] ??= new List<int>();
-                    lists[submesh].Add(triangles[corner]);
-                    lists[submesh].Add(triangles[corner + 1]);
-                    lists[submesh].Add(triangles[corner + 2]);
+                    List<int> list = lists[submesh] ??= new List<int>();
+                    list.Add(a);
+                    list.Add(b);
+                    list.Add(c);
                 }
             }
             return cells;
         }
 
-        // The vertex data of the full slab mesh. The normals and tangents come from the full mesh, so the chunk borders
-        // shade without a seam.
-        private sealed class SourceMesh
+        // The vertex data of a mesh in native memory. A stream that the mesh does not have is empty. The normals and
+        // tangents come from the full slab mesh, so the chunk borders shade without a seam.
+        private sealed class SourceMesh : IDisposable
         {
-            public readonly Vector3[] Vertices;
-            public readonly Vector3[] Normals;
-            public readonly Vector4[] Tangents;
-            public readonly List<Vector2> Uv0 = new List<Vector2>();
-            public readonly List<Vector4> Road = new List<Vector4>();
-            public readonly Color32[] Joins;
-            public readonly int[][] Submeshes;
+            public readonly NativeArray<Vector3> Vertices;
+            public readonly NativeArray<Vector3> Normals;
+            public readonly NativeArray<Vector4> Tangents;
+            public readonly NativeArray<Vector2> Uv0;
+            public readonly NativeArray<Vector4> Road;
+            public readonly NativeArray<Color32> Joins;
+            public readonly NativeArray<int>[] Submeshes;
 
             public SourceMesh(Mesh mesh)
             {
-                Vertices = mesh.vertices;
-                Normals = mesh.normals;
-                Tangents = mesh.tangents;
-                mesh.GetUVs(0, Uv0);
-                mesh.GetUVs(1, Road);
-                Joins = mesh.colors32;
-                Submeshes = new int[mesh.subMeshCount][];
+                using Mesh.MeshDataArray array = MeshUtility.AcquireReadOnlyMeshData(mesh);
+                Mesh.MeshData data = array[0];
+                Vertices = Stream<Vector3>(data, VertexAttribute.Position);
+                Normals = Stream<Vector3>(data, VertexAttribute.Normal);
+                Tangents = Stream<Vector4>(data, VertexAttribute.Tangent);
+                Uv0 = Stream<Vector2>(data, VertexAttribute.TexCoord0);
+                Road = Stream<Vector4>(data, VertexAttribute.TexCoord1);
+                Joins = Stream<Color32>(data, VertexAttribute.Color);
+                if (Vertices.Length > 0) data.GetVertices(Vertices);
+                if (Normals.Length > 0) data.GetNormals(Normals);
+                if (Tangents.Length > 0) data.GetTangents(Tangents);
+                if (Uv0.Length > 0) data.GetUVs(0, Uv0);
+                if (Road.Length > 0) data.GetUVs(1, Road);
+                if (Joins.Length > 0) data.GetColors(Joins);
+                Submeshes = new NativeArray<int>[data.subMeshCount];
                 for (int submesh = 0; submesh < Submeshes.Length; submesh++)
                 {
-                    Submeshes[submesh] = mesh.GetTriangles(submesh);
+                    Submeshes[submesh] = Buffer<int>(data.GetSubMesh(submesh).indexCount);
+                    if (Submeshes[submesh].Length > 0) data.GetIndices(Submeshes[submesh], submesh);
                 }
+            }
+
+            public void Dispose()
+            {
+                Vertices.Dispose();
+                Normals.Dispose();
+                Tangents.Dispose();
+                Uv0.Dispose();
+                Road.Dispose();
+                Joins.Dispose();
+                foreach (NativeArray<int> submesh in Submeshes)
+                {
+                    submesh.Dispose();
+                }
+            }
+
+            private static NativeArray<T> Stream<T>(Mesh.MeshData data, VertexAttribute attribute) where T : unmanaged
+            {
+                return Buffer<T>(data.HasVertexAttribute(attribute) ? data.vertexCount : 0);
+            }
+
+            private static NativeArray<T> Buffer<T>(int length) where T : unmanaged
+            {
+                return new NativeArray<T>(length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
             }
         }
 
@@ -339,30 +431,56 @@ namespace LoogaSoft.Terrain.Roads.Editor
         {
             private readonly List<int> _sourceIndices = new List<int>();
             private readonly List<int[]> _submeshes = new List<int[]>();
-            private SourceMesh _source;
+            private readonly SourceMesh _source;
 
-            public static ChunkMesh Create(SourceMesh source, List<int>[] submeshes)
+            public ChunkMesh(SourceMesh source, List<int>[] submeshes)
             {
-                var chunk = new ChunkMesh { _source = source };
+                _source = source;
                 var remap = new Dictionary<int, int>();
                 foreach (List<int> triangles in submeshes)
                 {
                     if (triangles == null) continue;
 
                     var local = new int[triangles.Count];
-                    for (int corner = 0; corner < triangles.Count; corner++)
+                    for (int corner = 0; corner < local.Length; corner++)
                     {
-                        if (!remap.TryGetValue(triangles[corner], out int index))
+                        int vertex = triangles[corner];
+                        if (!remap.TryGetValue(vertex, out int index))
                         {
-                            index = chunk._sourceIndices.Count;
-                            remap.Add(triangles[corner], index);
-                            chunk._sourceIndices.Add(triangles[corner]);
+                            index = _sourceIndices.Count;
+                            remap.Add(vertex, index);
+                            _sourceIndices.Add(vertex);
                         }
                         local[corner] = index;
                     }
-                    chunk._submeshes.Add(local);
+                    _submeshes.Add(local);
                 }
-                return chunk;
+            }
+
+            /// <summary>True when the mesh is the full level of this chunk, value for value.</summary>
+            public bool Matches(Mesh mesh)
+            {
+                if (mesh.vertexCount != _sourceIndices.Count || mesh.subMeshCount != _submeshes.Count) return false;
+
+                using var built = new SourceMesh(mesh);
+                for (int submesh = 0; submesh < _submeshes.Count; submesh++)
+                {
+                    if (!built.Submeshes[submesh].AsReadOnlySpan().SequenceEqual(_submeshes[submesh])) return false;
+                }
+                // Fill keeps the order of the source indices.
+                return Same(_source.Vertices, built.Vertices) && Same(_source.Normals, built.Normals) &&
+                    Same(_source.Tangents, built.Tangents) && Same(_source.Uv0, built.Uv0) &&
+                    Same(_source.Road, built.Road) && Same(_source.Joins, built.Joins);
+            }
+
+            // Compares the bits, so a value that is not a number equals itself.
+            private bool Same<T>(NativeArray<T> stream, NativeArray<T> built) where T : unmanaged
+            {
+                if (stream.Length == 0 || built.Length == 0) return stream.Length == built.Length;
+
+                using NativeArray<T> picked = Pick(stream, _sourceIndices);
+                return MemoryMarshal.AsBytes(picked.AsReadOnlySpan())
+                    .SequenceEqual(MemoryMarshal.AsBytes(built.AsReadOnlySpan()));
             }
 
             public void Fill(Mesh mesh)
@@ -375,27 +493,15 @@ namespace LoogaSoft.Terrain.Roads.Editor
             public void Reduce(Mesh mesh, double errorLimit)
             {
                 var reduced = new List<int[]>();
-                var positions = new NativeArray<float3>(_sourceIndices.Count, Allocator.TempJob);
-                var details = new NativeArray<float>(_sourceIndices.Count, Allocator.TempJob);
-                try
+                using NativeArray<Vector3> positions = Pick(_source.Vertices, _sourceIndices);
+                using var details = new NativeArray<float>(_sourceIndices.Count, Allocator.TempJob);
+                foreach (int[] triangles in _submeshes)
                 {
-                    for (int index = 0; index < _sourceIndices.Count; index++)
-                    {
-                        positions[index] = _source.Vertices[_sourceIndices[index]];
-                    }
-                    foreach (int[] triangles in _submeshes)
-                    {
-                        LockOpenEdges(triangles, details);
-                        using var input = new NativeArray<int>(triangles, Allocator.TempJob);
-                        NativeList<int> result = RockDecimator.Reduce(positions, details, input, errorLimit);
-                        reduced.Add(result.AsArray().ToArray());
-                        result.Dispose();
-                    }
-                }
-                finally
-                {
-                    positions.Dispose();
-                    details.Dispose();
+                    LockOpenEdges(triangles, details);
+                    using var input = new NativeArray<int>(triangles, Allocator.TempJob);
+                    using NativeList<int> result = RockDecimator.Reduce(positions.Reinterpret<float3>(), details, input,
+                        errorLimit);
+                    reduced.Add(result.AsArray().ToArray());
                 }
                 Build(mesh, reduced);
             }
@@ -403,10 +509,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
             // Each locked vertex has its own detail value, so no collapse can move it.
             private static void LockOpenEdges(int[] triangles, NativeArray<float> details)
             {
-                for (int index = 0; index < details.Length; index++)
-                {
-                    details[index] = 0f;
-                }
+                details.AsSpan().Clear();
                 var edges = new Dictionary<long, int>();
                 for (int corner = 0; corner < triangles.Length; corner += 3)
                 {
@@ -447,37 +550,41 @@ namespace LoogaSoft.Terrain.Roads.Editor
                         {
                             index = order.Count;
                             used.Add(triangles[corner], index);
-                            order.Add(triangles[corner]);
+                            order.Add(_sourceIndices[triangles[corner]]);
                         }
                         local[corner] = index;
                     }
                     compact.Add(local);
                 }
 
-                SourceMesh source = _source;
                 mesh.Clear(false);
                 mesh.indexFormat = IndexFormat.UInt32;
-                mesh.SetVertices(Pick(source.Vertices, order));
+                using (NativeArray<Vector3> vertices = Pick(_source.Vertices, order)) mesh.SetVertices(vertices);
                 // SaveMesh writes all of these, but an older slab asset can miss a stream.
-                if (source.Normals.Length > 0)
+                if (_source.Normals.Length > 0)
                 {
-                    mesh.SetNormals(Pick(source.Normals, order));
+                    using NativeArray<Vector3> normals = Pick(_source.Normals, order);
+                    mesh.SetNormals(normals);
                 }
-                if (source.Tangents.Length > 0)
+                if (_source.Tangents.Length > 0)
                 {
-                    mesh.SetTangents(Pick(source.Tangents, order));
+                    using NativeArray<Vector4> tangents = Pick(_source.Tangents, order);
+                    mesh.SetTangents(tangents);
                 }
-                if (source.Uv0.Count > 0)
+                if (_source.Uv0.Length > 0)
                 {
-                    mesh.SetUVs(0, Pick(source.Uv0, order));
+                    using NativeArray<Vector2> uvs = Pick(_source.Uv0, order);
+                    mesh.SetUVs(0, uvs);
                 }
-                if (source.Road.Count > 0)
+                if (_source.Road.Length > 0)
                 {
-                    mesh.SetUVs(1, Pick(source.Road, order));
+                    using NativeArray<Vector4> road = Pick(_source.Road, order);
+                    mesh.SetUVs(1, road);
                 }
-                if (source.Joins.Length > 0)
+                if (_source.Joins.Length > 0)
                 {
-                    mesh.SetColors(Pick(source.Joins, order));
+                    using NativeArray<Color32> joins = Pick(_source.Joins, order);
+                    mesh.SetColors(joins);
                 }
                 mesh.subMeshCount = compact.Count;
                 for (int submesh = 0; submesh < compact.Count; submesh++)
@@ -487,13 +594,15 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 mesh.RecalculateBounds();
             }
 
-            // The values of the chunk vertices in the given order, from a stream of the full slab mesh.
-            private T[] Pick<T>(IReadOnlyList<T> stream, List<int> order)
+            // The values of a slab stream at the given slab vertices.
+            private static NativeArray<T> Pick<T>(NativeArray<T> stream, List<int> vertices) where T : unmanaged
             {
-                var values = new T[order.Count];
-                for (int index = 0; index < order.Count; index++)
+                var values = new NativeArray<T>(vertices.Count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+                ReadOnlySpan<T> from = stream.AsReadOnlySpan();
+                Span<T> to = values.AsSpan();
+                for (int index = 0; index < to.Length; index++)
                 {
-                    values[index] = stream[_sourceIndices[order[index]]];
+                    to[index] = from[vertices[index]];
                 }
                 return values;
             }

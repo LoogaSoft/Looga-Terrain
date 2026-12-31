@@ -6,7 +6,9 @@
     "LoogaSoft.Instancing.Runtime",
     "Unity.Mathematics",
     "Unity.Splines",
-    "LoogaSoft.Terrain.Stamps.Editor"
+    "LoogaSoft.Terrain.Stamps.Editor",
+    "LoogaSoft.Terrain.Roads",
+    "LoogaSoft.Terrain.Roads.Editor"
   ],
   "includePlatforms": [
     "Editor"

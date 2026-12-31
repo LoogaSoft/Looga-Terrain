@@ -1343,7 +1343,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
             {
                 Vector3 center = (mesh.Vertices[triangles[index]] + mesh.Vertices[triangles[index + 1]] +
                     mesh.Vertices[triangles[index + 2]]) / 3f + mesh.Origin;
-                int tile = LoogaTerrainGroundBlock.FindTerrain(center, tiles);
+                int tile = TileUnder(center, tiles);
                 tileOfTriangle.Add(tile);
                 lowest = Mathf.Min(lowest, tile);
                 highest = Mathf.Max(highest, tile);
@@ -2393,7 +2393,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
         /// records.
         /// </summary>
         internal static LiveUpdate UpdateLive(LoogaRoadNetwork roadNetwork, LiveState state, Rect? heights,
-            bool rebuildAll)
+            bool rebuildAll, bool inputsChanged = true)
         {
             _network = roadNetwork;
             if (!roadNetwork || !roadNetwork.World) return null;
@@ -2408,6 +2408,11 @@ namespace LoogaSoft.Terrain.Roads.Editor
             {
                 state.Heights.Forget(heights.Value);
             }
+            if (!rebuildAll && !inputsChanged && heights.HasValue && !ReadsHeights(state, heights.Value))
+            {
+                update.Slabs = state.Slabs.Count;
+                return update;
+            }
             _heights = state.Heights;
             try
             {
@@ -2417,6 +2422,19 @@ namespace LoogaSoft.Terrain.Roads.Editor
             {
                 _heights = null;
             }
+        }
+
+        // True when a slab can read a height in the area. The mask areas reach farther than the slabs and their edges.
+        private static bool ReadsHeights(LiveState state, Rect area)
+        {
+            if (state.Slabs == null || state.MaskParts == null) return true;
+
+            Rect reach = Grow(area, GroundReach + MergeGap);
+            foreach ((ulong _, Rect covered) in state.MaskParts.Values)
+            {
+                if (reach.Overlaps(covered)) return true;
+            }
+            return false;
         }
 
         private static LiveUpdate UpdateLive(LiveState state, Rect? heights, bool rebuildAll, Transform stampRoot,
@@ -2501,7 +2519,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
                     else
                     {
                         material ??= _network.SlabMaterial;
-                        sceneChanged |= LoogaRoadSlabLods.Apply(slab, asset, material, _network);
+                        sceneChanged |= LoogaRoadSlabLods.Apply(slab, asset, material, _network, rebuildAll);
                     }
                 }
                 order.Add(slab);
@@ -3121,25 +3139,48 @@ namespace LoogaSoft.Terrain.Roads.Editor
         private static bool HasShape(Mesh mesh, SlabMesh slab)
         {
             if (mesh.vertexCount != slab.Vertices.Count || mesh.subMeshCount != slab.SubMeshStarts.Count) return false;
-            if (!mesh.vertices.SequenceEqual(slab.Vertices)) return false;
-            var road = new List<Vector4>();
-            mesh.GetUVs(1, road);
-            if (!road.SequenceEqual(slab.Road) || !mesh.colors32.SequenceEqual(slab.Joins)) return false;
+
+            mesh.GetVertices(SavedVertices);
+            if (!SameValues(SavedVertices, slab.Vertices)) return false;
+            mesh.GetUVs(1, SavedRoad);
+            mesh.GetColors(SavedJoins);
+            if (!SameValues(SavedRoad, slab.Road) || !SavedJoins.SequenceEqual(slab.Joins)) return false;
             // The first texture coordinates depend only on the vertices and the origin.
-            var uvs = new List<Vector2>();
-            mesh.GetUVs(0, uvs);
-            if (uvs.Count != slab.Vertices.Count) return false;
-            for (int index = 0; index < uvs.Count; index++)
+            mesh.GetUVs(0, UvScratch);
+            if (UvScratch.Count != slab.Vertices.Count) return false;
+            for (int index = 0; index < UvScratch.Count; index++)
             {
                 Vector3 vertex = slab.Vertices[index];
                 var uv = new Vector2((vertex.x + slab.Origin.x) / 9f, (vertex.z + slab.Origin.z) / 9f);
-                if (!uvs[index].Equals(uv)) return false;
+                if (!UvScratch[index].Equals(uv)) return false;
             }
             for (int index = 0; index < slab.SubMeshStarts.Count; index++)
             {
                 int start = slab.SubMeshStarts[index];
                 int end = index + 1 < slab.SubMeshStarts.Count ? slab.SubMeshStarts[index + 1] : slab.Triangles.Count;
-                if (!mesh.GetTriangles(index).SequenceEqual(slab.Triangles.GetRange(start, end - start))) return false;
+                mesh.GetTriangles(SavedTriangles, index);
+                if (SavedTriangles.Count != end - start) return false;
+                for (int corner = 0; corner < SavedTriangles.Count; corner++)
+                {
+                    if (SavedTriangles[corner] != slab.Triangles[start + corner]) return false;
+                }
+            }
+            return true;
+        }
+
+        // The streams of the saved mesh during a comparison. The lists stay for the next slab.
+        private static readonly List<Vector3> SavedVertices = new List<Vector3>();
+        private static readonly List<Vector4> SavedRoad = new List<Vector4>();
+        private static readonly List<Color32> SavedJoins = new List<Color32>();
+        private static readonly List<int> SavedTriangles = new List<int>();
+
+        private static bool SameValues<T>(List<T> a, List<T> b) where T : struct, IEquatable<T>
+        {
+            if (a.Count != b.Count) return false;
+
+            for (int index = 0; index < a.Count; index++)
+            {
+                if (!a[index].Equals(b[index])) return false;
             }
             return true;
         }
@@ -3219,18 +3260,60 @@ namespace LoogaSoft.Terrain.Roads.Editor
 
         private static float SampleHeight(UnityEngine.Terrain[] tiles, Vector2 point)
         {
-            var position = new Vector3(point.x, 0f, point.y);
-            foreach (UnityEngine.Terrain tile in tiles)
+            TileBox[] boxes = TileBoxes(tiles);
+            for (int index = 0; index < boxes.Length; index++)
             {
-                Vector3 origin = tile.GetPosition();
-                Vector3 size = tile.terrainData.size;
+                Vector3 origin = boxes[index].Origin;
+                Vector3 size = boxes[index].Size;
                 if (point.x >= origin.x && point.y >= origin.z && point.x < origin.x + size.x && point.y < origin.z +
                     size.z)
                 {
-                    return tile.SampleHeight(position) + origin.y;
+                    return tiles[index].SampleHeight(new Vector3(point.x, 0f, point.y)) + origin.y;
                 }
             }
             throw new InvalidOperationException("No terrain at " + point + ".");
+        }
+
+        // The place of a terrain tile. A build asks for the tile of each point, and the engine calls for the place of all
+        // tiles took most of that time.
+        private struct TileBox
+        {
+            public Vector3 Origin;
+            public Vector3 Size;
+        }
+
+        private static UnityEngine.Terrain[] _boxTiles;
+        private static TileBox[] _tileBoxes;
+
+        // Tiles makes a new array for each build, so the boxes are never older than the build.
+        private static TileBox[] TileBoxes(UnityEngine.Terrain[] tiles)
+        {
+            if (ReferenceEquals(tiles, _boxTiles)) return _tileBoxes;
+
+            _tileBoxes = tiles.Select(tile => new TileBox { Origin = tile.GetPosition(), Size = tile.terrainData.size })
+                .ToArray();
+            _boxTiles = tiles;
+            return _tileBoxes;
+        }
+
+        // The smallest tile under a point or -1, as LoogaTerrainGroundBlock.FindTerrain.
+        private static int TileUnder(Vector3 position, UnityEngine.Terrain[] tiles)
+        {
+            TileBox[] boxes = TileBoxes(tiles);
+            int found = -1;
+            float foundArea = float.MaxValue;
+            for (int index = 0; index < boxes.Length; index++)
+            {
+                Vector3 origin = boxes[index].Origin;
+                Vector3 size = boxes[index].Size;
+                if (position.x < origin.x || position.z < origin.z || position.x > origin.x + size.x ||
+                    position.z > origin.z + size.z) continue;
+                float area = size.x * size.z;
+                if (area >= foundArea) continue;
+                found = index;
+                foundArea = area;
+            }
+            return found;
         }
 
         private static float SegmentDistance(Vector2 point, Vector2 a, Vector2 b)

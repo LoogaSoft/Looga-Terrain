@@ -272,7 +272,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
         {
             Rect? heights = _heights;
             bool rebuildAll = _rebuildAll;
-            string reason = _changed ? _reason : "none";
+            bool changed = _changed;
+            string reason = changed ? _reason : "none";
             _heights = null;
             _settled = false;
             _changed = false;
@@ -281,7 +282,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
             try
             {
                 LoogaRoadSlabs.Trace("live: update (" + reason + ")");
-                LoogaRoadSlabs.LiveUpdate update = LoogaRoadSlabs.UpdateLive(_network, _state, heights, rebuildAll);
+                LoogaRoadSlabs.LiveUpdate update = LoogaRoadSlabs.UpdateLive(_network, _state, heights, rebuildAll,
+                    changed);
                 if (CanBuildBridges())
                 {
                     UpdateBridges();
