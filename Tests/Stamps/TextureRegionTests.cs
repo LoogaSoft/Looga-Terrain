@@ -20,7 +20,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
         private UnityEngine.Terrain[] _terrains;
         private TerrainLayer[] _layers;
         private LoogaStampWorld _world;
-        private Texture2D _disk;
 
         [SetUp]
         public void SetUp()
@@ -68,7 +67,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             {
                 Object.DestroyImmediate(layer);
             }
-            Object.DestroyImmediate(_disk);
         }
 
         [Test]
@@ -81,9 +79,9 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             byte[][] before = ReadAll();
 
             // Across the edge between tile 0 and tile 1. Tile 2 does not change.
-            Rect old = box.GetCullRect(HeightMapping.MicroVerseParity);
+            Rect old = box.GetCullRect();
             box.transform.position = new Vector3(105f, 0f, 50f);
-            Rect region = Rect.MinMaxRect(old.xMin, old.yMin, box.GetCullRect(HeightMapping.MicroVerseParity).xMax,
+            Rect region = Rect.MinMaxRect(old.xMin, old.yMin, box.GetCullRect().xMax,
                 old.yMax);
             Assert.That(_world.UpdateTextureRegion(region), Is.EqualTo(2), "Terrains written");
             byte[][] updated = ReadAll();
@@ -150,10 +148,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             GameObject prefab = GameObject.CreatePrimitive(PrimitiveType.Cube);
             SceneManager.MoveGameObjectToScene(prefab, _scene);
             stamp.Falloff.SetShape(FalloffShape.Box, Vector2.one, FalloffEasing.Linear);
-            _disk = new Texture2D(16, 1, TextureFormat.RGFloat, false, true);
-            _disk.SetPixels(new Color[16]);
-            _disk.Apply();
-            stamp.SetSpawning(1f, 0, _disk, 1f, 1f, false);
+            stamp.SetSpawning(1f, 0, 1f, false);
             var prototype = new ObjectPrototype(prefab);
             prototype.SetPick(true, 0f, Vector2.zero, false);
             stamp.SetPrototypes(new[] { prototype });

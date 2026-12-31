@@ -1,6 +1,5 @@
-// Looga Stamps smooth stamp. Heights are in heightmap texture units. The target is the evaluation state of one tile:
-// the 16-bit tile texture in parity mode, the float work texture (tile plus halo) in World Aligned mode. The apron is
-// the target plus the blur reach on each side. It comes from the state of the tile before the smooth stamp (its prefix)
+// Looga Stamps smooth stamp. Heights are in heightmap texture units. The target is the evaluation state of one tile.
+// The apron is the target plus the blur reach on each side. It comes from the state of the tile before the smooth stamp (its prefix)
 // and from the border rings of its eight neighbours.
 #pragma kernel ExtractRing
 #pragma kernel BuildApron
@@ -32,7 +31,6 @@ int _RingDepth;
 Texture2D<float> _State;
 RWTexture2D<float> _RingOut;
 int _TileResolution;
-int _Halo;
 int _Reach;
 int2 _TargetSize;
 int2 _ApronSize;
@@ -57,7 +55,6 @@ float4 _HeightNoiseParams;
 int _KeepAboveWater;
 int _KeepUnderwater;
 Texture2D<float4> _RimField;
-float2 _RimFieldScale;
 float _RimWidth;
 float _WaterClearance;
 float _RimNotFound;
@@ -75,7 +72,7 @@ void ExtractRing(uint3 id : SV_DispatchThreadID)
     else if (strip == 1) sample = int2(x, first + j);
     else if (strip == 2) sample = int2(j, x);
     else sample = int2(first + j, x);
-    _RingOut[id.xy] = _State[sample + _Halo];
+    _RingOut[id.xy] = _State[sample];
 }
 
 float LoadRing(int slot, int2 position)
@@ -111,13 +108,13 @@ void BuildApron(uint3 id : SV_DispatchThreadID)
 {
     if (any((int2)id.xy >= _ApronSize)) return;
     // Tile sample index of this apron texel. Neighbour tiles share their edge samples with this tile.
-    int2 sample = (int2)id.xy - _Reach - _Halo;
+    int2 sample = (int2)id.xy - _Reach;
     int last = _TileResolution - 1;
     int2 offset = int2(sample.x < 0 ? -1 : (sample.x > last ? 1 : 0), sample.y < 0 ? -1 : (sample.y > last ? 1 : 0));
     int slot = (offset.y + 1) * 3 + (offset.x + 1);
     if (slot == 4 || ((_RingMask >> slot) & 1) == 0)
     {
-        _Apron[id.xy] = _State[clamp(sample, 0, last) + _Halo];
+        _Apron[id.xy] = _State[clamp(sample, 0, last)];
         return;
     }
     _Apron[id.xy] = LoadRing(slot, RingPosition(offset, clamp(sample - offset * last, 0, last)));
@@ -167,19 +164,13 @@ void ClearWeight(uint3 id : SV_DispatchThreadID)
     _Weight[id.xy] = 1;
 }
 
-// Tile UV over the terrain size at the exact sample position, as the texture passes read the water fields.
-float2 SampleTerrainUv(int2 target)
-{
-    return float2(target - _Halo) / (_TileResolution - 1);
-}
-
 [numthreads(8, 8, 1)]
 void WaterWeight(uint3 id : SV_DispatchThreadID)
 {
     if (any((int2)id.xy >= _TargetSize)) return;
     float height = _ApronIn[(int2)id.xy + _Reach];
-    float2 tileUv = (float2((int2)id.xy - _Halo) + 0.5) / _TileResolution;
-    _Weight[id.xy] *= WaterFilterWeight(SampleTerrainUv(id.xy), NoiseUv(tileUv), height);
+    float2 tileUv = GridPosition(id.xy, _TileResolution);
+    _Weight[id.xy] *= WaterFilterWeight(tileUv, NoiseUv(tileUv), height);
 }
 
 [numthreads(8, 8, 1)]
@@ -188,21 +179,20 @@ void ApplySmooth(uint3 id : SV_DispatchThreadID)
     if (any((int2)id.xy >= _TargetSize)) return;
     int2 apron = (int2)id.xy + _Reach;
     float height = _ApronIn[apron];
-    // Stamp UV and falloff use the tile UV of the height passes, (i + 0.5) / resolution.
-    float2 tileUv = (float2((int2)id.xy - _Halo) + 0.5) / _TileResolution;
+    float2 tileUv = GridPosition(id.xy, _TileResolution);
     float2 stampUv = mul(_TileToStamp, float4(tileUv, 0, 1)).xy;
-    if (any(stampUv < 0) || any(stampUv > 1))
+    if (!InsideStamp(stampUv))
     {
         _Target[id.xy] = height;
         return;
     }
     FalloffInput input;
     input.stampUv = stampUv;
-    input.stampUvDx = _TileToStamp._m00_m10 / _TileResolution;
-    input.stampUvDy = _TileToStamp._m01_m11 / _TileResolution;
+    input.stampUvDx = _TileToStamp._m00_m10 / (_TileResolution - 1);
+    input.stampUvDy = _TileToStamp._m01_m11 / (_TileResolution - 1);
     input.tileUv = tileUv;
     input.worldNoiseUv = NoiseUv(tileUv);
-    float weight = StampFalloff(input, _RealHeight) * _Strength * _WeightIn[id.xy];
+    float weight = StampFalloff(input) * _Strength * _WeightIn[id.xy];
     if (weight <= 0)
     {
         _Target[id.xy] = height;
@@ -216,7 +206,7 @@ void ApplySmooth(uint3 id : SV_DispatchThreadID)
     result = clamp(result, height - _MaxChange, height + _MaxChange);
     if (_KeepAboveWater || _KeepUnderwater)
     {
-        float2 water = _RimField.SampleLevel(looga_linear_clamp_sampler, SampleTerrainUv(id.xy) * _RimFieldScale, 0).xy;
+        float2 water = _RimField.SampleLevel(looga_linear_clamp_sampler, GridUv(_RimField, tileUv), 0).xy;
         float ground = height * _RealHeight + _TerrainHeight;
         bool outside = water.x >= 0 && water.x < _RimNotFound;
         if (_KeepAboveWater && outside && (water.x < _RimWidth || ground > water.y))

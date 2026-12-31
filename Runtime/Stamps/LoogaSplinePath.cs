@@ -72,7 +72,7 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private int _segmentsPerCurve = 512;
         [Tooltip("Search distance beyond the spline width, in metres. The search stops at twice this distance.")]
         [SerializeField, Min(0f)] private float _searchDistance = 6f;
-        [Tooltip("Padding of the culling bounds. Bounds.Expand rules apply: half of it on each side.")]
+        [Tooltip("Distance from the spline bounds, in metres, in which the path can change the terrain.")]
         [SerializeField, Min(0f)] private float _boundsPadding = 2f;
 
         private Texture2D _trenchTexture;
@@ -157,7 +157,7 @@ namespace LoogaSoft.Terrain.Stamps
             MarkChanged();
         }
 
-        internal override Rect GetCullRect(HeightMapping mapping)
+        internal override Rect GetCullRect()
         {
             return SplineGeometry.CullRect(_spline, _boundsPadding);
         }
@@ -175,7 +175,7 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>
-        /// Trench curve as a 128 x 1 texture: sample i holds the curve at i / 128 (MicroVerse layout).
+        /// Trench curve as a 128 x 1 texture: sample i holds the curve at i / 128.
         /// </summary>
         internal Texture2D GetTrenchTexture()
         {

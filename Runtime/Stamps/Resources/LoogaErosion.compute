@@ -31,7 +31,6 @@
 #define GRAVITY 9.81
 
 int _TileResolution;
-int _Halo;
 int _Reach;
 int2 _TargetSize;
 Texture2D<float> _ApronIn;
@@ -504,22 +503,22 @@ void ApplyErosion(uint3 id : SV_DispatchThreadID)
 {
     if (any((int2)id.xy >= _TargetSize)) return;
     float height = _ApronIn[(int2)id.xy + _Reach];
-    float2 tileUv = (float2((int2)id.xy - _Halo) + 0.5) / _TileResolution;
+    float2 tileUv = GridPosition(id.xy, _TileResolution);
     float2 stampUv = mul(_TileToStamp, float4(tileUv, 0, 1)).xy;
     float2 world = _TargetOrigin + (float2)id.xy * _TexelSize;
     float2 gridUv = ((world - _GridOrigin) / _CellSize + 0.5) / _GridSize;
-    if (any(stampUv < 0) || any(stampUv > 1) || any(gridUv < 0) || any(gridUv > 1))
+    if (!InsideStamp(stampUv) || any(gridUv < 0) || any(gridUv > 1))
     {
         _Target[id.xy] = height;
         return;
     }
     FalloffInput input;
     input.stampUv = stampUv;
-    input.stampUvDx = _TileToStamp._m00_m10 / _TileResolution;
-    input.stampUvDy = _TileToStamp._m01_m11 / _TileResolution;
+    input.stampUvDx = _TileToStamp._m00_m10 / (_TileResolution - 1);
+    input.stampUvDy = _TileToStamp._m01_m11 / (_TileResolution - 1);
     input.tileUv = tileUv;
     input.worldNoiseUv = NoiseUv(tileUv);
-    float weight = StampFalloff(input, _RealHeight) * _Strength;
+    float weight = StampFalloff(input) * _Strength;
     float change = _GroundIn.SampleLevel(sampler_LinearClamp, gridUv, 0) -
         _InitialIn.SampleLevel(sampler_LinearClamp, gridUv, 0);
     change = clamp(change, -_MaxChange, _MaxChange);

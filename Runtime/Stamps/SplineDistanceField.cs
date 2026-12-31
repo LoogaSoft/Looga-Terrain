@@ -9,19 +9,15 @@ namespace LoogaSoft.Terrain.Stamps
 {
     /// <summary>
     /// Builds spline distance fields for one tile on the GPU. Each spline is a full-screen blit from the previous field
-    /// into the next, like MicroVerse, so texel positions match MicroVerse exactly. See LoogaSplineDistance.shader for
-    /// the channels. GetPath and GetArea keep compact copies in a cache with a memory budget. The caller must
-    /// invalidate an owner after its splines or settings change.
+    /// into the next. The outer texels of a field are on the tile edges (Shaders/TileGrid.hlsl), so two tiles have the
+    /// same distances on their shared edge. See LoogaSplineDistance.shader for the channels. GetPath and GetArea keep
+    /// compact copies in a cache with a memory budget. The caller must invalidate an owner after its splines or
+    /// settings change.
     /// </summary>
-    /// <remarks>
-    /// Like MicroVerse, a field coarser than the terrain alphamap (at most 2048) is also rendered at the alphamap
-    /// resolution: interior texels copy the coarse field, texels near three tile edges are computed again. The fine
-    /// field is then scaled down to the field resolution.
-    /// </remarks>
     internal sealed class SplineDistanceField : IDisposable
     {
         private const string ShaderName = "LoogaSplineDistance";
-        // MicroVerse spline areas search 128 points on each curve.
+        // Points on each curve of a spline area.
         private const int AreaSegments = 128;
         private const float NotFound = 99999f;
         private const int DistancePass = 0;
@@ -31,7 +27,7 @@ namespace LoogaSoft.Terrain.Stamps
         private const int BandOuterSpline = 0;
         private const int BandInnerSpline = 1;
 
-        private static readonly int SampleSpanId = Shader.PropertyToID("_SampleSpan");
+        private static readonly int FieldSizeId = Shader.PropertyToID("_FieldSize");
         private static readonly int TileToWorldId = Shader.PropertyToID("_TileToWorld");
         private static readonly int CurvesId = Shader.PropertyToID("_Curves");
         private static readonly int CurveCountId = Shader.PropertyToID("_CurveCount");
@@ -45,15 +41,12 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int WidthEasingId = Shader.PropertyToID("_WidthEasing");
         private static readonly int WidthNoiseTypeId = Shader.PropertyToID("_WidthNoiseType");
         private static readonly int WidthNoiseParamsId = Shader.PropertyToID("_WidthNoiseParams");
-        private static readonly int CoarseId = Shader.PropertyToID("_Coarse");
-        private static readonly int EdgePassId = Shader.PropertyToID("_EdgePass");
         private static readonly int OverlapBlendId = Shader.PropertyToID("_OverlapBlend");
         private static readonly int BlendInnerId = Shader.PropertyToID("_BlendInner");
         private static readonly int BlendOuterId = Shader.PropertyToID("_BlendOuter");
         private static readonly int SquareEndsId = Shader.PropertyToID("_SquareEnds");
         private static readonly int LastCurveId = Shader.PropertyToID("_LastCurve");
         private static readonly int BandOuterId = Shader.PropertyToID("_BandOuter");
-        private const int MaximumFineResolution = 2048;
         // Segments of one chunk. Must agree with CHUNK_SEGMENTS in LoogaSplineDistance.shader.
         private const int ChunkSegments = 32;
         // Margin of the chunk boxes: the GPU curve points can differ from the CPU points by rounding.
@@ -69,9 +62,6 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly List<Vector2> _widths = new();
         private RenderTexture _front;
         private RenderTexture _back;
-        private RenderTexture _fineFront;
-        private RenderTexture _fineBack;
-        private bool _useFine;
         private GraphicsBuffer _curveBuffer;
         private GraphicsBuffer _curveIndexBuffer;
         private GraphicsBuffer _chunkBoxBuffer;
@@ -110,8 +100,6 @@ namespace LoogaSoft.Terrain.Stamps
             ClearCache();
             Release(ref _front);
             Release(ref _back);
-            Release(ref _fineFront);
-            Release(ref _fineBack);
             _curveBuffer?.Dispose();
             _curveBuffer = null;
             _curveIndexBuffer?.Dispose();
@@ -135,11 +123,9 @@ namespace LoogaSoft.Terrain.Stamps
         /// <returns>The GPU memory released, in bytes.</returns>
         internal long ReleaseScratch()
         {
-            long bytes = GetBytes(_front) + GetBytes(_back) + GetBytes(_fineFront) + GetBytes(_fineBack);
+            long bytes = GetBytes(_front) + GetBytes(_back);
             Release(ref _front);
             Release(ref _back);
-            Release(ref _fineFront);
-            Release(ref _fineBack);
             return bytes;
         }
 
@@ -228,17 +214,17 @@ namespace LoogaSoft.Terrain.Stamps
             SplineContainer container = area.Spline;
             if (!container) return _front;
             Matrix4x4 localToWorld = container.transform.localToWorldMatrix;
-            // The first spline decides the mode for all splines of the container (MicroVerse behavior).
-            bool areaMode = container.Spline != null && container.Spline.Closed && !area.ClosedAsPath;
             IReadOnlyList<Spline> splines = container.Splines;
             for (int i = 0; i < splines.Count; i++)
             {
                 if (onlySpline >= 0 && i != onlySpline) continue;
 
+                // A closed spline has an inside. An open spline has only the distance to its line.
+                bool areaMode = splines[i].Closed && !area.ClosedAsPath;
                 AddSpline(splines[i], localToWorld, AreaSegments, area.MaxDistance, areaMode, null,
                     FalloffEasing.Linear, null);
             }
-            return Finish();
+            return _front;
         }
 
         /// <summary>Distance field of a spline path for one tile, with its widths and width noise.</summary>
@@ -261,7 +247,7 @@ namespace LoogaSoft.Terrain.Stamps
                 AddSpline(splines[i], localToWorld, path.SegmentsPerCurve, path.SearchDistance, false,
                     widths, path.WidthEasing, path.WidthNoise, path.SquareEnds);
             }
-            return Finish();
+            return _front;
         }
 
         private void Begin(in StampTile tile, int resolution)
@@ -270,18 +256,8 @@ namespace LoogaSoft.Terrain.Stamps
             EnsureTexture(ref _back, resolution);
             ClearToNotFound(_front);
             ClearToNotFound(_back);
-            int fineResolution = Mathf.Min(MaximumFineResolution,
-                Mathf.Max(TextureStampEvaluator.ControlResolution(tile.Terrain), resolution));
-            _useFine = fineResolution != resolution;
-            if (_useFine)
-            {
-                EnsureTexture(ref _fineFront, fineResolution);
-                EnsureTexture(ref _fineBack, fineResolution);
-                ClearToNotFound(_fineFront);
-                ClearToNotFound(_fineBack);
-            }
             _tileRect = tile.WorldRect;
-            _material.SetVector(SampleSpanId, tile.SampleSpan);
+            _material.SetVector(FieldSizeId, new Vector4(resolution, resolution, tile.Size.x, tile.Size.z));
             _material.SetMatrix(TileToWorldId, tile.Terrain.transform.localToWorldMatrix);
         }
 
@@ -343,16 +319,8 @@ namespace LoogaSoft.Terrain.Stamps
             _material.SetVector(WidthNoiseParamsId, widthNoise != null ? widthNoise.Parameters : Vector4.zero);
 
             RenderTexture previous = RenderTexture.active;
-            _material.SetInteger(EdgePassId, 0);
             Graphics.Blit(_front, _back, _material, DistancePass);
             (_front, _back) = (_back, _front);
-            if (_useFine)
-            {
-                _material.SetInteger(EdgePassId, 1);
-                _material.SetTexture(CoarseId, _front);
-                Graphics.Blit(_fineFront, _fineBack, _material, DistancePass);
-                (_fineFront, _fineBack) = (_fineBack, _fineFront);
-            }
             RenderTexture.active = previous;
         }
 
@@ -415,11 +383,10 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        // Distance around the tile that the search limit covers. Texel positions reach up to one texel past the tile; the
-        // extra margin only keeps more.
-        private float ReachMargin(float searchLimit)
+        // Distance around the tile that the search limit covers. The extra metre only keeps more.
+        private static float ReachMargin(float searchLimit)
         {
-            return searchLimit + 0.01f * Mathf.Max(_tileRect.width, _tileRect.height) + 1f;
+            return searchLimit + 1f;
         }
 
         // True when a world box grown by the search limit touches the tile.
@@ -467,16 +434,6 @@ namespace LoogaSoft.Terrain.Stamps
             double x012 = x01 + (x12 - x01) * u2, z012 = z01 + (z12 - z01) * u2;
             double x123 = x12 + (x23 - x12) * u2, z123 = z12 + (z23 - z12) * u2;
             return new Vector2((float)(x012 + (x123 - x012) * u3), (float)(z012 + (z123 - z012) * u3));
-        }
-
-        // Scales the fine field down to the field resolution. Without a fine field the coarse field is the result.
-        private RenderTexture Finish()
-        {
-            if (!_useFine) return _front;
-            RenderTexture previous = RenderTexture.active;
-            Graphics.Blit(_fineFront, _back);
-            RenderTexture.active = previous;
-            return _back;
         }
 
         private static void ClearToNotFound(RenderTexture texture)

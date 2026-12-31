@@ -1,6 +1,5 @@
 // Looga Stamps spline distance field for one terrain tile. Each spline is a full-screen blit from the previous field
-// into the next one. The texel position comes from the rasterizer UV, as in MicroVerse: tile UV maps to the tile local
-// position UV * sample span.
+// into the next one. The outer texels of the field are on the tile edges (Shaders/TileGrid.hlsl).
 // Output: x = signed distance outside the width (area) or distance outside the width (path), y = distance outside the
 // width, z = world height of the nearest polyline vertex, w = spline width. 99999 means "not found".
 // A path with an overlap blend uses x and w for the blend sums instead: x = sum of the spline weights, w = sum of the
@@ -25,6 +24,7 @@ Shader "Hidden/Looga/SplineDistance"
             #pragma target 4.5
             #include "UnityCG.cginc"
             #include "../Shaders/StampNoise.hlsl"
+            #include "../Shaders/TileGrid.hlsl"
 
             #define NOT_FOUND 99999.0
             // Segments of one chunk. Must agree with ChunkSegments in SplineDistanceField.cs.
@@ -45,12 +45,8 @@ Shader "Hidden/Looga/SplineDistance"
             };
 
             Texture2D _MainTex;
-            SamplerState sampler_MainTex;
-            // Edge pass: the field at the coarse resolution. Interior texels copy it, edge texels are computed again.
-            Texture2D _Coarse;
-            SamplerState sampler_Coarse;
-            int _EdgePass;
-            float2 _SampleSpan;
+            // xy = field resolution, zw = tile size in metres.
+            float4 _FieldSize;
             float4x4 _TileToWorld;
 
             StructuredBuffer<Curve> _Curves;
@@ -190,24 +186,19 @@ Shader "Hidden/Looga/SplineDistance"
 
             float4 frag(FragmentInput input) : SV_Target
             {
-                float4 last = _MainTex.Sample(sampler_MainTex, input.uv);
-                // MicroVerse computes fine texels only near the low x, low z and high z tile edges (UV 0.01).
-                if (_EdgePass && input.uv.x > 0.01 && input.uv.y > 0.01 && input.uv.y < 0.99)
-                {
-                    return _Coarse.Sample(sampler_Coarse, input.uv);
-                }
-                float2 local = input.uv * _SampleSpan;
+                float2 texel = round(input.uv * _FieldSize.xy - 0.5);
+                float4 last = _MainTex.Load(int3(texel, 0));
+                float2 local = GridPosition(texel, _FieldSize.xy) * _FieldSize.zw;
                 float2 position = mul(_TileToWorld, float4(local.x, 0, local.y, 1)).xz;
                 if (!InsideBox(_SplineBounds.xz, _SplineBounds.yw, position, _SearchLimit)) return last;
 
-                // MicroVerse starts the squared distance at 99999, so it finds nothing beyond 316 m. The search margin
-                // shrinks to the best squared distance found so far.
-                float bestSquared = NOT_FOUND;
+                // The distance of an area stops at the search limit, so it has no step there.
+                float farthest = _AreaMode ? _SearchLimit : NOT_FOUND;
+                float bestSquared = farthest * farthest;
                 float height = NOT_FOUND;
                 float knot = 0;
-                float margin = _SearchLimit;
                 // A curve whose box is farther away than the best distance cannot change the result, so it is skipped.
-                float reach = sqrt(bestSquared) + REACH_MARGIN;
+                float reach = _SearchLimit;
                 int parity = 0;
                 int bestCurve = -1;
                 for (int c = 0; c < _CurveCount; c++)
@@ -215,7 +206,7 @@ Shader "Hidden/Looga/SplineDistance"
                     Curve curve = _Curves[c];
                     float2 low = min(min(curve.p0.xz, curve.p1.xz), min(curve.p2.xz, curve.p3.xz));
                     float2 high = max(max(curve.p0.xz, curve.p1.xz), max(curve.p2.xz, curve.p3.xz));
-                    if (InsideBox(low, high, position, min(margin, reach)))
+                    if (InsideBox(low, high, position, reach))
                     {
                         float curveSquared = 1e38;
                         float curveHeight = 0;
@@ -260,8 +251,7 @@ Shader "Hidden/Looga/SplineDistance"
                             bestSquared = curveSquared;
                             height = curveHeight;
                             knot = _CurveIndices[c] + curveT;
-                            margin = min(margin, curveSquared);
-                            reach = sqrt(curveSquared) + REACH_MARGIN;
+                            reach = min(reach, sqrt(curveSquared) + REACH_MARGIN);
                             bestCurve = c;
                         }
                     }
@@ -288,7 +278,7 @@ Shader "Hidden/Looga/SplineDistance"
                         float2 outward = normalize(best.p3.xz - CurvePoint(best, 1.0 - step).xz);
                         past = past || dot(position - best.p3.xz, outward) > 0;
                     }
-                    if (past) bestSquared = NOT_FOUND;
+                    if (past) bestSquared = NOT_FOUND * NOT_FOUND;
                 }
 
                 float width = WidthAt(knot);

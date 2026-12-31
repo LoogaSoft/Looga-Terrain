@@ -35,7 +35,13 @@ namespace LoogaSoft.Terrain.Stamps
             LoogaStampWorld.RevisionChanges++;
         }
 
+        /// <summary>
+        /// Converts data that an older version saved. Returns true when it changed the component. The stamp world calls it
+        /// one time after a load in the editor.
+        /// </summary>
+        internal virtual bool UpgradeData(in StampUpgrade upgrade) => false;
+
         /// <summary>World XZ rectangle that decides which tiles get the modifier.</summary>
-        internal abstract Rect GetCullRect(HeightMapping mapping);
+        internal abstract Rect GetCullRect();
     }
 }

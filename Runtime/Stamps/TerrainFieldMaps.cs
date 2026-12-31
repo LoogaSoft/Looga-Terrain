@@ -65,6 +65,9 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int SurfaceSizeId = Shader.PropertyToID("_SurfaceSize");
         private static readonly int SurfaceOriginId = Shader.PropertyToID("_SurfaceOrigin");
         private static readonly int SurfaceEndId = Shader.PropertyToID("_SurfaceEnd");
+        private static readonly int SteepnessOutId = Shader.PropertyToID("_SteepnessOut");
+        private static readonly int SteepnessSizeId = Shader.PropertyToID("_SteepnessSize");
+        private static readonly int SteepnessTileSizeId = Shader.PropertyToID("_SteepnessTileSize");
         private static readonly int[] HeightsIds =
         {
             Shader.PropertyToID("_Heights0"), Shader.PropertyToID("_Heights1"), Shader.PropertyToID("_Heights2"),
@@ -154,12 +157,16 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly int _fieldsKernel;
         private readonly int _blurKernel;
         private readonly int _surfaceKernel;
+        private readonly int _tileSteepnessKernel;
         private readonly Vector4[] _slots = new Vector4[9];
         // Filter uniforms. Only the main thread binds filters.
         private static readonly Vector4[] FilterSettings = new Vector4[2];
         private static readonly Vector4[] FilterRanges = new Vector4[2];
         private static readonly Vector4[] FilterNoise = new Vector4[2];
         private TileFields _current;
+        // Steepness map of the last tile and its terrain.
+        private RenderTexture _steepness;
+        private UnityEngine.Terrain _steepnessTerrain;
         private readonly Dictionary<UnityEngine.Terrain, WaterEntry> _water = new();
         // Standing water ends the flow. A change of a water surface measures all flow maps again.
         private readonly FlowWaterLevels _waterLevels = new();
@@ -179,6 +186,7 @@ namespace LoogaSoft.Terrain.Stamps
             _fieldsKernel = _compute.FindKernel("Fields");
             _blurKernel = _compute.FindKernel("BlurFaces");
             _surfaceKernel = _compute.FindKernel("SurfaceFields");
+            _tileSteepnessKernel = _compute.FindKernel("TileSteepness");
         }
 
         /// <summary>CPU time of the last measurement, in milliseconds. Timing checks read it.</summary>
@@ -204,7 +212,8 @@ namespace LoogaSoft.Terrain.Stamps
         {
             if (_current == null || _current.Terrain != tile.Terrain)
             {
-                Release();
+                _current?.Release();
+                _current = null;
                 _current = Measure(tile, heights);
             }
             if (flow && _current != null && !_current.Water)
@@ -214,6 +223,29 @@ namespace LoogaSoft.Terrain.Stamps
                 _current.WaterSmooth = entry?.Smooth;
             }
             return _current;
+        }
+
+        /// <summary>
+        /// The steepness of the ground in radians, on the heightmap samples of a tile. It reads the neighbour tiles at the
+        /// edges, so two tiles have the same steepness on their shared edge. Null when the tile has no heights. The map
+        /// stays valid until another tile is measured or Release.
+        /// </summary>
+        /// <param name="heights">Current heights of a terrain of the world, or null for other terrains.</param>
+        internal RenderTexture GetSteepness(in StampTile tile, Func<UnityEngine.Terrain, RenderTexture> heights)
+        {
+            if (_steepness && _steepnessTerrain == tile.Terrain) return _steepness;
+            ReleaseSteepness();
+            RenderTexture own = heights(tile.Terrain);
+            if (!own) return null;
+            BindNeighbours(tile.Terrain, heights, own, _tileSteepnessKernel);
+            _steepness = CreateMap(tile.Resolution, GraphicsFormat.R16_SFloat, "Looga Stamps Steepness");
+            _steepnessTerrain = tile.Terrain;
+            _compute.SetInt(SteepnessSizeId, tile.Resolution);
+            _compute.SetVector(SteepnessTileSizeId, new Vector2(tile.Size.x, tile.Size.z));
+            _compute.SetTexture(_tileSteepnessKernel, SteepnessOutId, _steepness);
+            int groups = Mathf.CeilToInt(tile.Resolution / 8f);
+            _compute.Dispatch(_tileSteepnessKernel, groups, groups, 1);
+            return _steepness;
         }
 
         /// <summary>Drops the cached flow maps of the tiles whose flow read heights in the world XZ region.</summary>
@@ -262,6 +294,14 @@ namespace LoogaSoft.Terrain.Stamps
         {
             _current?.Release();
             _current = null;
+            ReleaseSteepness();
+        }
+
+        private void ReleaseSteepness()
+        {
+            if (_steepness) RenderTexture.ReleaseTemporary(_steepness);
+            _steepness = null;
+            _steepnessTerrain = null;
         }
 
         /// <summary>Measures new maps of a tile. The caller releases them with TileFields.Release.</summary>
@@ -276,7 +316,7 @@ namespace LoogaSoft.Terrain.Stamps
             int apron = Mathf.CeilToInt(Reach / cell) + 2;
             int groundSize = fieldSize + 2 * apron;
 
-            BindNeighbours(tile.Terrain, heights, own);
+            BindNeighbours(tile.Terrain, heights, own, _gatherKernel);
             _compute.SetInt(FieldSizeId, fieldSize);
             _compute.SetInt(ApronId, apron);
             _compute.SetInt(GroundSizeId, groundSize);
@@ -348,7 +388,7 @@ namespace LoogaSoft.Terrain.Stamps
             int apron = Mathf.CeilToInt(LargeRadius / cell) + 2;
             int groundSize = fieldSize + 2 * apron;
 
-            BindNeighbours(tile.Terrain, heights, own);
+            BindNeighbours(tile.Terrain, heights, own, _gatherKernel);
             _compute.SetInt(FieldSizeId, fieldSize);
             _compute.SetInt(ApronId, apron);
             _compute.SetInt(GroundSizeId, groundSize);
@@ -464,7 +504,7 @@ namespace LoogaSoft.Terrain.Stamps
             int apron = Mathf.CeilToInt(FlowReach / cell) + 1;
             int groundSize = flowSize + 2 * apron;
 
-            BindNeighbours(tile.Terrain, heights, own);
+            BindNeighbours(tile.Terrain, heights, own, _gatherKernel);
             _compute.SetInt(FieldSizeId, flowSize);
             _compute.SetInt(ApronId, apron);
             _compute.SetInt(GroundSizeId, groundSize);
@@ -643,7 +683,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         // Slots row by row from the bottom left: slot 4 is the tile, slot 5 its right neighbour, slot 7 its top one.
         private void BindNeighbours(UnityEngine.Terrain terrain, Func<UnityEngine.Terrain, RenderTexture> heights,
-            RenderTexture own)
+            RenderTexture own, int kernel)
         {
             UnityEngine.Terrain left = terrain.leftNeighbor;
             UnityEngine.Terrain right = terrain.rightNeighbor;
@@ -661,7 +701,7 @@ namespace LoogaSoft.Terrain.Stamps
                 bool has = slotHeights;
                 TerrainData data = has ? slots[i].terrainData : terrain.terrainData;
                 Vector3 position = has ? slots[i].transform.position : terrain.transform.position;
-                _compute.SetTexture(_gatherKernel, HeightsIds[i], has ? slotHeights : own);
+                _compute.SetTexture(kernel, HeightsIds[i], has ? slotHeights : own);
                 _slots[i] = new Vector4(position.y, data.heightmapScale.y * 2f, data.heightmapResolution, has ? 1f : 0f);
             }
             _compute.SetVectorArray(SlotsId, _slots);

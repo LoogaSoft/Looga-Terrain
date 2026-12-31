@@ -1,9 +1,9 @@
 #ifndef LOOGA_TERRAIN_FIELD_FILTER_INCLUDED
 #define LOOGA_TERRAIN_FIELD_FILTER_INCLUDED
 
-// Terrain field filters of the texture and placement passes (TerrainFieldMaps.cs). The two field maps cover the tile
-// with texel centres at tile UV (i + 0.5) / size, like the heightmap reads of the other filters. The include order must
-// be StampFalloff.hlsl, then TextureStampCore.hlsl, then this file.
+// Terrain field filters of the texture and placement passes (TerrainFieldMaps.cs). The field maps cover the tile with
+// texel centres at tile position (i + 0.5) / size, so the tile position is their UV. StampFilters.hlsl includes this
+// file.
 
 // R steepness, G relative height 4 m, B relative height 20 m, A northness.
 Texture2D<float4> _TerrainFieldShape;

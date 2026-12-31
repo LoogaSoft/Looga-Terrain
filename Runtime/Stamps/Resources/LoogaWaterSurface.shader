@@ -17,9 +17,11 @@ Shader "Hidden/Looga/WaterSurface"
             #pragma fragment frag
             #pragma target 4.5
             #include "UnityCG.cginc"
+            #include "../Shaders/TileGrid.hlsl"
 
             // xy = world XZ of the field corner, zw = 1 / field size in metres.
             float4 _FieldRect;
+            float _Resolution;
 
             struct FragmentInput
             {
@@ -30,7 +32,7 @@ Shader "Hidden/Looga/WaterSurface"
             FragmentInput vert(float4 vertex : POSITION)
             {
                 float3 world = mul(unity_ObjectToWorld, float4(vertex.xyz, 1)).xyz;
-                float2 uv = (world.xz - _FieldRect.xy) * _FieldRect.zw;
+                float2 uv = GridUv((world.xz - _FieldRect.xy) * _FieldRect.zw, _Resolution);
                 FragmentInput output;
                 // Field texel row 0 is at the field corner, as for texture reads with UV 0.
                 output.position = float4(uv * 2 - 1, 0.5, 1);

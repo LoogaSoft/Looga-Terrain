@@ -141,11 +141,11 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             filter.sharedMesh = CreateMesh(vertices, triangles.ToArray());
             LoogaWaterArea area = CreateArea(filter.gameObject.AddComponent<LoogaMeshWaterSource>());
             Vector2[] field = ReadField(0, area);
-            float texel = _data[0].heightmapScale.x * Resolution / FieldResolution;
+            float texel = _data[0].size.x / (FieldResolution - 1);
             foreach (float z in new[] { 60f, 50f, 40f })
             {
                 int column = Mathf.FloorToInt(35.3f / texel), row = Mathf.FloorToInt(z / texel);
-                float x = (column + 0.5f) * texel;
+                float x = column * texel;
                 Assert.That(field[row * FieldResolution + column].y, Is.EqualTo(2f + 0.1f * x).Within(0.01f), "z " + z);
             }
             Assert.That(Sample(field, 0, 50f, 95f).y, Is.EqualTo(-WaterDistanceField.NotFound), "Beyond the reach");
@@ -178,13 +178,9 @@ namespace LoogaSoft.Terrain.Stamps.Tests
         }
 
         // Boost = range = 6 m: weight 1 inside water and at the edge, 0 at 6 m outside.
-        [TestCase(HeightMapping.MicroVerseParity)]
-        [TestCase(HeightMapping.WorldAligned)]
-        public void WaterAreaFalloffFollowsTheEdgeDistance(HeightMapping mapping)
+        [Test]
+        public void WaterAreaFalloffFollowsTheEdgeDistance()
         {
-            var serialized = new UnityEditor.SerializedObject(_world);
-            serialized.FindProperty("_mapping").enumValueIndex = (int)mapping;
-            serialized.ApplyModifiedPropertiesWithoutUndo();
             var water = Rect.MinMaxRect(20f, 20f, 50f, 80f);
             LoogaWaterArea area = CreateArea(CreateRectSource(water, null, 2f));
             AddStamp(20f, FalloffShape.Global);
@@ -199,8 +195,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             int row = Mathf.RoundToInt(50f / 100f * (Resolution - 1));
             for (int column = 0; column < Resolution; column++)
             {
-                // Both mappings read area fields at tile UV (i + 0.5) / resolution over the sample span.
-                float x = (column + 0.5f) / Resolution * _data[0].heightmapScale.x * Resolution;
+                float x = column * _data[0].heightmapScale.x;
                 if (x < 25f || x > 70f) continue;
                 float weight = Mathf.Clamp01((6f - (x - 50f)) / 6f);
                 int expected = Steps(Mathf.Lerp(20f, 60f, weight));
@@ -249,15 +244,14 @@ namespace LoogaSoft.Terrain.Stamps.Tests
         private void AssertField(int tile, LoogaWaterArea area, System.Func<Vector2, float> distance, float level)
         {
             Vector2[] field = ReadField(tile, area);
-            float span = _data[tile].heightmapScale.x * Resolution;
-            float texel = span / FieldResolution;
+            float texel = _data[tile].size.x / (FieldResolution - 1);
             Vector3 origin = _terrains[tile].transform.position;
             int checkedSamples = 0;
             for (int z = 0; z < FieldResolution; z += 3)
             {
                 for (int x = 0; x < FieldResolution; x += 3)
                 {
-                    var point = new Vector2(origin.x + (x + 0.5f) * texel, origin.z + (z + 0.5f) * texel);
+                    var point = new Vector2(origin.x + x * texel, origin.z + z * texel);
                     Vector2 value = field[z * FieldResolution + x];
                     float expected = distance(point);
                     string where = "at " + point.ToString("F2");
@@ -292,10 +286,10 @@ namespace LoogaSoft.Terrain.Stamps.Tests
 
         private Vector2 Sample(Vector2[] field, int tile, float x, float z)
         {
-            float texel = _data[tile].heightmapScale.x * Resolution / FieldResolution;
+            float texel = _data[tile].size.x / (FieldResolution - 1);
             Vector3 origin = _terrains[tile].transform.position;
-            int column = Mathf.FloorToInt((x - origin.x) / texel);
-            int row = Mathf.FloorToInt((z - origin.z) / texel);
+            int column = Mathf.RoundToInt((x - origin.x) / texel);
+            int row = Mathf.RoundToInt((z - origin.z) / texel);
             return field[row * FieldResolution + column];
         }
 

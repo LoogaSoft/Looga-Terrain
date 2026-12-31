@@ -17,7 +17,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
         private Scene _scene;
         private TerrainData[] _data;
         private UnityEngine.Terrain[] _terrains;
-        private Texture2D _disk;
         private Texture2D _grass;
         private GameObject _prefab;
         private LoogaStampWorld _world;
@@ -52,9 +51,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             SceneManager.MoveGameObjectToScene(root, _scene);
             _world = root.AddComponent<LoogaStampWorld>();
             _world.SetTerrains(_terrains);
-            _disk = new Texture2D(16, 1, TextureFormat.RGFloat, false, true);
-            _disk.SetPixels(new Color[16]);
-            _disk.Apply();
             _prefab = GameObject.CreatePrimitive(PrimitiveType.Cube);
             SceneManager.MoveGameObjectToScene(_prefab, _scene);
         }
@@ -69,7 +65,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             {
                 Object.DestroyImmediate(data);
             }
-            Object.DestroyImmediate(_disk);
             Object.DestroyImmediate(_grass);
         }
 
@@ -79,9 +74,9 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             LoogaObjectStamp stamp = AddObjectStamp(new Vector3(900f, 0f, 500f));
             AddDetailStamp(new Vector3(1900f, 0f, 500f), 0.5f);
             _world.RebuildPlacements();
-            Rect before = stamp.GetCullRect(HeightMapping.MicroVerseParity);
+            Rect before = stamp.GetCullRect();
             stamp.transform.position += new Vector3(300f, 0f, 0f);
-            Rect after = stamp.GetCullRect(HeightMapping.MicroVerseParity);
+            Rect after = stamp.GetCullRect();
             int placed = _world.UpdatePlacementRegion(Union(before, after), modifier => modifier == stamp);
             Assert.That(placed, Is.EqualTo(2), "Terrains placed again");
             AssertStoredEqualsFull();
@@ -96,7 +91,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             LoogaDetailStamp detail = AddDetailStamp(new Vector3(1900f, 0f, 500f), 0.5f);
             _world.RebuildPlacements();
             detail.SetDetail(0, 0.8f, new Vector2(0f, 999999f), false, true);
-            _world.UpdatePlacementRegion(detail.GetCullRect(HeightMapping.MicroVerseParity),
+            _world.UpdatePlacementRegion(detail.GetCullRect(),
                 modifier => modifier == detail);
             AssertStoredEqualsFull();
             int[,] layer = _data[1].GetDetailLayer(0, 0, DetailResolution, DetailResolution, 0);
@@ -111,7 +106,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             _world.RebuildPlacements();
             Assert.That(_world.PlacementSet.GetPlacementCount(stamp, _prefab), Is.GreaterThan(0));
             stamp.enabled = false;
-            _world.UpdatePlacementRegion(stamp.GetCullRect(HeightMapping.MicroVerseParity),
+            _world.UpdatePlacementRegion(stamp.GetCullRect(),
                 modifier => modifier == stamp);
             Assert.That(_world.PlacementSet.GetPlacementCount(stamp, _prefab), Is.EqualTo(0));
             Assert.That(_world.StoredPlacements.Contains(stamp), Is.False);
@@ -123,11 +118,11 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             LoogaObjectStamp stamp = AddObjectStamp(new Vector3(900f, 0f, 500f));
             LoogaDetailStamp detail = AddDetailStamp(new Vector3(1900f, 0f, 500f), 0.5f);
             _world.RebuildPlacements();
-            Rect before = stamp.GetCullRect(HeightMapping.MicroVerseParity);
+            Rect before = stamp.GetCullRect();
             stamp.transform.position += new Vector3(300f, 0f, 0f);
             detail.SetDetail(0, 0.8f, new Vector2(0f, 999999f), false, true);
-            Rect region = Union(Union(before, stamp.GetCullRect(HeightMapping.MicroVerseParity)),
-                detail.GetCullRect(HeightMapping.MicroVerseParity));
+            Rect region = Union(Union(before, stamp.GetCullRect()),
+                detail.GetCullRect());
             int placed = _world.StartPlacementRegion(region, modifier => modifier == stamp || modifier == detail);
             Assert.That(placed, Is.EqualTo(3), "Terrains placed again");
             Assert.That(_world.PlacementsPending, Is.True, "Readbacks complete only in a later call");
@@ -148,13 +143,13 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             int count = _world.PlacementSet.GetPlacementCount(stamp, _prefab);
             Assert.That(count, Is.GreaterThan(0));
             stamp.enabled = false;
-            _world.StartPlacementRegion(stamp.GetCullRect(HeightMapping.MicroVerseParity), modifier => modifier == stamp);
+            _world.StartPlacementRegion(stamp.GetCullRect(), modifier => modifier == stamp);
             _world.CancelPendingPlacements();
             Assert.That(_world.PlacementsPending, Is.False);
             Assert.That(_world.PlacementSet.GetPlacementCount(stamp, _prefab), Is.EqualTo(count));
             // A later update does not get the dropped results.
             stamp.enabled = true;
-            _world.UpdatePlacementRegion(stamp.GetCullRect(HeightMapping.MicroVerseParity), modifier => modifier == stamp);
+            _world.UpdatePlacementRegion(stamp.GetCullRect(), modifier => modifier == stamp);
             AssertStoredEqualsFull();
         }
 
@@ -169,12 +164,12 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             clear.transform.position = new Vector3(800f, 0f, 400f);
             clear.transform.localScale = new Vector3(80f, 100f, 80f);
             clear.Falloff.SetShape(FalloffShape.Box, Vector2.one, FalloffEasing.Linear);
-            clear.SetClear(true, false, false, 1f, false);
+            clear.SetClear(true, false, 1f, false);
             _world.RebuildPlacements();
             int before = _world.StoredPlacements.Get(stamp, 0).Count;
-            Rect old = clear.GetCullRect(HeightMapping.MicroVerseParity);
+            Rect old = clear.GetCullRect();
             clear.transform.position += new Vector3(150f, 0f, 120f);
-            _world.UpdatePlacementRegion(Union(old, clear.GetCullRect(HeightMapping.MicroVerseParity)));
+            _world.UpdatePlacementRegion(Union(old, clear.GetCullRect()));
             AssertStoredEqualsFull();
             Assert.That(_world.StoredPlacements.Get(stamp, 0).Count, Is.GreaterThan(before / 2), "Placements outside stay");
         }
@@ -199,7 +194,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             List<Vector3> first = Sorted(_world.StoredPlacements.Get(ferns, 0));
             AssertFernsStandAtTheKeptTrees(ferns, trees);
 
-            _world.UpdatePlacementRegion(ferns.GetCullRect(HeightMapping.MicroVerseParity),
+            _world.UpdatePlacementRegion(ferns.GetCullRect(),
                 modifier => modifier == ferns);
             Assert.That(Sorted(_world.StoredPlacements.Get(ferns, 0)), Is.EqualTo(first), "ferns placed again");
         }
@@ -210,16 +205,16 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             (LoogaObjectStamp giants, LoogaObjectStamp trees, LoogaObjectStamp ferns) = AddPrunedFieldSource();
             _world.RebuildPlacements();
             int before = _world.StoredPlacements.Get(ferns, 0).Count;
-            Rect old = giants.GetCullRect(HeightMapping.MicroVerseParity);
+            Rect old = giants.GetCullRect();
             giants.transform.position += new Vector3(200f, 0f, 0f);
-            _world.UpdatePlacementRegion(Union(old, giants.GetCullRect(HeightMapping.MicroVerseParity)),
+            _world.UpdatePlacementRegion(Union(old, giants.GetCullRect()),
                 modifier => modifier == giants);
             Assert.That(_world.StoredPlacements.Get(ferns, 0).Count, Is.Not.EqualTo(before), "ferns follow the giants");
             AssertFernsStandAtTheKeptTrees(ferns, trees);
             AssertStoredEqualsFull();
 
             giants.enabled = false;
-            _world.UpdatePlacementRegion(giants.GetCullRect(HeightMapping.MicroVerseParity),
+            _world.UpdatePlacementRegion(giants.GetCullRect(),
                 modifier => modifier == giants);
             AssertFernsStandAtTheKeptTrees(ferns, trees);
             AssertStoredEqualsFull();
@@ -295,7 +290,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             stamp.transform.position = position;
             stamp.transform.localScale = new Vector3(600f, 100f, 600f);
             stamp.Falloff.SetShape(FalloffShape.Box, Vector2.one, FalloffEasing.Linear);
-            stamp.SetSpawning(1f, 0, _disk, 1f, 1f, false);
+            stamp.SetSpawning(1f, 0, 1f, false);
             var prototype = new ObjectPrototype(_prefab);
             prototype.SetPick(true, 0f, Vector2.zero, false);
             stamp.SetPrototypes(new List<ObjectPrototype> { prototype });

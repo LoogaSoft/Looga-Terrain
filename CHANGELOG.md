@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- Added: Rim settings of the water bed stamp (height, width, blend). They make level ground around each water body of its area, so one water bed
+  shapes any number of terraced pools at different levels.
+- Changed: all stamps use one mapping, the exact position on the tile. Heights, texture layers, objects, details, clears, paths and distance fields
+  give the same result on both sides of a tile edge, also between tiles of different resolution. Heights are rounded only one time, after the last
+  stamp. The terrain changes a little, so look at it before you save the scene.
+- Changed: slope filters use the true slope angle for all tile sizes. A stamp of an older version converts its limits one time, for the most
+  common tile size of its world, so the look stays about the same there. Tiles of another size change.
+- Changed: the stamp world shows only the terrains, the collider area with its margin, and a rebuild button.
+- Changed: the memory budgets of the distance fields and the water fields are settings for each computer
+  (Preferences > LoogaSoft > Stamps), from 64 to 1024 MB.
+- Changed: the falloff edge noise of all stamps is in metres for all shapes. Before, height, smooth, talus and erosion stamps divided it by twice the
+  terrain height, and round shapes used it as a share of the stamp size. Check stamps with a very large noise amplitude.
+- Fixed: a clear stamp before an object or detail stamp could still remove its placements when a later clear covered the same ground.
+- Fixed: Clamp Falloff Texture uses the rotation, scale and offset of the texture.
+- Changed: a world with neighbourhood stamps gives the height state of a tile back when no other tile needs it. Kubera World holds at most 36
+  states, before 49.
+- Changed: the distance of a spline area stops growing at twice its Max Distance. Before, it stopped at 316 m for all settings. Saved areas with a
+  larger distance get the distance that they really had, so their look stays.
+- Fixed: a spline area or path stamp could end at a tile edge, because its rectangle was too small or wrong for containers with more than one spline.
+- Fixed: the texture filter of object, detail and clear stamps read wrong layers at the border between two layers. Kubera World gets about 2 % more
+  objects.
+- Removed: the MicroVerse Parity mapping, the slope measure choice, the MicroVerse grid and Poisson layout of object stamps, Clear Trees, Layer
+  Sync Target and the Apply Order list. Clear Trees of a saved stamp becomes Clear Objects.
+- API: `SetSlopeMeasure` is now `SetSlopeReach`, and `SetLayout` is now `SetLooseness`. `SetSpawning` and `SetClear` have fewer parameters.
+  `HeightMapping`, `SlopeMeasure` and `CandidateLayout` are removed.
 - Added: `StampMask`, a generated mask or height map in normal memory. It has a texture on the graphics card only while the stamps need it, and
   the texture goes 20 s after the last work. `LoogaStampTextureSource` takes masks in place of textures. The road, rock ground, area and ground
   rise masks use it. A Texture2D with a CPU copy always needs graphics memory too.

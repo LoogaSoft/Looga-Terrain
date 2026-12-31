@@ -51,20 +51,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
         }
 
         [Test]
-        public void NewStampUsesBlueNoise()
-        {
-            var stamp = new GameObject("New Stamp").AddComponent<LoogaObjectStamp>();
-            try
-            {
-                Assert.That(stamp.Layout, Is.EqualTo(CandidateLayout.BlueNoise));
-            }
-            finally
-            {
-                Object.DestroyImmediate(stamp.gameObject);
-            }
-        }
-
-        [Test]
         public void TileSeamsMatchOneLargeTerrain()
         {
             LoogaStampWorld small = World("Small tiles", Tile(0f, 0f, 500f), Tile(500f, 0f, 500f), Tile(0f, 500f, 500f),
@@ -96,8 +82,8 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             float cells = 512f * Density * Density;
             foreach (float weight in new[] { 0.1f, 0.3f, 0.75f })
             {
-                stamp.SetSpawning(Density, 11, null, 1f, weight, false);
-                stamp.SetLayout(CandidateLayout.BlueNoise, 0.5f);
+                stamp.SetSpawning(Density, 11, weight, false);
+                stamp.SetLooseness(0.5f);
                 int count = Placements(world, stamp).Count;
                 Assert.That(count, Is.EqualTo(weight * cells).Within(0.03f * weight * cells), $"Weight {weight}");
             }
@@ -109,8 +95,8 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             LoogaStampWorld world = World("Raise", Tile(0f, 0f, 1000f));
             LoogaObjectStamp stamp = AddStamp(world, 0.3f, 0.5f, 5);
             List<Vector4> low = Placements(world, stamp);
-            stamp.SetSpawning(Density, 5, null, 1f, 0.6f, false);
-            stamp.SetLayout(CandidateLayout.BlueNoise, 0.5f);
+            stamp.SetSpawning(Density, 5, 0.6f, false);
+            stamp.SetLooseness(0.5f);
             List<Vector4> high = Placements(world, stamp);
             Assert.That(high.Count, Is.GreaterThan(low.Count));
             var keys = new HashSet<Vector2Int>(high.Select(Key));
@@ -138,8 +124,8 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             LoogaObjectStamp stamp = AddStamp(world, 0.4f, 0.5f, 1);
             List<Vector4> first = Placements(world, stamp);
             AssertSame(Placements(world, stamp), first);
-            stamp.SetSpawning(Density, 2, null, 1f, 0.4f, false);
-            stamp.SetLayout(CandidateLayout.BlueNoise, 0.5f);
+            stamp.SetSpawning(Density, 2, 0.4f, false);
+            stamp.SetLooseness(0.5f);
             List<Vector4> other = Placements(world, stamp);
             var keys = new HashSet<Vector2Int>(first.Select(Key));
             int shared = other.Count(placement => keys.Contains(Key(placement)));
@@ -155,9 +141,9 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             stamp.transform.localScale = new Vector3(600f, 100f, 600f);
             stamp.Falloff.SetShape(FalloffShape.Box, Vector2.one, FalloffEasing.Linear);
             world.RebuildPlacements();
-            Rect before = stamp.GetCullRect(HeightMapping.MicroVerseParity);
+            Rect before = stamp.GetCullRect();
             stamp.transform.position += new Vector3(300f, 0f, 0f);
-            Rect after = stamp.GetCullRect(HeightMapping.MicroVerseParity);
+            Rect after = stamp.GetCullRect();
             Rect region = Rect.MinMaxRect(Mathf.Min(before.xMin, after.xMin), Mathf.Min(before.yMin, after.yMin),
                 Mathf.Max(before.xMax, after.xMax), Mathf.Max(before.yMax, after.yMax));
             world.UpdatePlacementRegion(region, modifier => modifier == stamp);
@@ -194,8 +180,8 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             var stamp = new GameObject("Object Stamp").AddComponent<LoogaObjectStamp>();
             stamp.transform.SetParent(world.transform, false);
             stamp.Falloff.SetShape(FalloffShape.Global, Vector2.one, FalloffEasing.Linear);
-            stamp.SetSpawning(Density, seed, null, 1f, weight, false);
-            stamp.SetLayout(CandidateLayout.BlueNoise, looseness);
+            stamp.SetSpawning(Density, seed, weight, false);
+            stamp.SetLooseness(looseness);
             var a = new ObjectPrototype(_prefabA);
             a.SetPick(true, 0f, Vector2.zero, false);
             var b = new ObjectPrototype(_prefabB);

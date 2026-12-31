@@ -48,30 +48,22 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        /// <summary>
-        /// Culling rectangle of a spline container, as MicroVerse computes it. Bounds.Expand adds only half of the
-        /// padding on each side. Splines after the first get their center and size transformed a second time.
-        /// </summary>
+        /// <summary>World XZ rectangle around all splines of a container, with the padding on each side.</summary>
         internal static Rect CullRect(SplineContainer container, float padding)
         {
-            if (!container || container.Splines.Count == 0 || container.Spline == null)
+            if (!container || container.Splines.Count == 0)
             {
                 return new Rect(-1e9f, -1e9f, 0f, 0f);
             }
             Matrix4x4 localToWorld = container.transform.localToWorldMatrix;
-            Bounds bounds = container.Spline.GetBounds((float4x4)localToWorld);
-            bounds.Expand(padding);
             IReadOnlyList<Spline> splines = container.Splines;
+            Bounds bounds = splines[0].GetBounds((float4x4)localToWorld);
             for (int i = 1; i < splines.Count; i++)
             {
-                Bounds other = splines[i].GetBounds((float4x4)localToWorld);
-                other.center = localToWorld.MultiplyPoint(other.center);
-                other.size = localToWorld.MultiplyPoint(other.size);
-                other.Expand(padding);
-                bounds.Encapsulate(new Vector3(other.min.x, bounds.center.y, other.min.z));
-                bounds.Encapsulate(new Vector3(other.max.x, bounds.center.y, other.max.z));
+                bounds.Encapsulate(splines[i].GetBounds((float4x4)localToWorld));
             }
-            return Rect.MinMaxRect(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z);
+            return Rect.MinMaxRect(bounds.min.x - padding, bounds.min.z - padding, bounds.max.x + padding,
+                bounds.max.z + padding);
         }
     }
 }

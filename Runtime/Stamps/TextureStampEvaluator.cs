@@ -9,7 +9,7 @@ namespace LoogaSoft.Terrain.Stamps
 {
     /// <summary>
     /// Runs texture modifiers on the GPU, one tile at a time, at the alphamap resolution of the tile. Each modifier is a
-    /// full-screen pass from one pair of 8-bit layer and weight maps into another, last modifier first, like MicroVerse.
+    /// full-screen pass from one pair of 8-bit layer and weight maps into another, last modifier first.
     /// The edge copy then makes shared tile edges equal, and the alphamap pass divides the four weights by their sum.
     /// </summary>
     internal sealed class TextureStampEvaluator : IDisposable
@@ -19,20 +19,12 @@ namespace LoogaSoft.Terrain.Stamps
         // Eight alphamaps hold 32 terrain layers, the layer index range of the layer maps.
         private const int MaximumAlphamaps = 8;
         private const int StampPass = 0;
-        private const int NormalPass = 1;
-        private const int PathPass = 2;
+        private const int PathPass = 1;
 
-        private static readonly int TileToStampId = Shader.PropertyToID("_TileToStamp");
         private static readonly int LayerMapId = Shader.PropertyToID("_LayerMap");
         private static readonly int WeightMapId = Shader.PropertyToID("_WeightMap");
         private static readonly int AlphamapSizeId = Shader.PropertyToID("_AlphamapSize");
-        private static readonly int StampScaleId = Shader.PropertyToID("_StampScale");
-        private static readonly int NoiseUvId = Shader.PropertyToID("_NoiseUv");
         private static readonly int LayerId = Shader.PropertyToID("_Layer");
-        private static readonly int WeightId = Shader.PropertyToID("_Weight");
-        private static readonly int ClampFalloffTextureId = Shader.PropertyToID("_ClampFalloffTexture");
-        private static readonly int BreakTextureRepeatId = Shader.PropertyToID("_BreakTextureRepeat");
-        private static readonly int TerrainSizeXZId = Shader.PropertyToID("_TerrainSizeXZ");
         private static readonly int TileLayersId = Shader.PropertyToID("_TileLayers");
         private static readonly int TileWeightsId = Shader.PropertyToID("_TileWeights");
         private static readonly int NeighborLayersId = Shader.PropertyToID("_NeighborLayers");
@@ -50,36 +42,11 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int AlphamapIndexId = Shader.PropertyToID("_AlphamapIndex");
         private static readonly int WeightNoiseTypeId = Shader.PropertyToID("_WeightNoiseType");
         private static readonly int WeightNoiseParamsId = Shader.PropertyToID("_WeightNoiseParams");
-        private static readonly int UseHeightFilterId = Shader.PropertyToID("_UseHeightFilter");
-        private static readonly int HeightFilterRangeId = Shader.PropertyToID("_HeightFilterRange");
-        private static readonly int HeightFilterSmoothnessId = Shader.PropertyToID("_HeightFilterSmoothness");
-        private static readonly int HeightFilterWeightId = Shader.PropertyToID("_HeightFilterWeight");
-        private static readonly int HeightFilterNoiseTypeId = Shader.PropertyToID("_HeightFilterNoiseType");
-        private static readonly int HeightFilterNoiseParamsId = Shader.PropertyToID("_HeightFilterNoiseParams");
-        private static readonly int RealHeightId = Shader.PropertyToID("_RealHeight");
-        private static readonly int HeightmapId = Shader.PropertyToID("_Heightmap");
-        private static readonly int UseSlopeFilterId = Shader.PropertyToID("_UseSlopeFilter");
-        private static readonly int SlopeFilterRangeId = Shader.PropertyToID("_SlopeFilterRange");
-        private static readonly int SlopeFilterSmoothnessId = Shader.PropertyToID("_SlopeFilterSmoothness");
-        private static readonly int SlopeFilterWeightId = Shader.PropertyToID("_SlopeFilterWeight");
-        private static readonly int SlopeFilterNoiseTypeId = Shader.PropertyToID("_SlopeFilterNoiseType");
-        private static readonly int SlopeFilterNoiseParamsId = Shader.PropertyToID("_SlopeFilterNoiseParams");
-        private static readonly int NormalmapId = Shader.PropertyToID("_Normalmap");
+        private static readonly int WeightNoiseSpaceId = Shader.PropertyToID("_WeightNoiseSpace");
         private static readonly int PathDistanceId = Shader.PropertyToID("_PathDistance");
-        private static readonly int PathFieldSizeId = Shader.PropertyToID("_PathFieldSize");
         private static readonly int PathTextureWidthId = Shader.PropertyToID("_PathTextureWidth");
         private static readonly int PathTextureSmoothnessId = Shader.PropertyToID("_PathTextureSmoothness");
         private static readonly int PathTextureWeightId = Shader.PropertyToID("_PathTextureWeight");
-        private static readonly int[] NeighborHeightmapIds =
-        {
-            Shader.PropertyToID("_HeightmapPX"), Shader.PropertyToID("_HeightmapPY"),
-            Shader.PropertyToID("_HeightmapNX"), Shader.PropertyToID("_HeightmapNY")
-        };
-        private static readonly int[] HasNeighborIds =
-        {
-            Shader.PropertyToID("_HasPX"), Shader.PropertyToID("_HasPY"), Shader.PropertyToID("_HasNX"),
-            Shader.PropertyToID("_HasNY")
-        };
         private static readonly int[] AlphamapIds =
         {
             Shader.PropertyToID("_Alphamap0"), Shader.PropertyToID("_Alphamap1"), Shader.PropertyToID("_Alphamap2"),
@@ -262,7 +229,7 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 if (modifier is LoogaTextureStamp stamp &&
                     TerrainFieldMaps.UsesFlow(stamp.FieldFilter, stamp.FieldFilter2) &&
-                    StampMapping.Touches(stamp.GetCullRect(HeightMapping.MicroVerseParity), tile.WorldRect)) return true;
+                    StampMapping.Touches(stamp.GetCullRect(), tile.WorldRect)) return true;
             }
             return false;
         }
@@ -272,15 +239,12 @@ namespace LoogaSoft.Terrain.Stamps
         /// Current heights with anisoLevel 0 for a terrain of the world, or null for other terrains. Height and slope
         /// filters read the tile, and the slope filter also reads its neighbors.
         /// </param>
-        /// <param name="normalResolution">
-        /// Normal map resolution for every tile. MicroVerse uses the heightmap resolution of its first terrain.
-        /// </param>
-        /// <param name="fields">Measures the terrain fields of the field filters. Null turns them off.</param>
+        /// <param name="fields">Measures the terrain fields and the steepness of the filters.</param>
         /// <param name="placementFields">
         /// Placement field map of the tile (PlacementFieldMaps). Null skips the stamps that read placement fields.
         /// </param>
         internal TileLayers EvaluateTile(in StampTile tile, IReadOnlyList<LoogaTextureModifier> modifiers,
-            Func<UnityEngine.Terrain, RenderTexture> heights, int normalResolution, TerrainFieldMaps fields,
+            Func<UnityEngine.Terrain, RenderTexture> heights, TerrainFieldMaps fields,
             Texture placementFields = null)
         {
             TerrainData data = tile.Terrain.terrainData;
@@ -293,33 +257,40 @@ namespace LoogaSoft.Terrain.Stamps
             TerrainLayer[] terrainLayers = data.terrainLayers;
             Rect tileRect = tile.WorldRect;
             RenderTexture previous = RenderTexture.active;
-            RenderTexture normals = null;
             LastPassCount = 0;
             try
             {
                 _material.SetVector(AlphamapSizeId, new Vector2(descriptor.width, descriptor.height));
-                _material.SetVector(NoiseUvId, new Vector3(tile.Position.x / tile.Size.x, tile.Position.z / tile.Size.z,
-                    1f));
-                _material.SetVector(TerrainSizeXZId, new Vector2(tile.Size.x, tile.Size.z));
+                bool readsHeights = false;
+                bool readsSlope = false;
+                foreach (LoogaTextureModifier modifier in modifiers)
+                {
+                    if (modifier is not LoogaTextureStamp stamp || !StampMapping.Touches(stamp.GetCullRect(), tileRect))
+                    {
+                        continue;
+                    }
+                    readsHeights |= stamp.HeightFilter.Enabled || stamp.WaterFilter.ReadsHeights;
+                    readsSlope |= stamp.SlopeFilter.Enabled;
+                }
+                RenderTexture height = readsHeights ? heights(tile.Terrain) : null;
+                RenderTexture steepness = readsSlope ? fields.GetSteepness(tile, heights) : null;
+                StampFilterBinding.SetTile(_material, tile, height, steepness);
+                float step = 1f / Mathf.Max(1, descriptor.width - 1);
+                StampFilterBinding.SetSampleStep(_material, step, step);
                 for (int i = modifiers.Count - 1; i >= 0; i--)
                 {
                     LoogaTextureModifier modifier = modifiers[i];
-                    if (!StampMapping.Touches(modifier.GetCullRect(HeightMapping.MicroVerseParity), tileRect)) continue;
+                    if (!StampMapping.Touches(modifier.GetCullRect(), tileRect)) continue;
                     int layer = Array.IndexOf(terrainLayers, modifier.Layer);
                     if (layer < 0) continue;
                     int pass;
                     if (modifier is LoogaTextureStamp stamp)
                     {
                         if (stamp.ReadsPlacementFields && !placementFields) continue;
-                        if (stamp.SlopeFilter.Enabled && !normals)
-                        {
-                            normals = CreateNormalMap(tile, heights, normalResolution);
-                        }
-                        bool readsHeights = stamp.HeightFilter.Enabled || stamp.WaterFilter.ReadsHeights;
-                        SetStamp(tile, stamp, layer, readsHeights ? heights(tile.Terrain) : null, normals);
+                        SetStamp(tile, stamp, layer, height, steepness);
                         bool flow = TerrainFieldMaps.UsesFlow(stamp.FieldFilter, stamp.FieldFilter2);
                         TerrainFieldMaps.TileFields tileFields =
-                            stamp.UsesTerrainFields ? fields?.Get(tile, heights, flow) : null;
+                            stamp.UsesTerrainFields ? fields.Get(tile, heights, flow) : null;
                         TerrainFieldMaps.SetFilters(_material, stamp.FieldFilter, stamp.FieldFilter2, tileFields,
                             placementFields);
                         pass = StampPass;
@@ -349,10 +320,6 @@ namespace LoogaSoft.Terrain.Stamps
                 RenderTexture.active = previous;
                 RenderTexture.ReleaseTemporary(nextLayers);
                 RenderTexture.ReleaseTemporary(nextWeights);
-                if (normals)
-                {
-                    RenderTexture.ReleaseTemporary(normals);
-                }
             }
             // The passes swap the textures, so the names can be those of the other pair.
             layers.name = TileLayers.LayersName;
@@ -360,84 +327,32 @@ namespace LoogaSoft.Terrain.Stamps
             return new TileLayers(tile.Terrain, layers, weights);
         }
 
-        private void SetStamp(in StampTile tile, LoogaTextureStamp stamp, int layer, RenderTexture height,
-            RenderTexture normals)
+        private void SetStamp(in StampTile tile, LoogaTextureStamp stamp, int layer, bool hasHeights, bool hasSteepness)
         {
-            Transform transform = stamp.transform;
-            Vector3 scale = transform.lossyScale;
-            _material.SetMatrix(TileToStampId, StampMapping.TileToStampSplat(tile, transform));
-            _material.SetVector(StampScaleId, new Vector2(scale.x, scale.z));
+            StampFilterBinding.SetStamp(_material, tile, stamp.transform, stamp.Weight, stamp.ClampFalloffTexture,
+                stamp.BreakTextureRepeat);
             _material.SetFloat(LayerId, layer);
-            _material.SetFloat(WeightId, stamp.Weight);
-            _material.SetInteger(ClampFalloffTextureId, stamp.ClampFalloffTexture ? 1 : 0);
-            _material.SetInteger(BreakTextureRepeatId, stamp.BreakTextureRepeat ? 1 : 0);
             HeightStampEvaluator.SetFalloff(_target, tile, stamp.Falloff, _distanceFields, _waterFields,
                 LoogaStampTextureSource.FalloffTextureOf(stamp, stamp.Falloff));
 
             StampNoiseSettings weightNoise = stamp.WeightNoise;
-            _material.SetInteger(WeightNoiseTypeId, (int)weightNoise.Type);
+            _material.SetInteger(WeightNoiseTypeId, weightNoise.Type == StampNoiseType.Texture ? 0 : (int)weightNoise.Type);
+            _material.SetInteger(WeightNoiseSpaceId, (int)StampNoiseSpace.World);
             _material.SetVector(WeightNoiseParamsId, weightNoise.Parameters);
 
-            StampRangeFilter heightFilter = stamp.HeightFilter;
-            bool useHeight = heightFilter.Enabled && height;
-            _material.SetInteger(UseHeightFilterId, useHeight ? 1 : 0);
-            _material.SetTexture(HeightmapId, height ? height : Texture2D.blackTexture);
+            StampFilterBinding.SetHeightFilter(_material, tile, stamp.HeightFilter, hasHeights);
+            StampFilterBinding.SetSlopeFilter(_material, stamp.SlopeFilter, hasSteepness);
             HeightStampEvaluator.SetWaterFilter(_target, tile, stamp.WaterFilter, _waterFields);
-            _material.SetFloat(RealHeightId, tile.RealHeight);
-            _material.SetVector(HeightFilterRangeId, heightFilter.Range / tile.RealHeight);
-            _material.SetVector(HeightFilterSmoothnessId, heightFilter.Smoothness / tile.RealHeight);
-            _material.SetFloat(HeightFilterWeightId, heightFilter.Weight);
-            _material.SetInteger(HeightFilterNoiseTypeId, (int)heightFilter.Noise.Type);
-            _material.SetVector(HeightFilterNoiseParamsId, heightFilter.Noise.Parameters);
-
-            StampRangeFilter slopeFilter = stamp.SlopeFilter;
-            bool useSlope = slopeFilter.Enabled && normals;
-            _material.SetInteger(UseSlopeFilterId, useSlope ? 1 : 0);
-            _material.SetTexture(NormalmapId, useSlope ? normals : Texture2D.blackTexture);
-            _material.SetVector(SlopeFilterRangeId, slopeFilter.Range * Mathf.Deg2Rad);
-            _material.SetVector(SlopeFilterSmoothnessId, slopeFilter.Smoothness * Mathf.Deg2Rad);
-            _material.SetFloat(SlopeFilterWeightId, slopeFilter.Weight);
-            _material.SetInteger(SlopeFilterNoiseTypeId, (int)slopeFilter.Noise.Type);
-            _material.SetVector(SlopeFilterNoiseParamsId, slopeFilter.Noise.Parameters);
         }
 
         private void SetPathTexture(in StampTile tile, LoogaPathTexture pathTexture, int layer)
         {
             Texture distance = _distanceFields.GetPath(tile, pathTexture.Path);
             _material.SetTexture(PathDistanceId, distance);
-            _material.SetVector(PathFieldSizeId, new Vector2(distance.width, distance.height));
             _material.SetFloat(LayerId, layer);
             _material.SetFloat(PathTextureWidthId, pathTexture.Width);
             _material.SetFloat(PathTextureSmoothnessId, pathTexture.Smoothness);
             _material.SetFloat(PathTextureWeightId, pathTexture.Weight);
-        }
-
-        // MicroVerse normal map: 8-bit ARGB with mipmaps, made with the default color space settings of the project.
-        private RenderTexture CreateNormalMap(in StampTile tile, Func<UnityEngine.Terrain, RenderTexture> heights,
-            int resolution)
-        {
-            RenderTexture own = heights(tile.Terrain);
-            if (!own) return null;
-            var descriptor = new RenderTextureDescriptor(resolution, resolution, RenderTextureFormat.ARGB32, 0)
-            {
-                useMipMap = true
-            };
-            RenderTexture normals = RenderTexture.GetTemporary(descriptor);
-            normals.name = "Looga Stamps Normals";
-            normals.wrapMode = TextureWrapMode.Clamp;
-            UnityEngine.Terrain terrain = tile.Terrain;
-            UnityEngine.Terrain[] neighbors =
-                { terrain.rightNeighbor, terrain.topNeighbor, terrain.leftNeighbor, terrain.bottomNeighbor };
-            _material.SetTexture(HeightmapId, own);
-            for (int i = 0; i < neighbors.Length; i++)
-            {
-                RenderTexture neighbor = neighbors[i] ? heights(neighbors[i]) : null;
-                bool has = neighbor;
-                _material.SetTexture(NeighborHeightmapIds[i], has ? neighbor : own);
-                _material.SetInteger(HasNeighborIds[i], has ? 1 : 0);
-            }
-            Graphics.Blit(null, normals, _material, NormalPass);
-            return normals;
         }
 
         /// <summary>A cleared layer or weight map for <see cref="TileLayers"/>. Release it with ReleaseTemporary.</summary>
@@ -463,7 +378,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         #region Edges and alphamaps
         /// <summary>
-        /// Copies the shared edges of neighbor tiles in the list, in list order, like the MicroVerse alpha seamer. Each
+        /// Copies the shared edges of neighbor tiles in the list, in list order. Each
         /// tile takes the edge of its left, right, top and bottom neighbor in turn.
         /// </summary>
         internal void CopyEdges(IReadOnlyList<TileLayers> tiles)
@@ -815,11 +730,12 @@ namespace LoogaSoft.Terrain.Stamps
                     TerrainData data = _terrains[i].terrainData;
                     Vector3 position = _terrains[i].GetPosition();
                     int resolution = ControlResolution(_terrains[i]);
-                    float texelX = data.size.x / resolution;
-                    float texelZ = data.size.z / resolution;
-                    areas.Add(Rect.MinMaxRect(position.x + _values[first + 1] * texelX,
-                        position.z + _values[first + 2] * texelZ, position.x + (_values[first + 3] + 1) * texelX,
-                        position.z + (_values[first + 4] + 1) * texelZ));
+                    float texelX = data.size.x / (resolution - 1);
+                    float texelZ = data.size.z / (resolution - 1);
+                    areas.Add(Rect.MinMaxRect(position.x + (_values[first + 1] - 0.5f) * texelX,
+                        position.z + (_values[first + 2] - 0.5f) * texelZ,
+                        position.x + (_values[first + 3] + 0.5f) * texelX,
+                        position.z + (_values[first + 4] + 0.5f) * texelZ));
                 }
                 return areas;
             }

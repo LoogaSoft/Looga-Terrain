@@ -122,7 +122,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             clear.transform.SetParent(_world.transform, false);
             clear.transform.localScale = new Vector3(400f, 100f, 400f);
             clear.Falloff.SetShape(FalloffShape.Global, Vector2.one, FalloffEasing.Linear);
-            clear.SetClear(true, true, true, 1f, false);
+            clear.SetClear(true, true, 1f, false);
             clear.WaterFilter.SetArea(area);
             Band(clear.WaterFilter.EdgeBand, -StampWaterFilter.Unlimited, 5f, 0f);
             StampPlacements placements = _world.EvaluatePlacements();
@@ -144,8 +144,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             stamp.transform.position = new Vector3(50f, 0f, 50f);
             stamp.transform.localScale = new Vector3(100f, 1f, 100f);
             stamp.SetPrototypes(new[] { new ObjectPrototype(prefab) });
-            stamp.SetSpawning(10f, 1, null, 0f, 1f, false);
-            stamp.SetLayout(CandidateLayout.BlueNoise);
+            stamp.SetSpawning(10f, 1, 1f, false);
             stamp.Falloff.SetShape(FalloffShape.Global, Vector2.one, FalloffEasing.Linear);
             stamp.WaterFilter.SetArea(CreateArea(level));
             Band(stamp.WaterFilter.EdgeBand, -StampWaterFilter.Unlimited, 5f, 0f);
@@ -164,10 +163,10 @@ namespace LoogaSoft.Terrain.Stamps.Tests
         {
             LoogaTextureStamp stamp = AddShoreStamp(CreateArea(9f));
             Band(stamp.WaterFilter.EdgeBand, -StampWaterFilter.Unlimited, 5f, 0f);
-            Rect limited = stamp.GetCullRect(HeightMapping.MicroVerseParity);
+            Rect limited = stamp.GetCullRect();
             Assert.That(limited.width, Is.LessThan(1000f), "Near water only");
             Band(stamp.WaterFilter.EdgeBand, 14f, StampWaterFilter.Unlimited, 10f);
-            Rect open = stamp.GetCullRect(HeightMapping.MicroVerseParity);
+            Rect open = stamp.GetCullRect();
             Assert.That(open.width, Is.GreaterThan(1e6f), "Far from water too");
         }
 

@@ -13,7 +13,7 @@ using UnityEngine.Splines;
 namespace LoogaSoft.Terrain.Stamps.Editor
 {
     /// <summary>
-    /// Updates stamp worlds that have Update In Editor on. Each editor tick compares every height, texture and placement
+    /// Updates stamp worlds in the editor. Each editor tick compares every height, texture and placement
     /// modifier and every path clear with its last state. A changed stamp marks its old and new culling rectangles
     /// dirty. A new or removed stamp marks only its own culling rectangle, but a stamp that moves to a different place in
     /// the stamp order updates all terrains. An update that covers most terrains logs its causes. A changed spline marks only the curves next to the changed knots, widened by the reach of the modifier,
@@ -25,7 +25,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
     /// all stamps. A reimported texture counts as a change of every modifier that uses it. An update that a tool
     /// requested (LoogaStampWorld.RequestUpdate) runs like a height change in its region. The CPU heights are
     /// synchronized in the ticks without a new change, one terrain for each tick. The CPU alphamaps are synchronized
-    /// when the scene is saved, like MicroVerse. Texture and placement modifiers that wait for their texture source
+    /// when the scene is saved. Texture and placement modifiers that wait for their texture source
     /// after a load update together, once no modifier of that set waits any more.
     /// </summary>
     [InitializeOnLoad]
@@ -380,6 +380,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     continue;
                 }
                 bool first = !state.Captured;
+                if (first) world.UpgradeStampData();
                 state.Captured = true;
                 Rect? heights, textures;
                 using (StampSections.Measure(StampSection.ChangeCapture))
@@ -855,7 +856,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             ModifierState current = Snapshot(modifier);
             if (!state.Modifiers.TryGetValue(modifier, out ModifierState previous))
             {
-                current.Cull = GetCullRect(world, modifier);
+                current.Cull = GetCullRect(modifier);
                 state.Modifiers[modifier] = current;
                 TrackContainer(state, ContainerOf(modifier));
                 // A new modifier updates its whole area, which includes any region that its source reported.
@@ -883,7 +884,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
             if (!previous.Active && current.Active && state.WaitingAtLoad.Remove(modifier))
             {
-                current.Cull = GetCullRect(world, modifier);
+                current.Cull = GetCullRect(modifier);
                 world.InvalidateDistanceFields(FieldOwner(modifier));
                 state.Modifiers[modifier] = current;
                 return null;
@@ -891,7 +892,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             if (!previous.Active && current.Active && state.SourceWaitsAtLoad.Remove(modifier))
             {
                 // The area updates later, together with the other modifiers that waited at the load.
-                current.Cull = GetCullRect(world, modifier);
+                current.Cull = GetCullRect(modifier);
                 if (current.FieldRevision != previous.FieldRevision)
                 {
                     world.InvalidateDistanceFields(FieldOwner(modifier));
@@ -910,7 +911,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             }
 
             Rect? dirty = null;
-            current.Cull = GetCullRect(world, modifier);
+            current.Cull = GetCullRect(modifier);
             bool cullChanged = current.Cull != previous.Cull;
             if (ownChange || cullChanged)
             {
@@ -1050,8 +1051,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             changed ??= _changedTextures;
             if (changed.Count == 0) return false;
             if (modifier is LoogaHeightStamp height && Contains(changed, height.TextureId)) return true;
-            if (modifier is LoogaObjectStamp objects && (Contains(changed, objects.PoissonDisk) ||
-                Contains(changed, objects.WeightNoise.TextureId) || Contains(changed, objects.Weight2Noise.TextureId)))
+            if (modifier is LoogaObjectStamp objects && (Contains(changed, objects.WeightNoise.TextureId) ||
+                Contains(changed, objects.Weight2Noise.TextureId)))
             {
                 return true;
             }
@@ -1090,15 +1091,14 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 a.Transform == b.Transform && a.Painted == b.Painted;
         }
 
-        // Texture and placement passes cull with the MicroVerse mapping in every mode.
-        private static Rect GetCullRect(LoogaStampWorld world, MonoBehaviour modifier)
+        private static Rect GetCullRect(MonoBehaviour modifier)
         {
             return modifier switch
             {
-                LoogaTextureModifier texture => texture.GetCullRect(HeightMapping.MicroVerseParity),
-                LoogaPlacementModifier placement => placement.GetCullRect(HeightMapping.MicroVerseParity),
-                LoogaPathClear clear => clear.GetCullRect(HeightMapping.MicroVerseParity),
-                _ => ((LoogaHeightModifier)modifier).GetCullRect(world.Mapping)
+                LoogaTextureModifier texture => texture.GetCullRect(),
+                LoogaPlacementModifier placement => placement.GetCullRect(),
+                LoogaPathClear clear => clear.GetCullRect(),
+                _ => ((LoogaHeightModifier)modifier).GetCullRect()
             };
         }
 
@@ -1172,7 +1172,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             }
             LoogaSplineArea area = FalloffOf(modifier)?.SplineArea;
             if (!area && modifier is LoogaWaterBed { DropArea: not null } bed) area = bed.DropArea;
-            return area ? 2f * area.MaxDistance : 0f;
+            return area ? area.Reach : 0f;
         }
         #endregion
 

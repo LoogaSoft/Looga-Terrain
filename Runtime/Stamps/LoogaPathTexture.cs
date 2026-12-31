@@ -39,9 +39,9 @@ namespace LoogaSoft.Terrain.Stamps
             MarkChanged();
         }
 
-        internal override Rect GetCullRect(HeightMapping mapping)
+        internal override Rect GetCullRect()
         {
-            return Path ? Path.GetCullRect(mapping) : Rect.zero;
+            return Path ? Path.GetCullRect() : Rect.zero;
         }
     }
 }

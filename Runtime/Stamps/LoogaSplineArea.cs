@@ -16,19 +16,26 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private SplineContainer _spline;
         [Tooltip("Distance field samples across one terrain tile.")]
         [SerializeField] private int _resolution = 1024;
-        [Tooltip("Distance in metres that falloffs can use. The field search stops at twice this distance.")]
+        [Tooltip("Distance in metres that falloffs can use. The distance stops growing at twice this value.")]
         [SerializeField, Min(0f)] private float _maxDistance = 128f;
         [Tooltip("Use the distance to the line also for closed splines.")]
         [SerializeField] private bool _closedAsPath;
         [Tooltip("The first spline is the outer edge and the second spline is the inner edge. The falloff fades between " +
                  "them. Use a range of 1 and a boost of 0. The max distance must reach half the widest gap.")]
         [SerializeField] private bool _band;
+        // 0 = saved when the distance stopped at 316 m for all settings. The stamp world converts it.
+        [SerializeField, HideInInspector] private int _dataVersion;
+
+        // Distance where the field of an older version stopped, in metres.
+        private const float OldReach = 316.2278f;
 
         public SplineContainer Spline => _spline;
         public int Resolution => _resolution;
         public float MaxDistance => _maxDistance;
         public bool ClosedAsPath => _closedAsPath;
         public bool Band => _band;
+        /// <summary>Distance in metres where the field stops growing.</summary>
+        internal float Reach => _maxDistance * 2f;
 
         /// <summary>Changes after each settings change. Change tracking compares it.</summary>
         internal int Revision { get; private set; }
@@ -44,16 +51,37 @@ namespace LoogaSoft.Terrain.Stamps
             LoogaStampWorld.RevisionChanges++;
         }
 
+        // Unity also calls it when the component is added in the editor.
+        private void Reset()
+        {
+            _dataVersion = StampUpgrade.CurrentVersion;
+        }
+
+        /// <summary>
+        /// Limits the distance of old data to the distance that its field really had. Returns true when it changed the
+        /// component.
+        /// </summary>
+        internal bool UpgradeData()
+        {
+            if (_dataVersion >= StampUpgrade.CurrentVersion) return false;
+            _dataVersion = StampUpgrade.CurrentVersion;
+            if (Reach <= OldReach) return true;
+            _maxDistance = OldReach * 0.5f;
+            Revision++;
+            LoogaStampWorld.RevisionChanges++;
+            return true;
+        }
+
         private void OnValidate()
         {
             Revision++;
             LoogaStampWorld.RevisionChanges++;
         }
 
-        /// <summary>World XZ rectangle of the area plus its distance range.</summary>
+        /// <summary>World XZ rectangle of the area plus the reach of its distance.</summary>
         internal Rect GetCullRect()
         {
-            return SplineGeometry.CullRect(_spline, _maxDistance);
+            return SplineGeometry.CullRect(_spline, Reach);
         }
     }
 }

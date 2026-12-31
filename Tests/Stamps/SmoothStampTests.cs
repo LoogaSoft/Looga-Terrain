@@ -57,11 +57,9 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Object.DestroyImmediate(_mesh);
         }
 
-        [TestCase(HeightMapping.MicroVerseParity)]
-        [TestCase(HeightMapping.WorldAligned)]
-        public void BlurAcrossTheSeamMatchesTheJoinedReference(HeightMapping mapping)
+        [Test]
+        public void BlurAcrossTheSeamMatchesTheJoinedReference()
         {
-            SetMapping(mapping);
             AddHill();
             LoogaSmoothStamp smooth = AddSmooth(5f, 100f);
             smooth.enabled = false;
@@ -224,11 +222,9 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             hill.Falloff.SetShape(FalloffShape.Range, new Vector2(0.3f, 0.6f), FalloffEasing.Linear);
         }
 
-        [TestCase(HeightMapping.MicroVerseParity)]
-        [TestCase(HeightMapping.WorldAligned)]
-        public void ReadSnapshotLeavesOutTheLaterModifiers(HeightMapping mapping)
+        [Test]
+        public void ReadSnapshotLeavesOutTheLaterModifiers()
         {
-            SetMapping(mapping);
             AddHill();
             AddSmooth(5f, 100f);
             var snapshot = new GameObject("Snapshot").AddComponent<LoogaHeightSnapshot>();
@@ -355,13 +351,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
                 }
             }
             return result;
-        }
-
-        private void SetMapping(HeightMapping mapping)
-        {
-            var serialized = new UnityEditor.SerializedObject(_world);
-            serialized.FindProperty("_mapping").enumValueIndex = (int)mapping;
-            serialized.ApplyModifiedPropertiesWithoutUndo();
         }
 
         private static int Column(float x)

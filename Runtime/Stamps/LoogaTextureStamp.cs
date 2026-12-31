@@ -21,8 +21,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         [Header("Falloff")]
         [SerializeField] private StampFalloff _falloff = new StampFalloff();
-        [Tooltip("Texture falloff only. On: sample the falloff texture with clamped UV and ignore its rotation, " +
-                 "scale and offset. Off: repeat the texture and use them.")]
+        [Tooltip("Texture falloff only. On: the edge pixels of the texture continue outside it. Off: the texture repeats.")]
         [SerializeField] private bool _clampFalloffTexture;
         [Tooltip("Texture falloff only, without the clamp. Mixes shifted copies of the falloff texture, so its pattern " +
                  "does not repeat.")]
@@ -31,7 +30,7 @@ namespace LoogaSoft.Terrain.Stamps
         [Header("Filters")]
         [Tooltip("Multiplies the weight by 1 + noise.")]
         [SerializeField] private StampNoiseSettings _weightNoise = new StampNoiseSettings();
-        [Tooltip("Slope in degrees, measured like MicroVerse: the value also grows with the terrain height.")]
+        [Tooltip("Slope of the ground in degrees: 0 = level, 90 = vertical.")]
         [SerializeField] private StampRangeFilter _slopeFilter = new StampRangeFilter();
         [Tooltip("Terrain height in metres above the terrain position.")]
         [SerializeField] private StampRangeFilter _heightFilter = new StampRangeFilter();
@@ -43,6 +42,9 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private TerrainFieldFilter _fieldFilter = new TerrainFieldFilter();
         [Tooltip("A second field filter. The weight is the product of both filters.")]
         [SerializeField] private TerrainFieldFilter _fieldFilter2 = new TerrainFieldFilter();
+
+        // 0 = saved before slopes were true angles. See StampUpgrade.
+        [SerializeField, HideInInspector] private int _dataVersion;
 
         public override TerrainLayer Layer => _layer;
         public float Weight => _weight;
@@ -78,9 +80,24 @@ namespace LoogaSoft.Terrain.Stamps
             MarkChanged();
         }
 
-        internal override Rect GetCullRect(HeightMapping mapping)
+        // Unity also calls it when the component is added in the editor.
+        private void Reset()
         {
-            // MicroVerse TextureStamp.GetBounds: a spline area limits the stamp to the area, a global stamp limits it
+            _dataVersion = StampUpgrade.CurrentVersion;
+        }
+
+        internal override bool UpgradeData(in StampUpgrade upgrade)
+        {
+            if (_dataVersion >= StampUpgrade.CurrentVersion) return false;
+            upgrade.Convert(_slopeFilter);
+            _dataVersion = StampUpgrade.CurrentVersion;
+            MarkChanged();
+            return true;
+        }
+
+        internal override Rect GetCullRect()
+        {
+            // A spline area limits the stamp to the area, a global stamp limits it
             // only with a clamped painted area, and every other falloff uses the stamp bounds.
             if (_falloff.TryGetAreaRect(out Rect area))
             {
@@ -90,9 +107,9 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 LoogaPaintedArea painted = _falloff.PaintedArea;
                 return _waterFilter.Limit(painted && painted.LimitToBounds
-                    ? StampMapping.CullRect(painted.transform, mapping) : Everywhere);
+                    ? StampMapping.CullRect(painted.transform) : Everywhere);
             }
-            return _waterFilter.Limit(StampMapping.CullRect(transform, mapping));
+            return _waterFilter.Limit(StampMapping.CullRect(transform));
         }
 
         private void OnDrawGizmosSelected()

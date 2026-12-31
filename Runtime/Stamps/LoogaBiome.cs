@@ -5,7 +5,7 @@ namespace LoogaSoft.Terrain.Stamps
 {
     /// <summary>
     /// A biome: one area and one ground filter for the placement stamps under it (object, detail and clear stamps), like
-    /// a MicroVerse falloff override. Each child keeps its own rules (prototypes, density, slope, field filters, pruning);
+    /// a falloff override. Each child keeps its own rules (prototypes, density, slope, field filters, pruning);
     /// only the area and the ground come from the biome. With a ground filter the biome follows the paint layers, like an
     /// Unreal biome bound to a landscape layer: a swamp biome places its plants wherever the swamp layer lies.
     /// </summary>

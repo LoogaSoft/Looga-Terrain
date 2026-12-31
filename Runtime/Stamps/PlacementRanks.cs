@@ -4,7 +4,7 @@ using UnityEngine;
 namespace LoogaSoft.Terrain.Stamps
 {
     /// <summary>
-    /// The world grid and the rank map of the Blue Noise candidate layout (<see cref="CandidateLayout.BlueNoise"/>).
+    /// The world grid and the rank map of the candidates of object stamps.
     /// Each world cell has one candidate. The rank map gives each cell a rank. The cells with a rank below k form an
     /// even blue-noise set for each k, so a weight threshold keeps evenly spaced candidates at each weight.
     /// </summary>
@@ -16,7 +16,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Name of the rank map in a Resources folder: an R16 texture, rank = value x 65535.</summary>
         internal const string ResourceName = "LoogaPlacementRanks";
 
-        // 512 candidates for each square kilometre at density 1, as the MicroVerse layout: 1000 m / sqrt(512).
+        // 512 candidates for each square kilometre at density 1: 1000 m / sqrt(512).
         private const double CellSizeAtDensity1 = 44.194173824159222;
 
         private static Texture2D _map;

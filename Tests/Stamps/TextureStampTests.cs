@@ -129,7 +129,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(Weight(maps, 1, 50f, 50f), Is.EqualTo(expected));
         }
 
-        // Flat ground has slope 0, also with the MicroVerse height term (height 0).
+        // Flat ground has slope 0.
         [TestCase(0f, 10f, 255)]
         [TestCase(30f, 60f, 0)]
         public void SlopeFilterKeepsTheSlopeRange(float minimum, float maximum, int expected)

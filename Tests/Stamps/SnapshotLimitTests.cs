@@ -54,11 +54,9 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             }
         }
 
-        [TestCase(HeightMapping.MicroVerseParity)]
-        [TestCase(HeightMapping.WorldAligned)]
-        public void MinLimitRestoresSnapshotHeight(HeightMapping mapping)
+        [Test]
+        public void MinLimitRestoresSnapshotHeight()
         {
-            SetMapping(mapping);
             AddStamp(HeightCombineMode.Override, 50f);
             LoogaHeightSnapshot snapshot = AddSnapshot();
             AddStamp(HeightCombineMode.Override, 80f);
@@ -122,11 +120,9 @@ namespace LoogaSoft.Terrain.Stamps.Tests
         }
 
         // A smooth stamp splits the order into segments. The limit after it must still read the earlier snapshot.
-        [TestCase(HeightMapping.MicroVerseParity)]
-        [TestCase(HeightMapping.WorldAligned)]
-        public void LimitAfterASmoothStampReadsTheSnapshot(HeightMapping mapping)
+        [Test]
+        public void LimitAfterASmoothStampReadsTheSnapshot()
         {
-            SetMapping(mapping);
             AddStamp(HeightCombineMode.Override, 50f);
             LoogaHeightSnapshot snapshot = AddSnapshot();
             AddStamp(HeightCombineMode.Override, 80f);
@@ -169,10 +165,9 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             RenderTexture output = HeightStampEvaluator.CreateOutput(tile);
             try
             {
-                evaluator.EvaluateTile(tile, modifiers, HeightMapping.MicroVerseParity, 0, output);
+                evaluator.EvaluateTile(tile, modifiers, output);
                 Assert.That(evaluator.LastSnapshotCount, Is.EqualTo(1), "Tile under the limit");
-                evaluator.EvaluateTile(new StampTile(_terrains[1]), modifiers, HeightMapping.MicroVerseParity, 0,
-                    output);
+                evaluator.EvaluateTile(new StampTile(_terrains[1]), modifiers, output);
                 Assert.That(evaluator.LastSnapshotCount, Is.EqualTo(0), "Tile outside the limit");
             }
             finally
@@ -215,13 +210,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
         {
             using StampHeights heights = _world.EvaluateHeights();
             return heights.ReadTile(tile);
-        }
-
-        private void SetMapping(HeightMapping mapping)
-        {
-            var serialized = new UnityEditor.SerializedObject(_world);
-            serialized.FindProperty("_mapping").enumValueIndex = (int)mapping;
-            serialized.ApplyModifiedPropertiesWithoutUndo();
         }
 
         private static int Index(float x, float z)

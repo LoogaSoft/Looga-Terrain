@@ -35,12 +35,18 @@ namespace LoogaSoft.Terrain.Stamps
             LoogaStampWorld.RevisionChanges++;
         }
 
-        /// <summary>World XZ rectangle that decides which tiles get the modifier.</summary>
-        internal abstract Rect GetCullRect(HeightMapping mapping);
+        /// <summary>
+        /// Converts data that an older version saved. Returns true when it changed the component. The stamp world calls it
+        /// one time after a load in the editor.
+        /// </summary>
+        internal virtual bool UpgradeData(in StampUpgrade upgrade) => false;
 
-        // MicroVerse GetBounds of placement stamps: a spline area limits the stamp to the area, a global falloff limits it
+        /// <summary>World XZ rectangle that decides which tiles get the modifier.</summary>
+        internal abstract Rect GetCullRect();
+
+        // A spline area limits the stamp to the area, a global falloff limits it
         // only with a clamped painted area, and every other falloff uses the stamp bounds.
-        internal static Rect FalloffCullRect(StampFalloff falloff, Transform stamp, HeightMapping mapping)
+        internal static Rect FalloffCullRect(StampFalloff falloff, Transform stamp)
         {
             if (falloff.TryGetAreaRect(out Rect area))
             {
@@ -49,9 +55,9 @@ namespace LoogaSoft.Terrain.Stamps
             if (falloff.Shape == FalloffShape.Global)
             {
                 LoogaPaintedArea painted = falloff.PaintedArea;
-                return painted && painted.LimitToBounds ? StampMapping.CullRect(painted.transform, mapping) : Everywhere;
+                return painted && painted.LimitToBounds ? StampMapping.CullRect(painted.transform) : Everywhere;
             }
-            return StampMapping.CullRect(stamp, mapping);
+            return StampMapping.CullRect(stamp);
         }
     }
 }

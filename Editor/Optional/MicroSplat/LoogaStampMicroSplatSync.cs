@@ -12,7 +12,7 @@ namespace LoogaSoft.Terrain.Integrations.Editor
     /// must have the same order.
     /// </summary>
     /// <remarks>
-    /// The sync is an explicit command. Compiling the texture arrays saves assets.
+    /// A script calls the sync. Compiling the texture arrays saves assets.
     /// </remarks>
     public static class LoogaStampMicroSplatSync
     {
@@ -61,24 +61,6 @@ namespace LoogaSoft.Terrain.Integrations.Editor
             }
             return "Synchronized " + layers.Length + " layers into " + config.name + "; " + changed +
                 " terrains got the new layer list.";
-        }
-
-        [MenuItem("CONTEXT/LoogaStampWorld/Sync MicroSplat Layers")]
-        private static void SyncFromMenu(MenuCommand command)
-        {
-            var world = (LoogaStampWorld)command.context;
-            if (world.LayerSyncTarget is not TextureArrayConfig config)
-            {
-                EditorUtility.DisplayDialog("Sync MicroSplat Layers",
-                    "Assign a MicroSplat texture array config to Layer Sync Target first.", "OK");
-                return;
-            }
-            if (LayersMatch(world, config))
-            {
-                Debug.Log("[Looga Stamps] " + config.name + " already matches the layers of " + world.name + ".");
-                return;
-            }
-            Debug.Log("[Looga Stamps] " + Sync(world, config));
         }
 
         private static MicroSplatPropData FindPropData(LoogaStampWorld world)

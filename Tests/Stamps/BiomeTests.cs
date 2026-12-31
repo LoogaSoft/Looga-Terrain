@@ -10,11 +10,10 @@ namespace LoogaSoft.Terrain.Stamps.Tests
     // Poisson disk, as in PlacementTests: density 1 gives 512 candidates on their grid points.
     public sealed class BiomeTests
     {
-        private const int Candidates = 512;
+        private const int Candidates = 529;
 
         private Scene _scene;
         private TerrainData _data;
-        private Texture2D _disk;
         private GameObject _prefab;
         private LoogaStampWorld _world;
         private TerrainLayer _grass;
@@ -38,9 +37,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             SceneManager.MoveGameObjectToScene(root, _scene);
             _world = root.AddComponent<LoogaStampWorld>();
             _world.SetTerrains(new[] { tile.GetComponent<UnityEngine.Terrain>() });
-            _disk = new Texture2D(16, 1, TextureFormat.RGFloat, false, true);
-            _disk.SetPixels(new Color[16]);
-            _disk.Apply();
         }
 
         [TearDown]
@@ -49,7 +45,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             if (_world) _world.ReleaseResources();
             EditorSceneManager.ClosePreviewScene(_scene);
             if (_data) Object.DestroyImmediate(_data);
-            if (_disk) Object.DestroyImmediate(_disk);
             Object.DestroyImmediate(_grass);
             Object.DestroyImmediate(_swamp);
         }
@@ -178,7 +173,8 @@ namespace LoogaSoft.Terrain.Stamps.Tests
         {
             // Its own area does not matter: the biome area replaces it.
             var stamp = Child<LoogaObjectStamp>(biome);
-            stamp.SetSpawning(1f, 0, _disk, 1f, 1f, false);
+            stamp.SetSpawning(1f, 0, 1f, false);
+            stamp.SetLooseness(0f);
             var prototype = new ObjectPrototype(_prefab);
             prototype.SetPick(true, 0f, Vector2.zero, false);
             stamp.SetPrototypes(new List<ObjectPrototype> { prototype });

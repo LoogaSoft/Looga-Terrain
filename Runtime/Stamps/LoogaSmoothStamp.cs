@@ -81,7 +81,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         protected override Rect GetArea()
         {
-            return GetCullRect(HeightMapping.WorldAligned);
+            return GetCullRect();
         }
 
         protected override void Apply(NeighbourhoodTile tile)
@@ -89,9 +89,9 @@ namespace LoogaSoft.Terrain.Stamps
             tile.ApplySmooth(this);
         }
 
-        internal override Rect GetCullRect(HeightMapping mapping)
+        internal override Rect GetCullRect()
         {
-            Rect rect = StampMapping.CullRect(transform, mapping);
+            Rect rect = StampMapping.CullRect(transform);
             if (_falloff.TryGetAreaRect(out Rect area))
             {
                 rect = StampMapping.Intersect(rect, area);

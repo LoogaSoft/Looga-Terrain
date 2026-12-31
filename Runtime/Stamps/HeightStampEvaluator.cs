@@ -8,18 +8,12 @@ namespace LoogaSoft.Terrain.Stamps
 {
     /// <summary>
     /// Runs height modifiers on the GPU, one tile at a time, in heightmap texture units (0.5 = full terrain height).
-    /// MicroVerse parity mode blits each modifier from one 16-bit tile texture into another, like MicroVerse. World
-    /// Aligned mode uses compute kernels on a float work texture with a halo. The result goes to a 16-bit texture with
-    /// the terrain heightmap format.
+    /// The heights stay in a float texture until all modifiers are done. The result then goes to a 16-bit texture with the
+    /// terrain heightmap format.
     /// </summary>
     internal sealed class HeightStampEvaluator : IDisposable
     {
         private const string ComputeName = "LoogaHeightStamps";
-        private const string RasterName = "LoogaHeightStampRaster";
-        private const int RasterStampPass = 0;
-        private const int RasterPathPass = 1;
-        private const int RasterSnapshotPass = 2;
-        private const int RasterWaterBedPass = 3;
 
         private static readonly int HeightsId = Shader.PropertyToID("_Heights");
         private static readonly int NewHeightsId = Shader.PropertyToID("_NewHeights");
@@ -27,11 +21,9 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int ChangesId = Shader.PropertyToID("_Changes");
         private static readonly int ChangeIndexId = Shader.PropertyToID("_ChangeIndex");
         private static readonly int HeightsSizeId = Shader.PropertyToID("_HeightsSize");
-        private static readonly int HaloId = Shader.PropertyToID("_Halo");
         private static readonly int ResolutionId = Shader.PropertyToID("_Resolution");
         private static readonly int RectOffsetId = Shader.PropertyToID("_RectOffset");
         private static readonly int RectSizeId = Shader.PropertyToID("_RectSize");
-        private static readonly int StampUvScaleId = Shader.PropertyToID("_StampUvScale");
         private static readonly int TileToStampId = Shader.PropertyToID("_TileToStamp");
         private static readonly int NoiseTransformId = Shader.PropertyToID("_NoiseTransform");
         private static readonly int RealHeightId = Shader.PropertyToID("_RealHeight");
@@ -44,7 +36,7 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int PowerId = Shader.PropertyToID("_Power");
         private static readonly int TiltId = Shader.PropertyToID("_Tilt");
         private static readonly int FalloffApplyId = Shader.PropertyToID("_FalloffApply");
-        private static readonly int SinkId = Shader.PropertyToID("_Sink");
+        private static readonly int SinkDepthId = Shader.PropertyToID("_SinkDepth");
         private static readonly int HeightRangeId = Shader.PropertyToID("_HeightRange");
         private static readonly int FalloffShapeId = Shader.PropertyToID("_FalloffShape");
         private static readonly int FalloffRangeId = Shader.PropertyToID("_FalloffRange");
@@ -84,7 +76,6 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int SeamStoredId = Shader.PropertyToID("_SeamStored");
         private static readonly int UseWaterFilterId = Shader.PropertyToID("_UseWaterFilter");
         private static readonly int WaterFieldId = Shader.PropertyToID("_WaterField");
-        private static readonly int WaterFieldScaleId = Shader.PropertyToID("_WaterFieldScale");
         private static readonly int WaterTerrainHeightId = Shader.PropertyToID("_WaterTerrainHeight");
         private static readonly int WaterRealHeightId = Shader.PropertyToID("_WaterRealHeight");
         private static readonly int WaterBandSettingsId = Shader.PropertyToID("_WaterBandSettings");
@@ -96,8 +87,8 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int SnapshotId = Shader.PropertyToID("_Snapshot");
         private static readonly int SnapshotOffsetId = Shader.PropertyToID("_SnapshotOffset");
         private static readonly int WaterBedFieldId = Shader.PropertyToID("_WaterBedField");
-        private static readonly int WaterBedFieldScaleId = Shader.PropertyToID("_WaterBedFieldScale");
         private static readonly int WaterBedParamsId = Shader.PropertyToID("_WaterBedParams");
+        private static readonly int WaterBedRimId = Shader.PropertyToID("_WaterBedRim");
         private static readonly int WaterBedStrengthId = Shader.PropertyToID("_WaterBedStrength");
         private static readonly int WaterBedNotFoundId = Shader.PropertyToID("_WaterBedNotFound");
         private static readonly int WaterBedNoiseTypeId = Shader.PropertyToID("_WaterBedNoiseType");
@@ -176,13 +167,10 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly int _snapshotKernel;
         private readonly int _waterBedKernel;
         private readonly ComputeTarget _computeTarget;
-        private readonly Material _rasterMaterial;
-        private readonly MaterialTarget _rasterTarget;
         private readonly SplineDistanceField _distanceField = new();
         private readonly WaterDistanceField _waterFields = new();
         private NeighbourhoodStampPass _neighbourhood;
         private RenderTexture _work;
-        private RenderTexture _rasterSwap;
         // Snapshot copies of the current tile, and free copies for the next tiles.
         private readonly Dictionary<LoogaHeightSnapshot, RenderTexture> _snapshots = new();
         private readonly List<RenderTexture> _snapshotPool = new();
@@ -212,11 +200,9 @@ namespace LoogaSoft.Terrain.Stamps
         internal HeightStampEvaluator()
         {
             _compute = Resources.Load<ComputeShader>(ComputeName);
-            var rasterShader = Resources.Load<Shader>(RasterName);
-            if (!SystemInfo.supportsComputeShaders || !_compute || !rasterShader)
+            if (!SystemInfo.supportsComputeShaders || !_compute)
             {
-                throw new NotSupportedException("Looga height stamps require compute shaders and the " + RasterName +
-                    " shader.");
+                throw new NotSupportedException("Looga height stamps require compute shaders.");
             }
             _clearKernel = _compute.FindKernel("ClearHeights");
             _applyKernel = _compute.FindKernel("ApplyHeightStamp");
@@ -228,8 +214,6 @@ namespace LoogaSoft.Terrain.Stamps
             _snapshotKernel = _compute.FindKernel("ApplySnapshotLimit");
             _waterBedKernel = _compute.FindKernel("ApplyWaterBed");
             _computeTarget = new ComputeTarget(_compute);
-            _rasterMaterial = new Material(rasterShader) { hideFlags = HideFlags.HideAndDontSave };
-            _rasterTarget = new MaterialTarget(_rasterMaterial);
         }
 
         /// <summary>
@@ -247,13 +231,13 @@ namespace LoogaSoft.Terrain.Stamps
             _passAreas = null;
         }
 
-        /// <summary>The world XZ area that a modifier can change. A pass uses one mapping, so it keeps one area.</summary>
-        internal Rect AreaOf(LoogaHeightModifier modifier, HeightMapping mapping)
+        /// <summary>The world XZ area that a modifier can change. A pass calculates it one time.</summary>
+        internal Rect AreaOf(LoogaHeightModifier modifier)
         {
-            if (_passAreas == null) return modifier.GetCullRect(mapping);
+            if (_passAreas == null) return modifier.GetCullRect();
             if (!_passAreas.TryGetValue(modifier, out Rect area))
             {
-                area = modifier.GetCullRect(mapping);
+                area = modifier.GetCullRect();
                 _passAreas.Add(modifier, area);
             }
             return area;
@@ -265,9 +249,7 @@ namespace LoogaSoft.Terrain.Stamps
             _waterFields.Dispose();
             _neighbourhood?.Dispose();
             Release(ref _work);
-            Release(ref _rasterSwap);
             ReleaseSnapshots();
-            UnityEngine.Object.DestroyImmediate(_rasterMaterial);
         }
 
         /// <summary>
@@ -414,21 +396,14 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>Applies the modifiers, in list order, to one tile and writes the tile into the output.</summary>
-        /// <param name="halo">Extra samples around the tile for World Aligned mode. Parity mode has no halo.</param>
-        internal void EvaluateTile(in StampTile tile, IReadOnlyList<LoogaHeightModifier> modifiers,
-            HeightMapping mapping, int halo, RenderTexture output)
+        internal void EvaluateTile(in StampTile tile, IReadOnlyList<LoogaHeightModifier> modifiers, RenderTexture output)
         {
-            FindUsedSnapshots(tile, modifiers, mapping, halo);
+            FindUsedSnapshots(tile, modifiers);
             try
             {
-                if (mapping == HeightMapping.MicroVerseParity)
-                {
-                    EvaluateRaster(tile, modifiers, output);
-                }
-                else
-                {
-                    EvaluateCompute(tile, modifiers, halo, output);
-                }
+                EnsureWork(tile);
+                Evaluate(tile, modifiers, _work, true);
+                WriteState(tile, _work, output);
             }
             finally
             {
@@ -439,29 +414,20 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>
-        /// Applies a segment of the modifiers to the evaluation state of one tile. The state is the 16-bit tile texture
-        /// in parity mode and the float work texture (tile plus halo) in World Aligned mode. The first segment starts
-        /// from zero heights. The stamp world runs segments between smooth stamps.
+        /// Applies a segment of the modifiers to the evaluation state of one tile, a float texture with the heightmap
+        /// size. The first segment starts from zero heights. The stamp world runs segments between neighbourhood stamps.
         /// </summary>
         /// <param name="laterModifiers">
         /// The modifiers of the later segments. The tile keeps the snapshot copies that their limits read.
         /// </param>
         internal void EvaluateSegment(in StampTile tile, IReadOnlyList<LoogaHeightModifier> modifiers,
-            IReadOnlyList<LoogaHeightModifier> laterModifiers, HeightMapping mapping, int halo, RenderTexture state,
-            bool first)
+            IReadOnlyList<LoogaHeightModifier> laterModifiers, RenderTexture state, bool first)
         {
-            FindUsedSnapshots(tile, modifiers, mapping, halo, laterModifiers);
+            FindUsedSnapshots(tile, modifiers, laterModifiers);
             TakeCarriedSnapshots(tile.Terrain);
             try
             {
-                if (mapping == HeightMapping.MicroVerseParity)
-                {
-                    EvaluateRaster(tile, modifiers, state, first);
-                }
-                else
-                {
-                    EvaluateCompute(tile, modifiers, halo, null, state, first);
-                }
+                Evaluate(tile, modifiers, state, first);
             }
             finally
             {
@@ -471,35 +437,21 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>Creates an evaluation state texture for <see cref="EvaluateSegment"/>.</summary>
-        internal static RenderTexture CreateState(in StampTile tile, HeightMapping mapping, int halo)
+        internal static RenderTexture CreateState(in StampTile tile)
         {
-            if (mapping == HeightMapping.MicroVerseParity) return CreateOutput(tile);
-            int size = tile.Resolution + 2 * halo;
-            var state = new RenderTexture(new RenderTextureDescriptor(size, size, GraphicsFormat.R32_SFloat, 0)
+            var descriptor = new RenderTextureDescriptor(tile.Resolution, tile.Resolution, GraphicsFormat.R32_SFloat, 0)
             {
                 enableRandomWrite = true
-            })
-            {
-                name = "Looga Stamps Height State " + tile.Terrain.name
             };
+            var state = new RenderTexture(descriptor) { name = "Looga Stamps Height State " + tile.Terrain.name };
             state.Create();
             return state;
         }
 
         /// <summary>Writes an evaluation state into a tile output texture.</summary>
-        internal void WriteState(in StampTile tile, HeightMapping mapping, int halo, RenderTexture state,
-            RenderTexture output)
+        internal void WriteState(in StampTile tile, RenderTexture state, RenderTexture output)
         {
-            if (mapping == HeightMapping.MicroVerseParity)
-            {
-                if (state != output)
-                {
-                    Graphics.CopyTexture(state, output);
-                }
-                return;
-            }
-            _compute.SetInts(HeightsSizeId, state.width, state.height);
-            _compute.SetInt(HaloId, halo);
+            _compute.SetInts(HeightsSizeId, tile.Resolution, tile.Resolution);
             _compute.SetTexture(_writeKernel, HeightsId, state);
             _compute.SetTexture(_writeKernel, OutputId, output);
             Dispatch(_writeKernel, tile.Resolution, tile.Resolution);
@@ -510,12 +462,12 @@ namespace LoogaSoft.Terrain.Stamps
         /// border rings of the neighbours: slot = (z offset + 1) * 3 + (x offset + 1), slot 4 is the tile. A null slot
         /// or a slot without a ring is a missing neighbour.
         /// </summary>
-        internal void ApplyNeighbourhood(in StampTile tile, LoogaNeighbourhoodStamp stamp, HeightMapping mapping,
-            int halo, RenderTexture state, UnityEngine.Terrain[] neighbours)
+        internal void ApplyNeighbourhood(in StampTile tile, LoogaNeighbourhoodStamp stamp, RenderTexture state,
+            UnityEngine.Terrain[] neighbours)
         {
             _neighbourhood ??= new NeighbourhoodStampPass();
-            var context = new NeighbourhoodTile(_neighbourhood, tile, stamp, mapping, StateHalo(mapping, halo), state,
-                neighbours, _distanceField, _waterFields);
+            var context = new NeighbourhoodTile(_neighbourhood, tile, stamp, state, neighbours, _distanceField,
+                _waterFields);
             try
             {
                 stamp.ApplyTile(context);
@@ -527,18 +479,16 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>True when the tile has a stored border ring for the neighbourhood stamp.</summary>
-        internal bool HasNeighbourhoodRing(in StampTile tile, LoogaNeighbourhoodStamp stamp, HeightMapping mapping,
-            int halo)
+        internal bool HasNeighbourhoodRing(in StampTile tile, LoogaNeighbourhoodStamp stamp)
         {
-            return _neighbourhood != null && _neighbourhood.HasRing(tile, stamp, mapping, StateHalo(mapping, halo));
+            return _neighbourhood != null && _neighbourhood.HasRing(tile, stamp);
         }
 
         /// <summary>Stores the border ring of the tile state before the neighbourhood stamp.</summary>
-        internal void StoreNeighbourhoodRing(in StampTile tile, LoogaNeighbourhoodStamp stamp, HeightMapping mapping,
-            int halo, RenderTexture state)
+        internal void StoreNeighbourhoodRing(in StampTile tile, LoogaNeighbourhoodStamp stamp, RenderTexture state)
         {
             _neighbourhood ??= new NeighbourhoodStampPass();
-            _neighbourhood.StoreRing(tile, stamp, mapping, StateHalo(mapping, halo), state);
+            _neighbourhood.StoreRing(tile, stamp, state);
         }
 
         internal void ReleaseDeadNeighbourhoodRings()
@@ -560,14 +510,13 @@ namespace LoogaSoft.Terrain.Stamps
         /// <returns>The GPU memory released, in bytes.</returns>
         internal long ReleaseWorkTextures(bool rings)
         {
-            long bytes = _distanceField.ReleaseScratch() + Bytes(_work) + Bytes(_rasterSwap);
+            long bytes = _distanceField.ReleaseScratch() + Bytes(_work);
             if (rings)
             {
                 bytes += NeighbourhoodRingBytes;
                 _neighbourhood?.ReleaseRings();
             }
             Release(ref _work);
-            Release(ref _rasterSwap);
             ReleaseSnapshots();
             return bytes;
         }
@@ -576,12 +525,6 @@ namespace LoogaSoft.Terrain.Stamps
         {
             return texture ? (long)texture.width * texture.height *
                 GraphicsFormatUtility.GetBlockSize(texture.graphicsFormat) : 0;
-        }
-
-        // The parity state is the 16-bit tile texture, without a halo.
-        private static int StateHalo(HeightMapping mapping, int halo)
-        {
-            return mapping == HeightMapping.MicroVerseParity ? 0 : halo;
         }
 
         /// <summary>Releases the snapshot copies. The stamp world calls it after it evaluates its tiles.</summary>
@@ -603,9 +546,9 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>
-        /// Writes the mean of each shared edge into both tiles, in tile order, like the MicroVerse height seamer.
+        /// Writes the mean of each shared edge into both tiles, in tile order.
         /// Only neighbors in the list with the same resolution take part. An edge against a terrain that is not in the
-        /// list takes the stored edge of that terrain (the patched MicroVerse rule for partial updates). A corner that
+        /// list takes the stored edge of that terrain (a partial update). A corner that
         /// touches a terrain that is not in the list keeps its own stored value: pairwise averaging in tile order can give
         /// the four tiles at a corner different values, so a copied neighbor corner can differ from a full rebuild.
         /// </summary>
@@ -704,144 +647,38 @@ namespace LoogaSoft.Terrain.Stamps
             _compute.Dispatch(_copySeamKernel, Mathf.CeilToInt(tile.Resolution / 64f), 1, 1);
         }
 
-        #region Raster parity
-        // Each modifier is a full-screen blit from one 16-bit texture into the other, as in MicroVerse. The GPU then
-        // interpolates the stamp UV and converts to 16 bits exactly as for MicroVerse. The conversion is not
-        // round-to-nearest on every GPU: on an RTX 5080 it drops the value to 20 fractional bits first.
-        private void EvaluateRaster(in StampTile tile, IReadOnlyList<LoogaHeightModifier> modifiers,
-            RenderTexture output, bool clear = true)
-        {
-            EnsureRasterSwap(output);
-            if (clear)
-            {
-                Clear(output);
-            }
-            Clear(_rasterSwap);
-            SetTileParameters(_rasterTarget, tile);
-            _rasterMaterial.SetFloat(ResolutionId, tile.Resolution);
-            _rasterMaterial.SetVector(StampUvScaleId, Vector2.one);
-
-            RenderTexture previous = RenderTexture.active;
-            RenderTexture source = output;
-            RenderTexture target = _rasterSwap;
-            Rect tileRect = tile.WorldRect;
-            LastStampCount = 0;
-            for (int i = 0; i < modifiers.Count; i++)
-            {
-                LoogaHeightModifier modifier = modifiers[i];
-                if (modifier is LoogaHeightSnapshot snapshot)
-                {
-                    CopySnapshot(snapshot, source);
-                    continue;
-                }
-                if (!StampMapping.Touches(AreaOf(modifier, HeightMapping.MicroVerseParity), tileRect)) continue;
-                if (modifier is LoogaHeightStamp stamp)
-                {
-                    SetStampParameters(_rasterTarget, tile, stamp,
-                        StampMapping.TileToStamp(tile, stamp.transform, HeightMapping.MicroVerseParity));
-                    Graphics.Blit(source, target, _rasterMaterial, RasterStampPass);
-                }
-                else if (modifier is LoogaSplinePath path)
-                {
-                    SetPathParameters(_rasterTarget, path, _distanceField.GetPath(tile, path));
-                    Graphics.Blit(source, target, _rasterMaterial, RasterPathPass);
-                }
-                else if (modifier is LoogaSnapshotLimit limit && TryGetSnapshot(limit, out RenderTexture copy))
-                {
-                    SetLimitParameters(_rasterTarget, tile, limit,
-                        StampMapping.TileToStamp(tile, limit.transform, HeightMapping.MicroVerseParity), copy);
-                    Graphics.Blit(source, target, _rasterMaterial, RasterSnapshotPass);
-                }
-                else if (modifier is LoogaWaterBed bed && bed.Area)
-                {
-                    SetWaterBedParameters(_rasterTarget, tile, bed, HeightMapping.MicroVerseParity);
-                    Graphics.Blit(source, target, _rasterMaterial, RasterWaterBedPass);
-                }
-                else
-                {
-                    continue;
-                }
-                (source, target) = (target, source);
-                LastStampCount++;
-            }
-            if (source != output)
-            {
-                Graphics.CopyTexture(source, output);
-            }
-            // Graphics.Blit leaves its target active.
-            RenderTexture.active = previous;
-        }
-
-        private void EnsureRasterSwap(RenderTexture output)
-        {
-            if (_rasterSwap && _rasterSwap.width == output.width && _rasterSwap.graphicsFormat == output.graphicsFormat)
-            {
-                return;
-            }
-            Release(ref _rasterSwap);
-            var descriptor = new RenderTextureDescriptor(output.width, output.height, output.graphicsFormat, 0);
-            _rasterSwap = new RenderTexture(descriptor)
-            {
-                wrapMode = TextureWrapMode.Clamp,
-                filterMode = FilterMode.Bilinear,
-                name = "Looga Stamps Raster Heights"
-            };
-            _rasterSwap.Create();
-        }
-
-        private static void Clear(RenderTexture texture)
-        {
-            RenderTexture previous = RenderTexture.active;
-            RenderTexture.active = texture;
-            GL.Clear(false, true, Color.clear);
-            RenderTexture.active = previous;
-        }
-        #endregion
-
         #region Compute
-        // Without a state the evaluation uses the shared work texture and writes the output. With a state it runs on
-        // the state and leaves the output alone.
-        private void EvaluateCompute(in StampTile tile, IReadOnlyList<LoogaHeightModifier> modifiers, int halo,
-            RenderTexture output, RenderTexture state = null, bool clear = true)
+        private void Evaluate(in StampTile tile, IReadOnlyList<LoogaHeightModifier> modifiers, RenderTexture heights,
+            bool clear)
         {
-            int size = tile.Resolution + 2 * halo;
-            RenderTexture work = state;
-            if (!work)
-            {
-                EnsureWork(size);
-                work = _work;
-            }
+            int size = tile.Resolution;
             _compute.SetInts(HeightsSizeId, size, size);
-            _compute.SetInt(HaloId, halo);
-            _compute.SetFloat(ResolutionId, tile.Resolution);
+            _compute.SetFloat(ResolutionId, size);
             if (clear)
             {
-                _compute.SetTexture(_clearKernel, HeightsId, work);
+                _compute.SetTexture(_clearKernel, HeightsId, heights);
                 Dispatch(_clearKernel, size, size);
             }
             SetTileParameters(_computeTarget, tile);
 
-            float margin = halo * tile.Size.x / (tile.Resolution - 1);
             Rect tileRect = tile.WorldRect;
-            tileRect = Rect.MinMaxRect(tileRect.xMin - margin, tileRect.yMin - margin, tileRect.xMax + margin,
-                tileRect.yMax + margin);
             LastStampCount = 0;
             for (int i = 0; i < modifiers.Count; i++)
             {
                 LoogaHeightModifier modifier = modifiers[i];
                 if (modifier is LoogaHeightSnapshot snapshot)
                 {
-                    CopySnapshot(snapshot, work);
+                    CopySnapshot(snapshot, heights);
                     continue;
                 }
-                if (!StampMapping.Touches(AreaOf(modifier, HeightMapping.WorldAligned), tileRect)) continue;
+                if (!StampMapping.Touches(AreaOf(modifier), tileRect)) continue;
                 if (modifier is LoogaHeightStamp stamp)
                 {
-                    Matrix4x4 tileToStamp = StampMapping.TileToStamp(tile, stamp.transform, HeightMapping.WorldAligned);
-                    RectInt texels = StampMapping.StampTexels(tileToStamp, tile.Resolution, halo);
+                    Matrix4x4 tileToStamp = StampMapping.TileToStamp(tile, stamp.transform);
+                    RectInt texels = StampMapping.StampTexels(tileToStamp, size);
                     if (texels.width <= 0 || texels.height <= 0) continue;
                     _computeTarget.Kernel = _applyKernel;
-                    _compute.SetTexture(_applyKernel, HeightsId, work);
+                    _compute.SetTexture(_applyKernel, HeightsId, heights);
                     _compute.SetInts(RectOffsetId, texels.x, texels.y);
                     _compute.SetInts(RectSizeId, texels.width, texels.height);
                     SetStampParameters(_computeTarget, tile, stamp, tileToStamp);
@@ -851,7 +688,7 @@ namespace LoogaSoft.Terrain.Stamps
                 {
                     // A path changes every texel that its distance field reaches, so it runs on the full tile.
                     _computeTarget.Kernel = _pathKernel;
-                    _compute.SetTexture(_pathKernel, HeightsId, work);
+                    _compute.SetTexture(_pathKernel, HeightsId, heights);
                     _compute.SetInts(RectOffsetId, 0, 0);
                     _compute.SetInts(RectSizeId, size, size);
                     SetPathParameters(_computeTarget, path, _distanceField.GetPath(tile, path));
@@ -859,11 +696,11 @@ namespace LoogaSoft.Terrain.Stamps
                 }
                 else if (modifier is LoogaSnapshotLimit limit && TryGetSnapshot(limit, out RenderTexture copy))
                 {
-                    Matrix4x4 tileToStamp = StampMapping.TileToStamp(tile, limit.transform, HeightMapping.WorldAligned);
-                    RectInt texels = StampMapping.StampTexels(tileToStamp, tile.Resolution, halo);
+                    Matrix4x4 tileToStamp = StampMapping.TileToStamp(tile, limit.transform);
+                    RectInt texels = StampMapping.StampTexels(tileToStamp, size);
                     if (texels.width <= 0 || texels.height <= 0) continue;
                     _computeTarget.Kernel = _snapshotKernel;
-                    _compute.SetTexture(_snapshotKernel, HeightsId, work);
+                    _compute.SetTexture(_snapshotKernel, HeightsId, heights);
                     _compute.SetInts(RectOffsetId, texels.x, texels.y);
                     _compute.SetInts(RectSizeId, texels.width, texels.height);
                     SetLimitParameters(_computeTarget, tile, limit, tileToStamp, copy);
@@ -873,10 +710,10 @@ namespace LoogaSoft.Terrain.Stamps
                 {
                     // A bed changes every texel that its water field reaches, so it runs on the full tile.
                     _computeTarget.Kernel = _waterBedKernel;
-                    _compute.SetTexture(_waterBedKernel, HeightsId, work);
+                    _compute.SetTexture(_waterBedKernel, HeightsId, heights);
                     _compute.SetInts(RectOffsetId, 0, 0);
                     _compute.SetInts(RectSizeId, size, size);
-                    SetWaterBedParameters(_computeTarget, tile, bed, HeightMapping.WorldAligned);
+                    SetWaterBedParameters(_computeTarget, tile, bed);
                     Dispatch(_waterBedKernel, size, size);
                 }
                 else
@@ -885,15 +722,11 @@ namespace LoogaSoft.Terrain.Stamps
                 }
                 LastStampCount++;
             }
-
-            if (state) return;
-            _compute.SetTexture(_writeKernel, HeightsId, work);
-            _compute.SetTexture(_writeKernel, OutputId, output);
-            Dispatch(_writeKernel, tile.Resolution, tile.Resolution);
         }
 
-        private void EnsureWork(int size)
+        private void EnsureWork(in StampTile tile)
         {
+            int size = tile.Resolution;
             if (_work && _work.width == size) return;
             Release(ref _work);
             var descriptor = new RenderTextureDescriptor(size, size, GraphicsFormat.R32_SFloat, 0)
@@ -917,24 +750,19 @@ namespace LoogaSoft.Terrain.Stamps
         // Finds the snapshots that an enabled limit later in the order reads on this tile. Only these get a copy.
         // The later modifiers are the segments after the current one.
         private void FindUsedSnapshots(in StampTile tile, IReadOnlyList<LoogaHeightModifier> modifiers,
-            HeightMapping mapping, int halo, IReadOnlyList<LoogaHeightModifier> laterModifiers = null)
+            IReadOnlyList<LoogaHeightModifier> laterModifiers = null)
         {
             _usedSnapshots.Clear();
             _seenSnapshots.Clear();
             _laterSnapshots.Clear();
-            float margin = mapping == HeightMapping.MicroVerseParity ? 0f : halo * tile.Size.x / (tile.Resolution - 1);
-            Rect tileRect = tile.WorldRect;
-            tileRect = Rect.MinMaxRect(tileRect.xMin - margin, tileRect.yMin - margin, tileRect.xMax + margin,
-                tileRect.yMax + margin);
-            AddUsedSnapshots(modifiers, mapping, tileRect, false);
+            AddUsedSnapshots(modifiers, tile.WorldRect, false);
             if (laterModifiers != null)
             {
-                AddUsedSnapshots(laterModifiers, mapping, tileRect, true);
+                AddUsedSnapshots(laterModifiers, tile.WorldRect, true);
             }
         }
 
-        private void AddUsedSnapshots(IReadOnlyList<LoogaHeightModifier> modifiers, HeightMapping mapping,
-            Rect tileRect, bool later)
+        private void AddUsedSnapshots(IReadOnlyList<LoogaHeightModifier> modifiers, Rect tileRect, bool later)
         {
             for (int i = 0; i < modifiers.Count; i++)
             {
@@ -943,7 +771,7 @@ namespace LoogaSoft.Terrain.Stamps
                     _seenSnapshots.Add(snapshot);
                 }
                 else if (modifiers[i] is LoogaSnapshotLimit limit && limit.Snapshot &&
-                         StampMapping.Touches(AreaOf(limit, mapping), tileRect))
+                         StampMapping.Touches(AreaOf(limit), tileRect))
                 {
                     if (_seenSnapshots.Contains(limit.Snapshot))
                     {
@@ -1033,9 +861,7 @@ namespace LoogaSoft.Terrain.Stamps
         #region Parameters
         internal static void SetTileParameters(IParameterTarget target, in StampTile tile)
         {
-            float noiseScale = tile.Size.x / 1000f;
-            target.SetVector(NoiseTransformId,
-                new Vector4(tile.Position.x / tile.Size.x, tile.Position.z / tile.Size.z, noiseScale, 0f));
+            target.SetVector(NoiseTransformId, StampMapping.NoiseTransform(tile));
             target.SetVector(TerrainSizeXZId, new Vector2(tile.Size.x, tile.Size.z));
             target.SetFloat(RealHeightId, tile.RealHeight);
             target.SetFloat(TerrainHeightId, tile.Position.y);
@@ -1059,11 +885,8 @@ namespace LoogaSoft.Terrain.Stamps
             target.SetVector(TiltId, stamp.Tilt);
             target.SetVector(HeightRangeId, new Vector2(bottom, top) / tile.RealHeight);
             target.SetInt(CombineModeId, (int)stamp.Mode);
-            // Sink edge noise is in metres. The shader divides it by the stamp size for the stamp-space shapes.
-            Vector3 scale = transform.lossyScale;
-            float size = Mathf.Max(0.001f, 0.5f * (Mathf.Abs(scale.x) + Mathf.Abs(scale.z)));
             target.SetInt(FalloffApplyId, stamp.Sinks ? (int)FalloffApply.Sink : (int)FalloffApply.Weight);
-            target.SetVector(SinkId, new Vector2(stamp.SinkDepth, 1f / size));
+            target.SetFloat(SinkDepthId, stamp.SinkDepth);
             SetFalloff(target, tile, stamp.Falloff, _distanceField, _waterFields, stamp.EvaluatedFalloffTexture);
         }
 
@@ -1124,15 +947,16 @@ namespace LoogaSoft.Terrain.Stamps
             SetFalloff(target, tile, limit.Falloff, _distanceField, _waterFields);
         }
 
-        private void SetWaterBedParameters(IParameterTarget target, in StampTile tile, LoogaWaterBed bed,
-            HeightMapping mapping)
+        private void SetWaterBedParameters(IParameterTarget target, in StampTile tile, LoogaWaterBed bed)
         {
-            target.SetMatrix(TileToStampId, StampMapping.TileToStamp(tile, bed.transform, mapping));
+            target.SetMatrix(TileToStampId, StampMapping.TileToStamp(tile, bed.transform));
             SetFalloff(target, tile, bed.Falloff, _distanceField, _waterFields);
             target.SetTexture(WaterBedFieldId, _waterFields.Get(tile, bed.Area));
-            target.SetVector(WaterBedFieldScaleId, WaterFieldScale(tile));
             target.SetVector(WaterBedParamsId, new Vector4(bed.MaxDepth, 3f / Mathf.Max(0.5f, bed.ShelfWidth),
                 bed.BeachWidth, bed.BeachMaxHeight));
+            target.SetVector(WaterBedRimId, bed.HasRim
+                ? new Vector4(bed.RimHeight, bed.RimWidth, Mathf.Max(0.001f, bed.RimBlend), 1f)
+                : Vector4.zero);
             target.SetFloat(WaterBedStrengthId, bed.Strength);
             target.SetFloat(WaterBedNotFoundId, WaterDistanceField.NotFound);
             target.SetInt(WaterBedNoiseTypeId, (int)bed.BedNoise.Type);
@@ -1156,7 +980,6 @@ namespace LoogaSoft.Terrain.Stamps
             target.SetInt(UseWaterFilterId, enabled ? 1 : 0);
             target.SetTexture(WaterFieldId, enabled ? waterFields.Get(tile, filter.Area) : Texture2D.blackTexture);
             if (!enabled) return;
-            target.SetVector(WaterFieldScaleId, WaterFieldScale(tile));
             target.SetFloat(WaterTerrainHeightId, tile.Position.y);
             target.SetFloat(WaterRealHeightId, tile.RealHeight);
             SetWaterBand(0, filter.EdgeBand);
@@ -1165,12 +988,6 @@ namespace LoogaSoft.Terrain.Stamps
             target.SetVectorArray(WaterBandSettingsId, WaterBandSettings);
             target.SetVectorArray(WaterBandRangesId, WaterBandRanges);
             target.SetVectorArray(WaterBandNoisesId, WaterBandNoises);
-        }
-
-        /// <summary>Field UV = tile UV over the terrain size times this scale.</summary>
-        internal static Vector2 WaterFieldScale(in StampTile tile)
-        {
-            return new Vector2(tile.Size.x / tile.SampleSpan.x, tile.Size.z / tile.SampleSpan.y);
         }
 
         private static void SetWaterBand(int band, StampRangeFilter filter)

@@ -55,7 +55,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         }
 
         /// <summary>
-        /// Full update of all terrains: heights, textures and placements, as a MicroVerse full update. Returns the
+        /// Full update of all terrains: heights, textures and placements. Returns the
         /// cumulative times and memory. The CPU height synchronization comes after the placements.
         /// </summary>
         /// <param name="reuseDistanceFields">False builds every spline distance field again.</param>

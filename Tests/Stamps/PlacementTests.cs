@@ -13,11 +13,11 @@ namespace LoogaSoft.Terrain.Stamps.Tests
     // gives round(512 x 1^2) = 512 candidates, and all of them are inside the tile.
     public sealed class PlacementTests
     {
-        private const int Candidates = 512;
+        // 23 x 23 cells of 44.19 m have their centre on the tile of 1 km. The stamps use looseness 0.
+        private const int Candidates = 529;
 
         private Scene _scene;
         private TerrainData _data;
-        private Texture2D _disk;
         private GameObject _prefab;
         private GameObject _otherPrefab;
         private LoogaStampWorld _world;
@@ -38,9 +38,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             SceneManager.MoveGameObjectToScene(root, _scene);
             _world = root.AddComponent<LoogaStampWorld>();
             _world.SetTerrains(new[] { tile.GetComponent<UnityEngine.Terrain>() });
-            _disk = new Texture2D(16, 1, TextureFormat.RGFloat, false, true);
-            _disk.SetPixels(new Color[16]);
-            _disk.Apply();
             _prefab = GameObject.CreatePrimitive(PrimitiveType.Cube);
             _otherPrefab = GameObject.CreatePrimitive(PrimitiveType.Sphere);
             SceneManager.MoveGameObjectToScene(_prefab, _scene);
@@ -54,7 +51,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             _world.ReleaseResources();
             EditorSceneManager.ClosePreviewScene(_scene);
             Object.DestroyImmediate(_data);
-            Object.DestroyImmediate(_disk);
         }
 
         [Test]
@@ -72,21 +68,21 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(_world.EvaluatePlacements().Count, Is.EqualTo(0));
         }
 
-        // More rows than a texture can hold: the stamp places in several passes, and only the rows near its box.
+        // A very dense stamp makes only the candidates near its box.
         [TestCase(500f)]
         [TestCase(12f)]
         [TestCase(990f)]
-        public void RowsAboveTheTextureLimitPlaceEveryCandidate(float boxZ)
+        public void DenseStampPlacesEveryCandidateInItsBox(float boxZ)
         {
             const float boxSize = 20f;
-            float density = Mathf.Sqrt(SystemInfo.maxTextureSize) + 2f;
+            const float density = 130f;
             LoogaObjectStamp stamp = AddObjectStamp(1f, false);
-            stamp.SetSpawning(density, 0, _disk, 1f, 1f, false);
+            stamp.SetSpawning(density, 0, 1f, false);
             stamp.Falloff.SetShape(FalloffShape.Box, Vector2.one, FalloffEasing.Linear);
             stamp.transform.position = new Vector3(500f, 0f, boxZ);
             stamp.transform.localScale = new Vector3(boxSize, 100f, boxSize);
             IReadOnlyList<StampPlacements.Placement> placements = _world.EvaluatePlacements().Get(stamp, 0);
-            float cellSize = 1000f / Mathf.Floor(Mathf.Sqrt(512f * density * density));
+            float cellSize = (float)PlacementRanks.CellSize(density);
             float width = boxSize / cellSize;
             float depth = Mathf.Min(boxSize, 1000f - boxZ + boxSize * 0.5f) / cellSize;
             Assert.That(placements.Count, Is.InRange((width - 2f) * (depth - 2f), (width + 2f) * (depth + 2f)));
@@ -94,17 +90,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             {
                 Assert.That(Mathf.Abs(placement.Position.z - boxZ), Is.LessThan(boxSize * 0.5f + 1f));
                 Assert.That(Mathf.Abs(placement.Position.x - 500f), Is.LessThan(boxSize * 0.5f + 1f));
-            }
-        }
-
-        [Test]
-        public void PositionsHaveHalfPrecision()
-        {
-            LoogaObjectStamp stamp = AddObjectStamp(1f, false);
-            foreach (StampPlacements.Placement placement in _world.EvaluatePlacements().Get(stamp, 0))
-            {
-                float u = placement.Position.x / 1000f;
-                Assert.That(Mathf.HalfToFloat(Mathf.FloatToHalf(u)), Is.EqualTo(u));
             }
         }
 
@@ -125,8 +110,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             }
         }
 
-        // The clear sum applies only when the last covering clear comes after the object stamp, and it removes a
-        // candidate only when it reaches 1. The clear map stores the sum in 8 bits, so 0.5 is a rounding tie and the
+        // The clear sum has only the clears after the object stamp, and it removes a candidate only when it reaches 1. The clear map stores the sum in 8 bits, so 0.5 is a rounding tie and the
         // cases avoid it.
         [TestCase(new[] { 1f }, false, 0)]
         [TestCase(new[] { 0.6f, 0.6f }, false, 0)]
@@ -148,6 +132,50 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             AddClear(1f);
             LoogaObjectStamp stamp = AddObjectStamp(1f, false);
             Assert.That(_world.EvaluatePlacements().Get(stamp, 0).Count, Is.EqualTo(Candidates));
+        }
+
+        // Each stamp reads only the clears after it, also when another clear covers the same ground.
+        [Test]
+        public void ClearsAroundAStampDoNotAddUp()
+        {
+            LoogaObjectStamp first = AddObjectStamp(1f, false);
+            AddClear(0.6f);
+            LoogaObjectStamp second = AddObjectStamp(1f, false);
+            AddClear(0.6f);
+            LoogaObjectStamp last = AddObjectStamp(1f, false);
+            StampPlacements placements = _world.EvaluatePlacements();
+            Assert.That(placements.Get(first, 0).Count, Is.EqualTo(0), "Both clears");
+            Assert.That(placements.Get(second, 0).Count, Is.EqualTo(Candidates), "One clear");
+            Assert.That(placements.Get(last, 0).Count, Is.EqualTo(Candidates), "No clear");
+        }
+
+        // Clamp uses the turn, scale and offset of the texture. The mask is 1 on its west half.
+        [TestCase(0f, 0f, 0f, 500f)]
+        [TestCase(180f, 0f, 500f, 1000f)]
+        [TestCase(0f, -0.25f, 0f, 750f)]
+        public void ClampedFalloffTextureTurnsAndMoves(float turn, float offset, float from, float to)
+        {
+            LoogaObjectStamp stamp = AddObjectStamp(1f, false);
+            stamp.SetSpawning(1f, 0, 1f, true);
+            Texture2D mask = HalfMask();
+            try
+            {
+                stamp.Falloff.SetShape(FalloffShape.Texture, Vector2.one, FalloffEasing.Linear);
+                stamp.Falloff.SetTexture(mask, 0, new Vector2(1f, 0f), turn * Mathf.Deg2Rad, 1f, new Vector2(offset, 0f));
+                float west = float.MaxValue;
+                float east = float.MinValue;
+                foreach (StampPlacements.Placement placement in _world.EvaluatePlacements().Get(stamp, 0))
+                {
+                    west = Mathf.Min(west, placement.Position.x);
+                    east = Mathf.Max(east, placement.Position.x);
+                }
+                Assert.That(west, Is.EqualTo(from).Within(60f));
+                Assert.That(east, Is.EqualTo(to).Within(60f));
+            }
+            finally
+            {
+                Object.DestroyImmediate(mask);
+            }
         }
 
         // Density by weight tests the spawn with the full weight, then maps the cleared weight: 1 - 0.6 = 0.4 is below
@@ -293,12 +321,12 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             InstanceSet set = _world.PlacementSet;
             Assert.That(set, Is.Not.Null);
             Assert.That(set.GetPlacementCount(stamp, _prefab), Is.EqualTo(Candidates));
-            stamp.SetSpawning(1f, 0, _disk, 1f, 0f, false);
+            stamp.SetSpawning(1f, 0, 0f, false);
             _world.RebuildPlacements();
             Assert.That(set.GetPlacementCount(stamp, _prefab), Is.EqualTo(0), "Empty result removes the entry");
         }
 
-        // A path along z = 500 with an object clear of 20 m + 10 m smoothness. The grid row at z = 500 goes, rows more
+        // A path along z = 500 with an object clear of 20 m + 10 m smoothness. The cell row at z = 508 goes, rows more
         // than 30 m away stay. A stamp that paths do not occlude keeps every candidate.
         [TestCase(true)]
         [TestCase(false)]
@@ -318,7 +346,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             path.SetDistanceField(1024, 64, 33f, 30f);
             path.enabled = false;
             var clear = path.gameObject.AddComponent<LoogaPathClear>();
-            clear.SetClear(new LoogaPathClear.ClearShape(true, 20f, 10f), new LoogaPathClear.ClearShape(false, 0f, 0f),
+            clear.SetClear(new LoogaPathClear.ClearShape(true, 20f, 10f),
                 new LoogaPathClear.ClearShape(false, 0f, 0f));
 
             IReadOnlyList<StampPlacements.Placement> placements = _world.EvaluatePlacements().Get(stamp, 0);
@@ -355,7 +383,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             LoogaObjectStamp stamp = AddObjectStamp(1f, false);
             LoogaClearStamp clear = AddClear(1f);
             clear.SlopeFilter.Set(true, new Vector2(from, 90f), Vector2.zero, 1f);
-            clear.SetSlopeMeasure(SlopeMeasure.Steepness);
             Assert.That(_world.EvaluatePlacements().Get(stamp, 0).Count, Is.EqualTo(expected));
         }
 
@@ -380,10 +407,8 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             LoogaObjectStamp stamp = AddObjectStamp(1f, false);
             LoogaClearStamp clear = AddClear(1f);
             clear.SlopeFilter.Set(true, new Vector2(7f, 90f), Vector2.zero, 1f);
-
-            clear.SetSlopeMeasure(SlopeMeasure.Steepness);
             float nearest = EastmostX(_world.EvaluatePlacements().Get(stamp, 0));
-            clear.SetSlopeMeasure(SlopeMeasure.Steepness, 100f);
+            clear.SetSlopeReach(100f);
             float reached = EastmostX(_world.EvaluatePlacements().Get(stamp, 0));
 
             Assert.That(nearest, Is.InRange(450f, 530f), "Without reach the flat side stays up to the ramp");
@@ -462,7 +487,8 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             stamp.transform.position = new Vector3(500f, 0f, 500f);
             stamp.transform.localScale = new Vector3(1000f, 100f, 1000f);
             stamp.Falloff.SetShape(FalloffShape.Global, Vector2.one, FalloffEasing.Linear);
-            stamp.SetSpawning(1f, 0, _disk, 1f, weight, false);
+            stamp.SetSpawning(1f, 0, weight, false);
+            stamp.SetLooseness(0f);
             var prototype = new ObjectPrototype(_prefab);
             prototype.SetPick(true, 0f, Vector2.zero, densityByWeight);
             stamp.SetPrototypes(new List<ObjectPrototype> { prototype });
@@ -475,7 +501,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             clear.transform.SetParent(_world.transform, false);
             clear.transform.localScale = new Vector3(1000f, 100f, 1000f);
             clear.Falloff.SetShape(FalloffShape.Global, Vector2.one, FalloffEasing.Linear);
-            clear.SetClear(true, true, true, weight, false);
+            clear.SetClear(true, true, weight, false);
             return clear;
         }
 

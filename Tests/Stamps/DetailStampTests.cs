@@ -174,7 +174,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             clear.transform.SetParent(_world.transform, false);
             clear.transform.localScale = new Vector3(1000f, 100f, 1000f);
             clear.Falloff.SetShape(FalloffShape.Global, Vector2.one, FalloffEasing.Linear);
-            clear.SetClear(true, clearDetails, true, weight, false);
+            clear.SetClear(true, clearDetails, weight, false);
         }
 
         private void AssertLayer(StampPlacements placements, int layer, int expected)

@@ -50,9 +50,9 @@ namespace LoogaSoft.Terrain.Stamps
             MarkChanged();
         }
 
-        internal override Rect GetCullRect(HeightMapping mapping)
+        internal override Rect GetCullRect()
         {
-            Rect box = StampMapping.CullRect(transform, mapping);
+            Rect box = StampMapping.CullRect(transform);
             return _falloff.TryGetAreaRect(out Rect area) ? StampMapping.Intersect(box, area) : box;
         }
 

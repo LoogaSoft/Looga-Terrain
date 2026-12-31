@@ -2121,7 +2121,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
         {
             LoogaClearStamp stamp = RequireStamp(_network.ClearStamp, "clear stamp");
             UseMask(stamp.Falloff, stamp.transform, stampRoot.transform, mask, box);
-            stamp.SetClear(true, true, true, 1f, true);
+            stamp.SetClear(true, true, 1f, true);
             EditorUtility.SetDirty(stamp);
         }
 

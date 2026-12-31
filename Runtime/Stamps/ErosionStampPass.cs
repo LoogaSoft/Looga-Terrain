@@ -15,7 +15,6 @@ namespace LoogaSoft.Terrain.Stamps
         private const int StepsPerFlush = 50;
 
         private static readonly int TileResolutionId = Shader.PropertyToID("_TileResolution");
-        private static readonly int HaloId = Shader.PropertyToID("_Halo");
         private static readonly int ReachId = Shader.PropertyToID("_Reach");
         private static readonly int TargetSizeId = Shader.PropertyToID("_TargetSize");
         private static readonly int ApronInId = Shader.PropertyToID("_ApronIn");
@@ -113,10 +112,9 @@ namespace LoogaSoft.Terrain.Stamps
             _applyKernel = _compute.FindKernel("ApplyErosion");
         }
 
-        /// <param name="halo">Halo of the state: 0 in parity mode.</param>
         /// <param name="reach">Apron reach in samples.</param>
         /// <param name="apron">Heights before the stamp over the state plus the reach on each side.</param>
-        internal void Apply(in StampTile tile, LoogaErosionStamp stamp, HeightMapping mapping, int halo, int reach,
+        internal void Apply(in StampTile tile, LoogaErosionStamp stamp, int reach,
             RenderTexture apron, RenderTexture state, SplineDistanceField splineFields, WaterDistanceField waterFields)
         {
             // The stamp world also passes tiles within the reach of the area. The stamp changes nothing on them.
@@ -126,7 +124,7 @@ namespace LoogaSoft.Terrain.Stamps
             float cellSize = cellTexels * spacing;
             int apronSize = apron.width;
             // Global sample indices: world position / spacing. Tiles of a world share the sample lattice.
-            Vector2 apronOrigin = new Vector2(tile.Position.x, tile.Position.z) - Vector2.one * ((halo + reach) * spacing);
+            Vector2 apronOrigin = new Vector2(tile.Position.x, tile.Position.z) - Vector2.one * (reach * spacing);
             int apronX = Mathf.RoundToInt(apronOrigin.x / spacing);
             int apronY = Mathf.RoundToInt(apronOrigin.y / spacing);
             Rect simulated = stamp.SimulatedArea;
@@ -171,7 +169,6 @@ namespace LoogaSoft.Terrain.Stamps
                 ComputeShader compute = _compute;
                 HeightStampEvaluator.SetTileParameters(_target, tile);
                 compute.SetInt(TileResolutionId, tile.Resolution);
-                compute.SetInt(HaloId, halo);
                 compute.SetInt(ReachId, reach);
                 compute.SetInts(TargetSizeId, state.width, state.height);
                 compute.SetInts(GridSizeId, width, height);
@@ -182,7 +179,7 @@ namespace LoogaSoft.Terrain.Stamps
                     new Vector2((clampedX0 + 0.5f * (cellTexels - 1)) * spacing,
                         (clampedY0 + 0.5f * (cellTexels - 1)) * spacing));
                 compute.SetVector(TargetOriginId,
-                    new Vector2(tile.Position.x, tile.Position.z) - Vector2.one * (halo * spacing));
+                    new Vector2(tile.Position.x, tile.Position.z));
                 compute.SetFloat(TexelSizeId, spacing);
                 compute.SetFloat(TimeStepId, stamp.TimeStep);
                 compute.SetFloat(RainId, stamp.Rain);
@@ -322,7 +319,7 @@ namespace LoogaSoft.Terrain.Stamps
                 }
 
                 _target.Kernel = _applyKernel;
-                compute.SetMatrix(TileToStampId, StampMapping.TileToStamp(tile, stamp.transform, mapping));
+                compute.SetMatrix(TileToStampId, StampMapping.TileToStamp(tile, stamp.transform));
                 HeightStampEvaluator.SetFalloff(_target, tile, stamp.Falloff, splineFields, waterFields);
                 compute.SetTexture(_applyKernel, ApronInId, apron);
                 compute.SetTexture(_applyKernel, GroundInId, groundA);

@@ -9,6 +9,8 @@ namespace LoogaSoft.Terrain.Stamps
     /// water inside the edge, or well above the beach slope beside it, keeps its height, so cliffs and rocks stay.
     /// Ground far below the bed, such as a gorge under a waterfall crest, also stays. The water level comes from the
     /// nearest water edge, so one bed serves water bodies at different levels. The falloff can limit the bed further.
+    /// An optional rim makes level ground around each water body, for example for terraced pools on a slope. It raises low
+    /// ground and lowers high ground. Between two water bodies each side follows its nearest one.
     /// </summary>
     /// <remarks>
     /// Depth at x metres inside the edge = max depth * (1 - exp(-3 x / shelf width)): 95 % of the depth at the shelf
@@ -54,6 +56,15 @@ namespace LoogaSoft.Terrain.Stamps
         [Tooltip("Ground inside the edge lower than this below the bed keeps its height, in metres. A gorge stays.")]
         [SerializeField, Min(0f)] private float _keepDepth = 25f;
 
+        [Header("Rim")]
+        [Tooltip("Height of the rim above the water, in metres. Inside the edge the ground goes down from it to the bed.")]
+        [SerializeField] private float _rimHeight;
+        [Tooltip("Width of the level ground around the water, in metres.")]
+        [SerializeField, Min(0f)] private float _rimWidth;
+        [Tooltip("Distance outside the level ground over which the rim blends into the terrain, in metres. The rim is off " +
+                 "when both the width and the blend are 0.")]
+        [SerializeField, Min(0f)] private float _rimBlend;
+
         [Header("Weight")]
         [SerializeField, Range(0f, 1f)] private float _strength = 1f;
         [Tooltip("Limits the bed. Global = everywhere the water field reaches. Spline Area keeps it inside an " +
@@ -80,6 +91,11 @@ namespace LoogaSoft.Terrain.Stamps
         public float FullDepthDistance => Mathf.Max(2f * _shelfWidth,
             _dropDepth > 0f ? _dropStart + _dropWidth + Mathf.Abs(_dropNoise.Amplitude) : 0f);
         public float BeachMaxHeight => _beachMaxHeight;
+        public float RimHeight => _rimHeight;
+        public float RimWidth => _rimWidth;
+        public float RimBlend => _rimBlend;
+        /// <summary>True when the bed makes level ground around the water.</summary>
+        public bool HasRim => _rimWidth + _rimBlend > 0f;
         public float Strength => _strength;
 
         /// <summary>Slope of the bed at the water edge, in metres down per metre inside.</summary>
@@ -121,6 +137,15 @@ namespace LoogaSoft.Terrain.Stamps
             MarkChanged();
         }
 
+        /// <summary>Makes level ground around the water. Width 0 and blend 0 remove it.</summary>
+        public void SetRim(float height, float width, float blend)
+        {
+            _rimHeight = height;
+            _rimWidth = Mathf.Max(0f, width);
+            _rimBlend = Mathf.Max(0f, blend);
+            MarkChanged();
+        }
+
         public void SetStrength(float strength)
         {
             _strength = Mathf.Clamp01(strength);
@@ -128,7 +153,7 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>World XZ rectangle of the water area sources plus the field reach, inside the falloff area.</summary>
-        internal override Rect GetCullRect(HeightMapping mapping)
+        internal override Rect GetCullRect()
         {
             if (!_area) return new Rect(transform.position.x, transform.position.z, 0f, 0f);
 

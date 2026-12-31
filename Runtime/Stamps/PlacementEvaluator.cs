@@ -12,9 +12,9 @@ using UnityEngine.Rendering;
 namespace LoogaSoft.Terrain.Stamps
 {
     /// <summary>
-    /// Runs placement modifiers on the GPU, one tile at a time, like MicroVerse 1.7 object and detail stamps. The path
-    /// clears first write the occlusion masks of the tile. The clear stamps then write the object and detail clear maps
-    /// in hierarchy order. Each object stamp writes its candidates into three half-float targets. The stamps of a tile
+    /// Runs placement modifiers on the GPU, one tile at a time. The path clears first write the path mask of the
+    /// tile. The clear stamps then write the object and detail clear maps, from the last stamp to the first, so each stamp
+    /// reads the sum of only the clears after it. Each object stamp writes its candidates into three half-float targets. The stamps of a tile
     /// copy them into three shared atlas textures, and the CPU reads back each atlas once and keeps the candidates that
     /// spawn. Each detail stamp writes one R8 detail layer. Stamps of the same layer keep the larger value, and the CPU
     /// reads back each layer once.
@@ -43,55 +43,21 @@ namespace LoogaSoft.Terrain.Stamps
         // share their readbacks. Atlas heights are multiples of AtlasRowStep rows, at most MaxAtlasRows for a readback.
         private const int AtlasRowStep = 256;
         private const int MaxAtlasRows = 4096;
-        // The disk moves a candidate by about one grid cell at strength 1. The margin of the row band covers more.
-        private const int BandMarginCells = 16;
         // Idle atlases above this size are destroyed.
         private const long MaxIdleAtlasBytes = 64L * 1024 * 1024;
         private const GraphicsFormat CandidateFormat = GraphicsFormat.R16G16B16A16_SFloat;
 
-        private static readonly int TileToStampId = Shader.PropertyToID("_TileToStamp");
-        private static readonly int NoiseUvId = Shader.PropertyToID("_NoiseUv");
-        private static readonly int TerrainSizeXZId = Shader.PropertyToID("_TerrainSizeXZ");
-        private static readonly int ClearLayerId = Shader.PropertyToID("_ClearLayer");
-        private static readonly int WeightId = Shader.PropertyToID("_Weight");
-        private static readonly int ClampFalloffTextureId = Shader.PropertyToID("_ClampFalloffTexture");
-        private static readonly int RealHeightId = Shader.PropertyToID("_RealHeight");
         private static readonly int FloatsOnWaterId = Shader.PropertyToID("_FloatsOnWater");
-        private static readonly int HeightmapId = Shader.PropertyToID("_Heightmap");
-        private static readonly int HeightmapTexelSizeId = Shader.PropertyToID("_Heightmap_TexelSize");
         private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
-        private static readonly int MainTexTexelSizeId = Shader.PropertyToID("_MainTex_TexelSize");
-        private static readonly int UseHeightFilterId = Shader.PropertyToID("_UseHeightFilter");
-        private static readonly int HeightFilterRangeId = Shader.PropertyToID("_HeightFilterRange");
-        private static readonly int HeightFilterSmoothnessId = Shader.PropertyToID("_HeightFilterSmoothness");
-        private static readonly int HeightFilterWeightId = Shader.PropertyToID("_HeightFilterWeight");
-        private static readonly int HeightFilterNoiseTypeId = Shader.PropertyToID("_HeightFilterNoiseType");
-        private static readonly int HeightFilterNoiseParamsId = Shader.PropertyToID("_HeightFilterNoiseParams");
-        private static readonly int UseSlopeFilterId = Shader.PropertyToID("_UseSlopeFilter");
-        private static readonly int SlopeFilterRangeId = Shader.PropertyToID("_SlopeFilterRange");
-        private static readonly int SlopeFilterSmoothnessId = Shader.PropertyToID("_SlopeFilterSmoothness");
-        private static readonly int SlopeFilterWeightId = Shader.PropertyToID("_SlopeFilterWeight");
-        private static readonly int SlopeFilterNoiseTypeId = Shader.PropertyToID("_SlopeFilterNoiseType");
-        private static readonly int SlopeFilterNoiseParamsId = Shader.PropertyToID("_SlopeFilterNoiseParams");
-        private static readonly int SlopeFilterMeasureId = Shader.PropertyToID("_SlopeFilterMeasure");
-        private static readonly int SlopeFilterReachId = Shader.PropertyToID("_SlopeFilterReach");
-        private static readonly int SlopeFilterReachFadeId = Shader.PropertyToID("_SlopeFilterReachFade");
         private static readonly int PrototypesId = Shader.PropertyToID("_Prototypes");
         private static readonly int PrototypeCountId = Shader.PropertyToID("_PrototypeCount");
         private static readonly int TotalWeightsId = Shader.PropertyToID("_TotalWeights");
-        private static readonly int InstanceCountId = Shader.PropertyToID("_InstanceCount");
-        private static readonly int YCountId = Shader.PropertyToID("_YCount");
-        private static readonly int CandidateRowsId = Shader.PropertyToID("_CandidateRows");
-        private static readonly int SeedId = Shader.PropertyToID("_Seed");
-        private static readonly int DiskStrengthId = Shader.PropertyToID("_DiskStrength");
-        private static readonly int RandomTexId = Shader.PropertyToID("_RandomTex");
-        private static readonly int IndexMapId = Shader.PropertyToID("_IndexMap");
+        private static readonly int LayerMapId = Shader.PropertyToID("_LayerMap");
         private static readonly int WeightMapId = Shader.PropertyToID("_WeightMap");
         private static readonly int UseTextureFilterId = Shader.PropertyToID("_UseTextureFilter");
         private static readonly int TextureLayerWeightsId = Shader.PropertyToID("_TextureLayerWeights");
         private static readonly int ClearMaskId = Shader.PropertyToID("_ClearMask");
-        private static readonly int PlacementMaskId = Shader.PropertyToID("_PlacementMask");
-        private static readonly int ObjectMaskId = Shader.PropertyToID("_ObjectMask");
+        private static readonly int PathMaskId = Shader.PropertyToID("_PathMask");
         private static readonly int[] WeightNoiseIds = NoiseIds("_WeightNoise");
         private static readonly int[] Weight2NoiseIds = NoiseIds("_Weight2Noise");
         private static readonly int Weight2NoiseOperationId = Shader.PropertyToID("_Weight2NoiseOperation");
@@ -115,7 +81,6 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int RankOffsetZId = Shader.PropertyToID("_RankOffsetZ");
         private static readonly int RankSymmetryId = Shader.PropertyToID("_RankSymmetry");
         private static readonly int RankMapId = Shader.PropertyToID("_RankMap");
-        private const string BlueNoiseKeyword = "LOOGA_BLUE_NOISE_LAYOUT";
         private static readonly Vector4[] ChannelMasks =
         {
             new Vector4(1f, 0f, 0f, 0f), new Vector4(0f, 1f, 0f, 0f), new Vector4(0f, 0f, 1f, 0f),
@@ -274,13 +239,12 @@ namespace LoogaSoft.Terrain.Stamps
             internal LoogaObjectStamp Stamp;
             internal int Offset;
             internal int Count;
-            // Blue Noise layout only: the cell window and the candidate index of the first texel of the rows.
+            // The cell window and the candidate index of the first texel of the rows.
             internal CellWindow Cells;
             internal int FirstIndex;
         }
 
-        // The candidate cells of a Blue Noise stamp on a tile: a window of world cells, one candidate for each texel in
-        // row order. Width 0 = the MicroVerse layout.
+        // The candidate cells of a stamp on a tile: a window of world cells, one candidate for each texel in row order.
         private struct CellWindow
         {
             internal int X;
@@ -339,7 +303,6 @@ namespace LoogaSoft.Terrain.Stamps
         // Object candidates of the current tile that are not read back yet, and the candidate rows still to come.
         private ObjectReadback _batch;
         private int _rowsLeft;
-        private Texture2D _randomTexture;
         private long _readbackBytes;
         // GPU memory of the temporary textures of the current tile, for the memory statistics.
         private long _liveBytes;
@@ -347,6 +310,7 @@ namespace LoogaSoft.Terrain.Stamps
         private TerrainFieldMaps.TileFields _tileFields;
         // Placement field map of the current tile for the placement field filters, or null.
         private Texture _placementFields;
+        private bool _hasSteepness;
 
         /// <param name="distanceFields">Spline distance field cache, shared with the height and texture passes.</param>
         /// <param name="waterFields">Water field cache, shared with the height and texture passes.</param>
@@ -400,7 +364,6 @@ namespace LoogaSoft.Terrain.Stamps
             }
             _idleAtlases.Clear();
             if (_material) UnityEngine.Object.DestroyImmediate(_material);
-            if (_randomTexture) UnityEngine.Object.DestroyImmediate(_randomTexture);
         }
 
         /// <summary>
@@ -409,9 +372,10 @@ namespace LoogaSoft.Terrain.Stamps
         /// paths occlude.
         /// </summary>
         /// <param name="pathClears">Active path clears. Their order has no effect.</param>
-        /// <param name="maskSize">Resolution of the path occlusion masks.</param>
+        /// <param name="maskSize">Resolution of the path mask.</param>
         /// <param name="heights">Heights of the tile with anisoLevel 0.</param>
-        /// <param name="layers">Layer and weight maps of the tile before the edge copy, as MicroVerse places.</param>
+        /// <param name="steepness">Steepness map of the tile. Null turns the slope filters off.</param>
+        /// <param name="layers">Layer and weight maps of the tile before the edge copy.</param>
         /// <param name="wait">
         /// False returns before the GPU readbacks are done. <see cref="CompleteReadbacks"/> then adds the results to the
         /// output in a later call, and <see cref="IsPending"/> is true until it has.
@@ -421,7 +385,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// Placement field map of the tile (PlacementFieldMaps). Null turns the placement field filters off.
         /// </param>
         internal void EvaluateTile(in StampTile tile, IReadOnlyList<LoogaPlacementModifier> modifiers,
-            IReadOnlyList<LoogaPathClear> pathClears, int maskSize, RenderTexture heights,
+            IReadOnlyList<LoogaPathClear> pathClears, int maskSize, RenderTexture heights, Texture steepness,
             TextureStampEvaluator.TileLayers layers, TerrainFieldMaps.TileFields fields, Texture placementFields,
             StampPlacements output, bool wait = true)
         {
@@ -435,44 +399,29 @@ namespace LoogaSoft.Terrain.Stamps
             TerrainData data = tile.Terrain.terrainData;
             Rect tileRect = tile.WorldRect;
             RenderTexture previous = RenderTexture.active;
-            RenderTexture placementMask = null;
-            RenderTexture objectMask = null;
-            RenderTexture clearMap = null;
-            RenderTexture detailClearMap = null;
+            RenderTexture pathMask = null;
+            RenderTexture[] clearMaps = null;
+            RenderTexture[] detailClearMaps = null;
             var detailLayers = new Dictionary<int, RenderTexture>();
             try
             {
-                SetTile(tile, heights);
+                SetTile(tile, heights, steepness);
                 _rowsLeft = CountCandidateRows(tile, modifiers);
-                RenderPathMasks(tile, pathClears, maskSize, out placementMask, out objectMask);
-                clearMap = RenderClearMap(tile, modifiers, false, TextureStampEvaluator.ControlResolution(tile.Terrain),
+                pathMask = RenderPathMask(tile, pathClears, maskSize);
+                clearMaps = RenderClearMaps(tile, modifiers, false, TextureStampEvaluator.ControlResolution(tile.Terrain),
                     layers);
-                detailClearMap = RenderClearMap(tile, modifiers, true, data.detailResolution, layers);
-                var masks = new PathMasks { Placement = placementMask, Objects = objectMask };
-                // The clear layers count the clears of each kind that come before the stamp.
-                int clearLayer = -1;
-                int detailClearLayer = -1;
-                foreach (LoogaPlacementModifier modifier in modifiers)
+                detailClearMaps = RenderClearMaps(tile, modifiers, true, data.detailResolution, layers);
+                for (int i = 0; i < modifiers.Count; i++)
                 {
-                    if (!StampMapping.Touches(modifier.GetCullRect(HeightMapping.MicroVerseParity), tileRect)) continue;
-                    if (modifier is LoogaClearStamp clear)
+                    LoogaPlacementModifier modifier = modifiers[i];
+                    if (!StampMapping.Touches(modifier.GetCullRect(), tileRect)) continue;
+                    if (modifier is LoogaObjectStamp stamp)
                     {
-                        if (clear.ClearObjects)
-                        {
-                            clearLayer++;
-                        }
-                        if (clear.ClearDetails)
-                        {
-                            detailClearLayer++;
-                        }
-                    }
-                    else if (modifier is LoogaObjectStamp stamp)
-                    {
-                        RenderObjects(tile, stamp, layers, clearMap, clearLayer, masks, output);
+                        RenderObjects(tile, stamp, layers, clearMaps[i], pathMask, output);
                     }
                     else if (modifier is LoogaDetailStamp detail)
                     {
-                        RenderDetails(tile, detail, layers, detailClearMap, detailClearLayer, masks, detailLayers);
+                        RenderDetails(tile, detail, layers, detailClearMaps[i], pathMask, detailLayers);
                     }
                 }
                 SubmitBatch();
@@ -488,10 +437,9 @@ namespace LoogaSoft.Terrain.Stamps
                 _placementFields = null;
                 DiscardBatch();
                 RenderTexture.active = previous;
-                Release(placementMask);
-                Release(objectMask);
-                Release(clearMap);
-                Release(detailClearMap);
+                Release(pathMask);
+                ReleaseClearMaps(clearMaps);
+                ReleaseClearMaps(detailClearMaps);
                 foreach (RenderTexture layer in detailLayers.Values)
                 {
                     Release(layer);
@@ -499,35 +447,10 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        /// <summary>
-        /// Renders only the object clear map of one tile, for tests and parity checks. Null when no modifier clears
-        /// objects. The caller releases the map with RenderTexture.ReleaseTemporary.
-        /// </summary>
-        internal RenderTexture EvaluateClearMap(in StampTile tile, IReadOnlyList<LoogaPlacementModifier> modifiers,
-            RenderTexture heights)
+        private void SetTile(in StampTile tile, RenderTexture heights, Texture steepness)
         {
-            RenderTexture previous = RenderTexture.active;
-            try
-            {
-                SetTile(tile, heights);
-                return RenderClearMap(tile, modifiers, false, TextureStampEvaluator.ControlResolution(tile.Terrain), null);
-            }
-            finally
-            {
-                RenderTexture.active = previous;
-            }
-        }
-
-        private void SetTile(in StampTile tile, RenderTexture heights)
-        {
-            float densityScale = tile.Size.x / 1000f;
-            _material.SetVector(NoiseUvId, new Vector3(tile.Position.x / tile.Size.x, tile.Position.z / tile.Size.z,
-                densityScale));
-            _material.SetFloat(RealHeightId, tile.RealHeight);
-            _material.SetTexture(HeightmapId, heights);
-            // Unity sets texel sizes only for the textures of a Properties block, and this shader has none.
-            _material.SetVector(HeightmapTexelSizeId, TexelSize(heights));
-            _material.SetVector(TerrainSizeXZId, new Vector2(tile.Size.x, tile.Size.z));
+            _hasSteepness = steepness;
+            StampFilterBinding.SetTile(_material, tile, heights, steepness);
         }
 
         // Counts a new temporary texture in the memory statistics.
@@ -551,51 +474,29 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         #region Path clears
-        // Occlusion masks of one tile.
-        private struct PathMasks
+        // The mask of the path clears that touch the tile: x objects, y details. Null when no clear writes it.
+        private RenderTexture RenderPathMask(in StampTile tile, IReadOnlyList<LoogaPathClear> clears, int size)
         {
-            internal RenderTexture Placement;
-            internal RenderTexture Objects;
-        }
-
-        // The occlusion masks of the path clears that touch the tile, like the MicroVerse occlusion data: an RGBA8
-        // placement mask (z trees, w details) and an R8 object mask. Each mask is null when no clear writes it.
-        private void RenderPathMasks(in StampTile tile, IReadOnlyList<LoogaPathClear> clears, int size,
-            out RenderTexture placementMask, out RenderTexture objectMask)
-        {
-            placementMask = null;
-            objectMask = null;
+            RenderTexture mask = null;
             Rect tileRect = tile.WorldRect;
             foreach (LoogaPathClear clear in clears)
             {
                 if (!clear.Path || !clear.Path.Spline) continue;
-                if (!StampMapping.Touches(clear.GetCullRect(HeightMapping.MicroVerseParity), tileRect)) continue;
-                LoogaPathClear.ClearShape trees = clear.Trees;
-                LoogaPathClear.ClearShape details = clear.Details;
+                if (!StampMapping.Touches(clear.GetCullRect(), tileRect)) continue;
                 LoogaPathClear.ClearShape objects = clear.Objects;
-                if (!trees.Enabled && !details.Enabled && !objects.Enabled) continue;
-                Texture distance = _distanceFields.GetPath(tile, clear.Path);
-                if (trees.Enabled || details.Enabled)
-                {
-                    placementMask ??= CreateMask(size, GraphicsFormat.R8G8B8A8_UNorm);
-                    var width = new Vector4(-1f, -1f, trees.Enabled ? trees.Width : -1f,
-                        details.Enabled ? details.Width : -1f);
-                    var smoothness = new Vector4(0f, 0f, trees.Smoothness, details.Smoothness);
-                    placementMask = AddPathClear(placementMask, distance, width, smoothness);
-                }
-                if (objects.Enabled)
-                {
-                    objectMask ??= CreateMask(size, GraphicsFormat.R8_UNorm);
-                    var width = new Vector4(objects.Width, -1f, -1f, -1f);
-                    var smoothness = new Vector4(objects.Smoothness, 0f, 0f, 0f);
-                    objectMask = AddPathClear(objectMask, distance, width, smoothness);
-                }
+                LoogaPathClear.ClearShape details = clear.Details;
+                if (!objects.Enabled && !details.Enabled) continue;
+                mask ??= CreateMask(size);
+                var width = new Vector2(objects.Enabled ? objects.Width : -1f, details.Enabled ? details.Width : -1f);
+                mask = AddPathClear(mask, _distanceFields.GetPath(tile, clear.Path), width,
+                    new Vector2(objects.Smoothness, details.Smoothness));
             }
+            return mask;
         }
 
-        private RenderTexture CreateMask(int size, GraphicsFormat format)
+        private RenderTexture CreateMask(int size)
         {
-            RenderTexture mask = Track(RenderTexture.GetTemporary(size, size, 0, format));
+            RenderTexture mask = Track(RenderTexture.GetTemporary(size, size, 0, GraphicsFormat.R8G8_UNorm));
             mask.name = "Looga Stamps Path Mask";
             mask.filterMode = FilterMode.Bilinear;
             mask.wrapMode = TextureWrapMode.Clamp;
@@ -605,7 +506,7 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         // One path clear pass from the previous mask into a new mask. The previous mask is released.
-        private RenderTexture AddPathClear(RenderTexture mask, Texture distance, Vector4 width, Vector4 smoothness)
+        private RenderTexture AddPathClear(RenderTexture mask, Texture distance, Vector2 width, Vector2 smoothness)
         {
             RenderTexture next = Track(RenderTexture.GetTemporary(mask.width, mask.height, 0, mask.graphicsFormat));
             next.name = mask.name;
@@ -622,63 +523,79 @@ namespace LoogaSoft.Terrain.Stamps
             return next;
         }
 
-        private void SetPathMasks(PathMasks masks, bool occluded, bool objects)
+        private void SetPathMask(RenderTexture mask, bool occluded)
         {
-            _material.SetTexture(PlacementMaskId, occluded && masks.Placement ? masks.Placement : Texture2D.blackTexture);
-            _material.SetTexture(ObjectMaskId,
-                occluded && objects && masks.Objects ? masks.Objects : Texture2D.blackTexture);
+            _material.SetTexture(PathMaskId, occluded && mask ? mask : Texture2D.blackTexture);
         }
         #endregion
 
         #region Clear stamps
-        // A clear map at the given resolution: one pass for each clear of the kind that touches the tile. Null when no
-        // clear stamp of the world clears the kind, and for details also when no detail stamp reads the map. The stamp
-        // passes then read black.
+        // The clear maps of the stamps of one kind at the given resolution, one entry for each modifier. A map holds the sum of
+        // the weights of the clears after the stamp. Stamps with the same clears after them share a map. Null when no clear
+        // after the stamp touches the tile.
         // Without texture layers the clear texture filters are off.
-        private RenderTexture RenderClearMap(in StampTile tile, IReadOnlyList<LoogaPlacementModifier> modifiers,
+        private RenderTexture[] RenderClearMaps(in StampTile tile, IReadOnlyList<LoogaPlacementModifier> modifiers,
             bool details, int size, TextureStampEvaluator.TileLayers layers)
         {
-            bool clears = false;
-            bool detailStamps = false;
-            foreach (LoogaPlacementModifier modifier in modifiers)
-            {
-                clears |= modifier is LoogaClearStamp clear && Clears(clear, details);
-                detailStamps |= modifier is LoogaDetailStamp;
-            }
-            if (!clears || (details && !detailStamps) || size <= 0) return null;
-            RenderTexture clearMap = CreateClearMap(size);
-            RenderTexture.active = clearMap;
-            GL.Clear(false, true, Color.clear);
+            var maps = new RenderTexture[modifiers.Count];
             Rect tileRect = tile.WorldRect;
-            int layer = 0;
-            foreach (LoogaPlacementModifier modifier in modifiers)
+            int first = 0;
+            while (first < modifiers.Count && !ReadsClears(modifiers[first], details, tileRect))
             {
-                if (modifier is not LoogaClearStamp clear || !Clears(clear, details)) continue;
-                if (!StampMapping.Touches(clear.GetCullRect(HeightMapping.MicroVerseParity), tileRect)) continue;
+                first++;
+            }
+            if (first == modifiers.Count || size <= 0) return maps;
+            StampFilterBinding.SetSampleStep(_material, 1f / size, 1f / size);
+            RenderTexture map = null;
+            bool inUse = false;
+            for (int i = modifiers.Count - 1; i >= first; i--)
+            {
+                if (ReadsClears(modifiers[i], details, tileRect))
+                {
+                    maps[i] = map;
+                    inUse = true;
+                }
+                if (modifiers[i] is not LoogaClearStamp clear) continue;
+                if (!(details ? clear.ClearDetails : clear.ClearObjects)) continue;
+                if (!StampMapping.Touches(clear.GetCullRect(), tileRect)) continue;
                 SetClear(tile, clear, layers);
-                _material.SetFloat(ClearLayerId, layer);
                 RenderTexture next = CreateClearMap(size);
                 // Blit binds its source only for shaders with a Properties block, and this shader has none.
-                _material.SetTexture(MainTexId, clearMap);
-                Graphics.Blit(clearMap, next, _material, ClearPass);
-                Release(clearMap);
-                clearMap = next;
-                layer++;
+                _material.SetTexture(MainTexId, map ? map : Texture2D.blackTexture);
+                Graphics.Blit(null, next, _material, ClearPass);
+                if (!inUse)
+                {
+                    Release(map);
+                }
+                map = next;
+                inUse = false;
                 LastClearPassCount++;
             }
-            return clearMap;
+            return maps;
         }
 
-        private static bool Clears(LoogaClearStamp clear, bool details)
+        private static bool ReadsClears(LoogaPlacementModifier modifier, bool details, Rect tileRect)
         {
-            return details ? clear.ClearDetails : clear.ClearObjects;
+            return (details ? modifier is LoogaDetailStamp : modifier is LoogaObjectStamp) &&
+                StampMapping.Touches(modifier.GetCullRect(), tileRect);
         }
 
-        // RG 8-bit like the MicroVerse clear map. Temporary textures are bilinear with clamp.
+        private void ReleaseClearMaps(RenderTexture[] maps)
+        {
+            if (maps == null) return;
+            RenderTexture released = null;
+            foreach (RenderTexture map in maps)
+            {
+                // Stamps that share a map follow each other.
+                if (!map || map == released) continue;
+                Release(map);
+                released = map;
+            }
+        }
+
         private RenderTexture CreateClearMap(int size)
         {
-            RenderTexture map = Track(RenderTexture.GetTemporary(size, size, 0, RenderTextureFormat.RG16,
-                RenderTextureReadWrite.Linear));
+            RenderTexture map = Track(RenderTexture.GetTemporary(size, size, 0, GraphicsFormat.R8_UNorm));
             map.name = "Looga Stamps Clear Map";
             map.filterMode = FilterMode.Bilinear;
             map.wrapMode = TextureWrapMode.Clamp;
@@ -687,9 +604,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         private void SetClear(in StampTile tile, LoogaClearStamp clear, TextureStampEvaluator.TileLayers layers)
         {
-            _material.SetMatrix(TileToStampId, StampMapping.TileToStampSplat(tile, clear.transform));
-            _material.SetFloat(WeightId, clear.Weight);
-            _material.SetInteger(ClampFalloffTextureId, clear.ClampFalloffTexture ? 1 : 0);
+            StampFilterBinding.SetStamp(_material, tile, clear.transform, clear.Weight, clear.ClampFalloffTexture);
             HeightStampEvaluator.SetFalloff(_target, tile, clear.Falloff, _distanceFields, _waterFields,
                 LoogaStampTextureSource.FalloffTextureOf(clear, clear.Falloff));
             SetNoise(WeightNoiseIds, clear.WeightNoise,
@@ -697,8 +612,8 @@ namespace LoogaSoft.Terrain.Stamps
             SetNoise(Weight2NoiseIds, clear.Weight2Noise,
                 LoogaStampTextureSource.WeightNoiseTextureOf(clear, clear.Weight2Noise, true));
             _material.SetInteger(Weight2NoiseOperationId, (int)clear.Weight2Noise.Operation);
-            SetHeightFilter(tile, clear.HeightFilter);
-            SetSlopeFilter(clear.SlopeFilter, clear.SlopeMeasure, clear.SlopeReach, false);
+            StampFilterBinding.SetHeightFilter(_material, tile, clear.HeightFilter, true);
+            StampFilterBinding.SetSlopeFilter(_material, clear.SlopeFilter, _hasSteepness, clear.SlopeReach);
             HeightStampEvaluator.SetWaterFilter(_target, tile, clear.WaterFilter, _waterFields);
             TerrainFieldMaps.SetFilters(_material, clear.FieldFilter, clear.FieldFilter2, _tileFields, _placementFields);
             clear.GetTextureFilterWeights(tile.Terrain.terrainData.terrainLayers, _textureWeights);
@@ -708,21 +623,15 @@ namespace LoogaSoft.Terrain.Stamps
 
         #region Object stamps
         private void RenderObjects(in StampTile tile, LoogaObjectStamp stamp, TextureStampEvaluator.TileLayers layers,
-            RenderTexture clearMap, int clearLayer, PathMasks masks, StampPlacements output)
+            RenderTexture clearMap, RenderTexture pathMask, StampPlacements output)
         {
             IReadOnlyList<ObjectPrototype> prototypes = stamp.Prototypes;
-            bool blueNoise = stamp.Layout == CandidateLayout.BlueNoise;
-            CellWindow cells = blueNoise ? GetCellWindow(tile, stamp) : default;
-            Texture source = blueNoise ? PlacementRanks.Map : stamp.PoissonDisk;
-            int count = CandidateCount(tile, stamp);
-            if (count <= 0) return;
-            int rowCount = CandidateRows(count);
-            GetRowBand(tile, stamp, count, rowCount, out int firstRow, out int endRow);
-            if (endRow <= firstRow) return;
-
-            _material.SetMatrix(TileToStampId, StampMapping.TileToStampSplat(tile, stamp.transform));
-            _material.SetFloat(WeightId, stamp.Weight);
-            _material.SetInteger(ClampFalloffTextureId, stamp.ClampFalloffTexture ? 1 : 0);
+            CellWindow cells = GetCellWindow(tile, stamp);
+            if (cells.Count <= 0) return;
+            int rowCount = CandidateRows(cells.Count);
+            StampFilterBinding.SetSampleStep(_material, (float)(cells.CellSize / tile.Size.x),
+                (float)(cells.CellSize / tile.Size.z));
+            StampFilterBinding.SetStamp(_material, tile, stamp.transform, stamp.Weight, stamp.ClampFalloffTexture);
             HeightStampEvaluator.SetFalloff(_target, tile, stamp.Falloff, _distanceFields, _waterFields,
                 LoogaStampTextureSource.FalloffTextureOf(stamp, stamp.Falloff));
             SetNoise(WeightNoiseIds, stamp.WeightNoise,
@@ -730,8 +639,8 @@ namespace LoogaSoft.Terrain.Stamps
             SetNoise(Weight2NoiseIds, stamp.Weight2Noise,
                 LoogaStampTextureSource.WeightNoiseTextureOf(stamp, stamp.Weight2Noise, true));
             _material.SetInteger(Weight2NoiseOperationId, (int)stamp.Weight2Noise.Operation);
-            SetHeightFilter(tile, stamp.HeightFilter);
-            SetSlopeFilter(stamp.SlopeFilter, stamp.SlopeMeasure, stamp.SlopeReach, false);
+            StampFilterBinding.SetHeightFilter(_material, tile, stamp.HeightFilter, true);
+            StampFilterBinding.SetSlopeFilter(_material, stamp.SlopeFilter, _hasSteepness, stamp.SlopeReach);
             _material.SetInteger(FloatsOnWaterId, stamp.FloatsOnWater ? 1 : 0);
             HeightStampEvaluator.SetWaterFilter(_target, tile, stamp.WaterFilter, _waterFields);
             // A field source ignores the placement fields, which its own placements give.
@@ -741,27 +650,9 @@ namespace LoogaSoft.Terrain.Stamps
             stamp.GetTextureFilterWeights(tile.Terrain.terrainData.terrainLayers, _textureWeights);
             SetTextureFilter(stamp.TextureFilterEnabled, layers);
             _material.SetTexture(ClearMaskId, clearMap ? clearMap : Texture2D.blackTexture);
-            _material.SetFloat(ClearLayerId, clearLayer);
-            SetPathMasks(masks, stamp.OccludedByPaths, true);
+            SetPathMask(pathMask, stamp.OccludedByPaths);
 
-            if (blueNoise)
-            {
-                SetCellWindow(tile, stamp, cells);
-            }
-            else
-            {
-                _material.DisableKeyword(BlueNoiseKeyword);
-                _material.SetTexture(RandomTexId, GetRandomTexture());
-                _material.SetFloat(DiskStrengthId, stamp.PoissonDiskStrength);
-                _material.SetFloat(InstanceCountId, count);
-                _material.SetFloat(YCountId, rowCount);
-                _material.SetFloat(SeedId, stamp.Seed);
-                Texture2D disk = stamp.PoissonDisk;
-                disk.wrapMode = TextureWrapMode.Repeat;
-                disk.filterMode = FilterMode.Point;
-                _material.SetTexture(MainTexId, disk);
-                _material.SetVector(MainTexTexelSizeId, TexelSize(disk));
-            }
+            SetCellWindow(tile, stamp, cells);
 
             var data = new PrototypeData[prototypes.Count];
             float totalWeight = 0f;
@@ -779,10 +670,9 @@ namespace LoogaSoft.Terrain.Stamps
                 _material.SetBuffer(PrototypesId, buffer);
                 // One pass, unless the rows do not fit in a texture.
                 int passRows = rowCount <= SystemInfo.maxTextureSize ? rowCount : MaxAtlasRows;
-                for (int row = firstRow; row < endRow; row += passRows)
+                for (int row = 0; row < rowCount; row += passRows)
                 {
-                    RenderCandidateRows(tile, stamp, source, cells, row, Mathf.Min(passRows, endRow - row), rowCount,
-                        output);
+                    RenderCandidateRows(tile, stamp, cells, row, Mathf.Min(passRows, rowCount - row), output);
                     if (_readbackBytes > ReadbackBudget)
                     {
                         CompleteReadbacks(true);
@@ -796,11 +686,9 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         // Renders candidate rows of the stamp whose material values are set, and adds them to the batch.
-        private void RenderCandidateRows(in StampTile tile, LoogaObjectStamp stamp, Texture source, in CellWindow cells,
-            int firstRow, int rows, int rowCount, StampPlacements output)
+        private void RenderCandidateRows(in StampTile tile, LoogaObjectStamp stamp, in CellWindow cells, int firstRow,
+            int rows, StampPlacements output)
         {
-            // The rows of the target in the UV range of all rows. All rows give exactly (0, 1).
-            _material.SetVector(CandidateRowsId, new Vector4(firstRow / (float)rowCount, rows / (float)rowCount));
             _material.SetInteger(FirstRowId, firstRow);
             _material.SetFloat(PassRowsId, rows);
             RenderTexture positionWeight = CreateCandidateTarget(rows, "Looga Stamps Candidates Position");
@@ -812,7 +700,7 @@ namespace LoogaSoft.Terrain.Stamps
                 _renderTargets[1] = rotation.colorBuffer;
                 _renderTargets[2] = scaleIndex.colorBuffer;
                 Graphics.SetRenderTarget(_renderTargets, positionWeight.depthBuffer);
-                Graphics.Blit(source, _material, ObjectPass);
+                Graphics.Blit(null, _material, ObjectPass);
                 AddToBatch(tile, output, stamp, positionWeight, rotation, scaleIndex, rows, cells,
                     firstRow * CandidateWidth);
                 LastObjectPassCount++;
@@ -831,13 +719,8 @@ namespace LoogaSoft.Terrain.Stamps
             bool useTextureFilter = enabled && layers != null;
             _material.SetInteger(UseTextureFilterId, useTextureFilter ? 1 : 0);
             _material.SetVectorArray(TextureLayerWeightsId, _textureWeights);
-            _material.SetTexture(IndexMapId, useTextureFilter ? layers.Layers : Texture2D.blackTexture);
+            _material.SetTexture(LayerMapId, useTextureFilter ? layers.Layers : Texture2D.blackTexture);
             _material.SetTexture(WeightMapId, useTextureFilter ? layers.Weights : Texture2D.blackTexture);
-        }
-
-        private static Vector4 TexelSize(Texture texture)
-        {
-            return new Vector4(1f / texture.width, 1f / texture.height, texture.width, texture.height);
         }
 
         // The base radius of the ground fit in prefab units, or 0 when the prototype has no ground fit.
@@ -980,10 +863,9 @@ namespace LoogaSoft.Terrain.Stamps
             };
         }
 
-        // Sets the Blue Noise values of the object pass: the cell window, the tile edges, the seed and the rank map.
+        // Sets the candidate values of the object pass: the cell window, the tile edges, the seed and the rank map.
         private void SetCellWindow(in StampTile tile, LoogaObjectStamp stamp, in CellWindow cells)
         {
-            _material.EnableKeyword(BlueNoiseKeyword);
             _material.SetInteger(CellXId, cells.X);
             _material.SetInteger(CellZId, cells.Z);
             _material.SetInteger(CellsAcrossId, cells.Width);
@@ -1001,11 +883,13 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         // The world cells whose area meets the tile and the cull rectangle of the stamp. A candidate belongs to the tile
-        // whose half-open rectangle holds its position, so a cell at a tile edge is in the window of both tiles.
+        // whose half-open rectangle holds its position, so a cell at a tile edge is in the window of both tiles. Empty when the
+        // stamp places nothing.
         private static CellWindow GetCellWindow(in StampTile tile, LoogaObjectStamp stamp)
         {
+            if (stamp.Prototypes.Count == 0 || !PlacementRanks.Map) return default;
             Rect tileRect = tile.WorldRect;
-            Rect cull = stamp.GetCullRect(HeightMapping.MicroVerseParity);
+            Rect cull = stamp.GetCullRect();
             double xMin = Math.Max(tileRect.xMin, cull.xMin);
             double xMax = Math.Min(tileRect.xMax, cull.xMax);
             double zMin = Math.Max(tileRect.yMin, cull.yMin);
@@ -1024,52 +908,9 @@ namespace LoogaSoft.Terrain.Stamps
             };
         }
 
-        // Candidates of the stamp on the tile. 0 when the stamp places nothing.
-        private static int CandidateCount(in StampTile tile, LoogaObjectStamp stamp)
-        {
-            if (stamp.Prototypes.Count == 0) return 0;
-            if (stamp.Layout == CandidateLayout.BlueNoise)
-            {
-                return PlacementRanks.Map ? GetCellWindow(tile, stamp).Count : 0;
-            }
-            if (!stamp.PoissonDisk) return 0;
-            float densityScale = tile.Size.x / 1000f;
-            float density = stamp.Density;
-            return Mathf.Max(0, Mathf.RoundToInt(512 * density * density * densityScale * densityScale));
-        }
-
-        // Rows of 512 candidates. MicroVerse adds a row when the count is not a multiple of 512.
         private static int CandidateRows(int count)
         {
-            float rows = count / 512.0f;
-            int rowCount = Mathf.FloorToInt(count / 512);
-            if (rows != Mathf.FloorToInt(rows))
-            {
-                rowCount += 1;
-            }
-            return rowCount;
-        }
-
-        // The candidate rows to render. All rows when they fit in a texture. Otherwise only the rows whose candidates can
-        // lie in the cull rectangle of the stamp: the others have no weight. The candidates are a grid of sqrt(count) cells
-        // a side in row order, so a Z range of the tile is a range of rows.
-        private static void GetRowBand(in StampTile tile, LoogaObjectStamp stamp, int count, int rowCount, out int firstRow,
-            out int endRow)
-        {
-            firstRow = 0;
-            endRow = rowCount;
-            // A Blue Noise window holds only the cells in the cull rectangle.
-            if (rowCount <= SystemInfo.maxTextureSize || stamp.Layout == CandidateLayout.BlueNoise) return;
-            Rect tileRect = tile.WorldRect;
-            Rect cull = stamp.GetCullRect(HeightMapping.MicroVerseParity);
-            double cells = Math.Sqrt(count);
-            double cellsPerMetre = Math.Floor(cells) / tileRect.height;
-            double firstCell = Math.Floor((Math.Max(cull.yMin, tileRect.yMin) - tileRect.yMin) * cellsPerMetre) -
-                BandMarginCells;
-            double endCell = Math.Ceiling((Math.Min(cull.yMax, tileRect.yMax) - tileRect.yMin) * cellsPerMetre) +
-                BandMarginCells;
-            firstRow = (int)Math.Max(0.0, Math.Floor(firstCell * cells / CandidateWidth));
-            endRow = (int)Math.Min(rowCount, Math.Ceiling(endCell * cells / CandidateWidth));
+            return (count + CandidateWidth - 1) / CandidateWidth;
         }
 
         // Candidate rows of the object stamps on the tile, for the atlas size.
@@ -1080,11 +921,9 @@ namespace LoogaSoft.Terrain.Stamps
             foreach (LoogaPlacementModifier modifier in modifiers)
             {
                 if (modifier is LoogaObjectStamp stamp &&
-                    StampMapping.Touches(modifier.GetCullRect(HeightMapping.MicroVerseParity), tileRect))
+                    StampMapping.Touches(modifier.GetCullRect(), tileRect))
                 {
-                    int count = CandidateCount(tile, stamp);
-                    GetRowBand(tile, stamp, count, CandidateRows(count), out int firstRow, out int endRow);
-                    rows += Mathf.Max(0, endRow - firstRow);
+                    rows += CandidateRows(GetCellWindow(tile, stamp).Count);
                 }
             }
             return rows;
@@ -1097,40 +936,18 @@ namespace LoogaSoft.Terrain.Stamps
             target.name = name;
             return target;
         }
-
-        // MicroVerse random values: Unity.Mathematics.Random with state 71, one float4 for each texel, as halves.
-        private Texture2D GetRandomTexture()
-        {
-            if (_randomTexture) return _randomTexture;
-            _randomTexture = new Texture2D(64, 64, TextureFormat.RGBAHalf, false, true)
-            {
-                name = "Looga Stamps Placement Random",
-                filterMode = FilterMode.Point,
-                wrapMode = TextureWrapMode.Repeat,
-                hideFlags = HideFlags.HideAndDontSave
-            };
-            NativeArray<Unity.Mathematics.half4> data = _randomTexture.GetRawTextureData<Unity.Mathematics.half4>();
-            var random = new Unity.Mathematics.Random(71);
-            for (int i = 0; i < data.Length; i++)
-            {
-                data[i] = (Unity.Mathematics.half4)random.NextFloat4(0f, 1f);
-            }
-            _randomTexture.Apply(false, false);
-            return _randomTexture;
-        }
         #endregion
 
         #region Detail stamps
         // Renders one detail stamp at the detail resolution and keeps the larger value of each texel of its layer. The
         // terrains use coverage mode, so the prototype density does not change the values.
         private void RenderDetails(in StampTile tile, LoogaDetailStamp stamp, TextureStampEvaluator.TileLayers layers,
-            RenderTexture clearMap, int clearLayer, PathMasks masks, Dictionary<int, RenderTexture> detailLayers)
+            RenderTexture clearMap, RenderTexture pathMask,
+            Dictionary<int, RenderTexture> detailLayers)
         {
             TerrainData data = tile.Terrain.terrainData;
             if (stamp.DetailLayer >= data.detailPrototypes.Length) return;
-            _material.SetMatrix(TileToStampId, StampMapping.TileToStampSplat(tile, stamp.transform));
-            _material.SetFloat(WeightId, stamp.Weight);
-            _material.SetInteger(ClampFalloffTextureId, stamp.ClampFalloffTexture ? 1 : 0);
+            StampFilterBinding.SetStamp(_material, tile, stamp.transform, stamp.Weight, stamp.ClampFalloffTexture);
             HeightStampEvaluator.SetFalloff(_target, tile, stamp.Falloff, _distanceFields, _waterFields,
                 LoogaStampTextureSource.FalloffTextureOf(stamp, stamp.Falloff));
             SetNoise(WeightNoiseIds, stamp.WeightNoise,
@@ -1138,17 +955,19 @@ namespace LoogaSoft.Terrain.Stamps
             SetNoise(Weight2NoiseIds, stamp.Weight2Noise,
                 LoogaStampTextureSource.WeightNoiseTextureOf(stamp, stamp.Weight2Noise, true));
             _material.SetInteger(Weight2NoiseOperationId, (int)stamp.Weight2Noise.Operation);
-            SetHeightFilter(tile, stamp.HeightFilter);
-            SetSlopeFilter(stamp.SlopeFilter, stamp.SlopeMeasure, stamp.SlopeReach, stamp.SlopeReachFade);
+            StampFilterBinding.SetHeightFilter(_material, tile, stamp.HeightFilter, true);
+            StampFilterBinding.SetSlopeFilter(_material, stamp.SlopeFilter, _hasSteepness, stamp.SlopeReach,
+                stamp.SlopeReachFade);
             HeightStampEvaluator.SetWaterFilter(_target, tile, stamp.WaterFilter, _waterFields);
             TerrainFieldMaps.SetFilters(_material, stamp.FieldFilter, stamp.FieldFilter2, _tileFields, _placementFields);
             stamp.GetTextureFilterWeights(data.terrainLayers, _textureWeights);
             SetTextureFilter(stamp.TextureFilterEnabled, layers);
             _material.SetTexture(ClearMaskId, clearMap ? clearMap : Texture2D.blackTexture);
-            _material.SetFloat(ClearLayerId, clearLayer);
-            SetPathMasks(masks, stamp.OccludedByPaths, false);
+            SetPathMask(pathMask, stamp.OccludedByPaths);
             _material.SetVector(WeightRangeId, stamp.WeightRange);
 
+            float step = 1f / data.detailResolution;
+            StampFilterBinding.SetSampleStep(_material, step, step);
             RenderTexture result = CreateDetailLayer(data.detailResolution);
             Graphics.Blit(null, result, _material, DetailPass);
             LastDetailPassCount++;
@@ -1239,30 +1058,6 @@ namespace LoogaSoft.Terrain.Stamps
             _material.SetTexture(ids[3], texture ? noiseTexture : Texture2D.grayTexture);
             _material.SetVector(ids[4], noise != null ? noise.TextureScaleOffset : new Vector4(1f, 1f, 0f, 0f));
             _material.SetVector(ids[5], ChannelMasks[noise != null ? noise.TextureChannel : 0]);
-        }
-
-        private void SetHeightFilter(in StampTile tile, StampRangeFilter filter)
-        {
-            _material.SetInteger(UseHeightFilterId, filter.Enabled ? 1 : 0);
-            _material.SetVector(HeightFilterRangeId, filter.Range / tile.RealHeight);
-            _material.SetVector(HeightFilterSmoothnessId, filter.Smoothness / tile.RealHeight);
-            _material.SetFloat(HeightFilterWeightId, filter.Weight);
-            _material.SetInteger(HeightFilterNoiseTypeId, (int)filter.Noise.Type);
-            _material.SetVector(HeightFilterNoiseParamsId, filter.Noise.Parameters);
-        }
-
-        private void SetSlopeFilter(StampRangeFilter filter, SlopeMeasure measure, float reach, bool reachFade)
-        {
-            bool enabled = filter != null && filter.Enabled;
-            _material.SetInteger(SlopeFilterMeasureId, enabled ? (int)measure : 0);
-            _material.SetFloat(SlopeFilterReachId, enabled && measure == SlopeMeasure.Steepness ? reach : 0f);
-            _material.SetInteger(SlopeFilterReachFadeId, reachFade ? 1 : 0);
-            _material.SetInteger(UseSlopeFilterId, enabled ? 1 : 0);
-            _material.SetVector(SlopeFilterRangeId, enabled ? filter.Range * Mathf.Deg2Rad : Vector2.zero);
-            _material.SetVector(SlopeFilterSmoothnessId, enabled ? filter.Smoothness * Mathf.Deg2Rad : Vector2.zero);
-            _material.SetFloat(SlopeFilterWeightId, enabled ? filter.Weight : 0f);
-            _material.SetInteger(SlopeFilterNoiseTypeId, enabled ? (int)filter.Noise.Type : 0);
-            _material.SetVector(SlopeFilterNoiseParamsId, enabled ? filter.Noise.Parameters : Vector4.zero);
         }
         #endregion
 
@@ -1508,10 +1303,9 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        // Like the MicroVerse unpack: position = half UV and height x terrain size + terrain position. The Blue Noise layout
-        // writes the position in the cell instead of the UV: x, z = (cell + fraction) x cell size. A half height alone
-        // has steps of up to 1 / 2048 of the terrain height and rounds down: 24 cm at 400 m on a 2 km terrain, so small
-        // plants sank into the ground. The height is a multiple of 1 / HeightSteps, and the weight is 1 + the rest.
+        // x, z = (cell + fraction) x cell size. y = height x terrain height + terrain position. A half height alone has steps
+        // of up to 1 / 2048 of the terrain height and rounds down: 24 cm at 400 m on a 2 km terrain, so small plants sank
+        // into the ground. The height is a multiple of 1 / HeightSteps, and the weight is 1 + the rest.
         private static void Unpack(ObjectReadback readback, in StampRows rows, in StampTile tile,
             StampPlacements output)
         {
@@ -1520,8 +1314,8 @@ namespace LoogaSoft.Terrain.Stamps
             NativeArray<ushort> position = readback.PositionWeight.GetSubArray(start, length);
             NativeArray<ushort> rotation = readback.Rotation.GetSubArray(start, length);
             NativeArray<ushort> scale = readback.ScaleIndex.GetSubArray(start, length);
-            Vector3 size = tile.Size;
-            Vector3 origin = tile.Position;
+            float height = tile.Size.y;
+            CellWindow cells = rows.Cells;
             using var candidates = new NativeList<int>(Allocator.TempJob);
             using var rejected = new NativeReference<int>(Allocator.TempJob);
             new FindCandidatesJob
@@ -1536,18 +1330,14 @@ namespace LoogaSoft.Terrain.Stamps
             foreach (int i in candidates)
             {
                 int index = (int)Mathf.HalfToFloat(scale[i + 3]);
-                var world = new Vector3(Mathf.HalfToFloat(position[i]) * size.x,
-                    Mathf.HalfToFloat(position[i + 1]) * size.y, Mathf.HalfToFloat(position[i + 2]) * size.z) + origin;
-                CellWindow cells = rows.Cells;
-                if (cells.Width > 0)
-                {
-                    int candidate = rows.FirstIndex + i / 4;
-                    int cellX = cells.X + candidate % cells.Width;
-                    int cellZ = cells.Z + candidate / cells.Width;
-                    world.x = (float)((cellX + (double)Mathf.HalfToFloat(position[i])) * cells.CellSize);
-                    world.z = (float)((cellZ + (double)Mathf.HalfToFloat(position[i + 2])) * cells.CellSize);
-                }
-                world.y += (Mathf.HalfToFloat(position[i + 3]) - 1f) / HeightSteps * size.y;
+                int candidate = rows.FirstIndex + i / 4;
+                int cellX = cells.X + candidate % cells.Width;
+                int cellZ = cells.Z + candidate / cells.Width;
+                float share = Mathf.HalfToFloat(position[i + 1]) +
+                    (Mathf.HalfToFloat(position[i + 3]) - 1f) / HeightSteps;
+                var world = new Vector3((float)((cellX + (double)Mathf.HalfToFloat(position[i])) * cells.CellSize),
+                    share * height + tile.Position.y,
+                    (float)((cellZ + (double)Mathf.HalfToFloat(position[i + 2])) * cells.CellSize));
                 var turn = new Quaternion(Mathf.HalfToFloat(rotation[i]), Mathf.HalfToFloat(rotation[i + 1]),
                     Mathf.HalfToFloat(rotation[i + 2]), Mathf.HalfToFloat(rotation[i + 3]));
                 var objectScale = new Vector3(Mathf.HalfToFloat(scale[i]), Mathf.HalfToFloat(scale[i + 1]),

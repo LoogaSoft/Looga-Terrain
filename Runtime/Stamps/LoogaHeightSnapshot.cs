@@ -26,13 +26,13 @@ namespace LoogaSoft.Terrain.Stamps
         /// A snapshot changes heights only through its limits, so its rectangle is the union of their rectangles.
         /// Without limits it is the snapshot position.
         /// </summary>
-        internal override Rect GetCullRect(HeightMapping mapping)
+        internal override Rect GetCullRect()
         {
             GetLimits(_limits);
             Rect? all = null;
             foreach (LoogaSnapshotLimit limit in _limits)
             {
-                Rect rect = limit.GetCullRect(mapping);
+                Rect rect = limit.GetCullRect();
                 all = all.HasValue ? Rect.MinMaxRect(Mathf.Min(all.Value.xMin, rect.xMin),
                     Mathf.Min(all.Value.yMin, rect.yMin), Mathf.Max(all.Value.xMax, rect.xMax),
                     Mathf.Max(all.Value.yMax, rect.yMax)) : rect;

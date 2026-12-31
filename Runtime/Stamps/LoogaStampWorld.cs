@@ -48,29 +48,12 @@ namespace LoogaSoft.Terrain.Stamps
         [Tooltip("Terrains that this stamp set owns. Their heightmaps are replaced on a rebuild.")]
         [SerializeField] private UnityEngine.Terrain[] _terrains = Array.Empty<UnityEngine.Terrain>();
 
-        [Header("Evaluation")]
-        [Tooltip("MicroVerse Parity reproduces MicroVerse 1.7 heights. World Aligned samples at true positions.")]
-        [SerializeField] private HeightMapping _mapping = HeightMapping.MicroVerseParity;
-        [Tooltip("Extra samples around each tile, for filters that read neighbor heights. World Aligned only.")]
-        [SerializeField, Range(0, 64)] private int _halo = 32;
+        // Turned off only by scripts, for example for a long job.
+        [SerializeField, HideInInspector] private bool _updateInEditor = true;
+        // Holds the object stamp placements. The world creates it as a child on the first write.
+        [SerializeField, HideInInspector] private InstanceSet _placementSet;
 
-        [Header("Editor")]
-        [Tooltip("Update the terrains in the editor when a stamp, spline or painted area changes.")]
-        [SerializeField] private bool _updateInEditor;
-        [Tooltip("GPU memory for cached spline distance fields, in MB.")]
-        [SerializeField, Min(64)] private int _distanceFieldBudget = 1024;
-        [Tooltip("GPU memory for cached water fields, in MB.")]
-        [SerializeField, Min(64)] private int _waterFieldBudget = 512;
-
-        [Header("Integrations")]
-        [Tooltip("Optional asset that an integration keeps in the terrain layer order of this world, for example a " +
-                 "MicroSplat texture array config. The world does not read it.")]
-        [SerializeField] private UnityEngine.Object _layerSyncTarget;
-
-        [Header("Placement")]
-        [Tooltip("Holds the object stamp placements. The world creates it as a child on the first write. Detail " +
-                 "stamps write the terrain detail layers.")]
-        [SerializeField] private InstanceSet _placementSet;
+        [Header("Colliders")]
         [Tooltip("Optional area for collider copies. Object placements outside the area and its margin get no " +
                  "colliders, for example placements far from the playable area. Empty gives all placements colliders. " +
                  "A change applies at the next placement write.")]
@@ -130,10 +113,17 @@ namespace LoogaSoft.Terrain.Stamps
         private Rect _requestedRegion;
 
         public IReadOnlyList<UnityEngine.Terrain> Terrains => _terrains;
-        public HeightMapping Mapping => _mapping;
-        public int Halo => _halo;
+        /// <summary>True when the terrains update in the editor when a stamp, spline or painted area changes.</summary>
         public bool UpdateInEditor => _updateInEditor;
-        public UnityEngine.Object LayerSyncTarget => _layerSyncTarget;
+
+        /// <summary>
+        /// GPU memory for the cached spline distance fields of a world, in MB. In the editor it is a setting of the user
+        /// (Preferences > LoogaSoft > Stamps).
+        /// </summary>
+        public static int DistanceFieldBudget { get; set; } = 256;
+
+        /// <summary>GPU memory for the cached water fields of a world, in MB. See <see cref="DistanceFieldBudget"/>.</summary>
+        public static int WaterFieldBudget { get; set; } = 128;
 
         /// <summary>True while changes wait for a region update. The editor updater sets it.</summary>
         /// <remarks>
@@ -449,10 +439,10 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 if (source.TryGetComponent(out LoogaTextureModifier texture) && texture.enabled &&
                     LoogaStampTextureSource.LacksTexture(texture) &&
-                    TouchesAny(texture.GetCullRect(HeightMapping.MicroVerseParity), tiles)) return texture;
+                    TouchesAny(texture.GetCullRect(), tiles)) return texture;
                 if (source.TryGetComponent(out LoogaPlacementModifier placement) && placement.enabled &&
                     LoogaStampTextureSource.LacksTexture(placement) &&
-                    TouchesAny(placement.GetCullRect(HeightMapping.MicroVerseParity), tiles)) return placement;
+                    TouchesAny(placement.GetCullRect(), tiles)) return placement;
             }
             return null;
         }
@@ -726,6 +716,7 @@ namespace LoogaSoft.Terrain.Stamps
             ReleaseResources();
         }
 
+        /// <summary>Turns the live updates in the editor on or off. The scene keeps the value.</summary>
         public void SetUpdateInEditor(bool update)
         {
             _updateInEditor = update;
@@ -734,7 +725,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>
         /// Requests an update of heights, textures and placements in a world XZ rectangle, or of all terrains when the
         /// region is null. Tools use it after changes that the editor updater does not compare. The editor updater runs
-        /// the update in its next tick when Update In Editor is on.
+        /// the update in its next tick when <see cref="UpdateInEditor"/> is on.
         /// </summary>
         public void RequestUpdate(Rect? region = null)
         {
@@ -765,11 +756,6 @@ namespace LoogaSoft.Terrain.Stamps
             return requested;
         }
 
-        public void SetLayerSyncTarget(UnityEngine.Object target)
-        {
-            _layerSyncTarget = target;
-        }
-
         /// <summary>
         /// Uses an existing instance set for the placements, for example the set of an earlier placement system. The next
         /// placement write replaces the entries of other owners in it.
@@ -789,6 +775,70 @@ namespace LoogaSoft.Terrain.Stamps
             modifiers.RemoveAll(modifier => !modifier.enabled || LoogaStampTextureSource.Waits(modifier) ||
                 modifier is LoogaNeighbourhoodStamp { IsReady: false });
         }
+
+        #region Data upgrade
+        // True after the stamps of this world were checked for data of an older version.
+        [NonSerialized] private bool _stampDataChecked;
+
+        /// <summary>
+        /// Converts stamps that an older version saved, one time after a load in the editor: slope limits to true angles, the
+        /// tree clear of a path clear to its object clear, and the distance of a spline area to the distance that it really
+        /// had. The scene must be saved to keep the result.
+        /// </summary>
+        internal void UpgradeStampData()
+        {
+#if UNITY_EDITOR
+            if (_stampDataChecked || Application.isPlaying) return;
+            _stampDataChecked = true;
+            StampUpgrade upgrade = CreateStampUpgrade();
+            var changed = new List<Component>();
+            foreach (LoogaTextureModifier modifier in GetComponentsInChildren<LoogaTextureModifier>(true))
+            {
+                if (modifier.UpgradeData(upgrade)) changed.Add(modifier);
+            }
+            foreach (LoogaPlacementModifier modifier in GetComponentsInChildren<LoogaPlacementModifier>(true))
+            {
+                if (modifier.UpgradeData(upgrade)) changed.Add(modifier);
+            }
+            foreach (LoogaPathClear clear in GetComponentsInChildren<LoogaPathClear>(true))
+            {
+                if (clear.UpgradeData()) changed.Add(clear);
+            }
+            foreach (LoogaSplineArea area in GetComponentsInChildren<LoogaSplineArea>(true))
+            {
+                if (area.UpgradeData()) changed.Add(area);
+            }
+            if (changed.Count == 0) return;
+            foreach (Component component in changed)
+            {
+                UnityEditor.EditorUtility.SetDirty(component);
+                UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(component);
+            }
+            Debug.Log("Looga Stamps: converted " + changed.Count + " stamps of '" + name + "' from an older version. Save " +
+                "the scene to keep the result.", this);
+#endif
+        }
+
+#if UNITY_EDITOR
+        // Old slope values depended on the terrain size and height. The most common size of the world stands for all.
+        private StampUpgrade CreateStampUpgrade()
+        {
+            var counts = new Dictionary<Vector2, int>();
+            Vector2 common = new Vector2(1000f, 4000f);
+            int most = 0;
+            foreach (StampTile tile in GetTiles(null))
+            {
+                var size = new Vector2(tile.Size.x, tile.RealHeight);
+                counts.TryGetValue(size, out int count);
+                counts[size] = ++count;
+                if (count <= most) continue;
+                most = count;
+                common = size;
+            }
+            return new StampUpgrade(common.x, common.y);
+        }
+#endif
+        #endregion
 
         #region Evaluation
         /// <summary>
@@ -1337,8 +1387,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             using StampSections.Scope section = StampSections.Measure(StampSection.HeightEvaluation);
             _evaluator ??= new HeightStampEvaluator();
-            _evaluator.DistanceFields.CacheBudget = (long)_distanceFieldBudget * 1024 * 1024;
-            _evaluator.WaterFields.CacheBudget = (long)_waterFieldBudget * 1024 * 1024;
+            SetFieldBudgets();
             bool final = modifiers == null;
             if (modifiers == null)
             {
@@ -1356,7 +1405,7 @@ namespace LoogaSoft.Terrain.Stamps
                 {
                     foreach (int i in NextSweep(tiles.Count))
                     {
-                        _evaluator.EvaluateTile(tiles[i], modifiers, _mapping, _halo, outputs[i]);
+                        _evaluator.EvaluateTile(tiles[i], modifiers, outputs[i]);
                     }
                 }
             }
@@ -1794,10 +1843,10 @@ namespace LoogaSoft.Terrain.Stamps
         }
         #endregion
 
-        // A neighbourhood stamp reads the heights of the neighbour tiles, so it splits the stack into segments. Every
-        // needed tile runs a segment and stores the border ring of its state. The stamp of a tile then reads its own
-        // state and the rings of its neighbours. A neighbour that is not written and has a stored ring needs no
-        // evaluation. Other neighbours run only the segments that their neighbours need.
+        // A neighbourhood stamp reads the heights of the neighbour tiles, so it splits the stack into segments. After a
+        // segment, a tile stores the border ring of its state. The stamp of a tile then reads its own state and the rings
+        // of its neighbours. A neighbour that is not written and has a stored ring needs no evaluation. Other neighbours
+        // run only the segments that their neighbours need.
         private void EvaluateWithBarriers(List<StampTile> tiles, RenderTexture[] outputs,
             List<LoogaHeightModifier> modifiers)
         {
@@ -1831,7 +1880,7 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 needed[k] = new HashSet<UnityEngine.Terrain>(needed[k + 1]);
                 if (!barriers[k].ReadsNeighbours) continue;
-                Rect cull = _evaluator.AreaOf(barriers[k], _mapping);
+                Rect cull = _evaluator.AreaOf(barriers[k]);
                 foreach (UnityEngine.Terrain terrain in needed[k + 1])
                 {
                     Rect tileRect = all[terrain].WorldRect;
@@ -1842,86 +1891,143 @@ namespace LoogaSoft.Terrain.Stamps
                     {
                         if (!neighbour || needed[k].Contains(neighbour)) continue;
                         if (!StampMapping.Touches(all[neighbour].WorldRect, read)) continue;
-                        if (_evaluator.HasNeighbourhoodRing(all[neighbour], barriers[k], _mapping, _halo)) continue;
+                        if (_evaluator.HasNeighbourhoodRing(all[neighbour], barriers[k])) continue;
                         needed[k].Add(neighbour);
                     }
                 }
             }
 
-            var states = new Dictionary<UnityEngine.Terrain, RenderTexture>();
-            var owned = new List<RenderTexture>();
-            try
+            // The modifiers after each segment. A snapshot limit there can read a snapshot of an earlier segment.
+            var laterModifiers = new List<LoogaHeightModifier>[segments.Count];
+            laterModifiers[^1] = new List<LoogaHeightModifier>();
+            for (int k = segments.Count - 2; k >= 0; k--)
             {
-                for (int i = 0; i < tiles.Count; i++)
-                {
-                    states[tiles[i].Terrain] = _mapping == HeightMapping.MicroVerseParity ? outputs[i] : null;
-                }
-                foreach (UnityEngine.Terrain terrain in needed[0])
-                {
-                    if (states.TryGetValue(terrain, out RenderTexture existing) && existing) continue;
-                    RenderTexture state = HeightStampEvaluator.CreateState(all[terrain], _mapping, _halo);
-                    owned.Add(state);
-                    states[terrain] = state;
-                }
+                laterModifiers[k] = new List<LoogaHeightModifier>(segments[k + 1]);
+                laterModifiers[k].AddRange(laterModifiers[k + 1]);
+            }
 
-                // The modifiers after each segment. A snapshot limit there can read a snapshot of an earlier segment.
-                var laterModifiers = new List<LoogaHeightModifier>[segments.Count];
-                laterModifiers[^1] = new List<LoogaHeightModifier>();
-                for (int k = segments.Count - 2; k >= 0; k--)
-                {
-                    laterModifiers[k] = new List<LoogaHeightModifier>(segments[k + 1]);
-                    laterModifiers[k].AddRange(laterModifiers[k + 1]);
-                }
+            var written = new Dictionary<UnityEngine.Terrain, RenderTexture>();
+            for (int i = 0; i < tiles.Count; i++)
+            {
+                written[tiles[i].Terrain] = outputs[i];
+            }
+            using var states = new HeightStatePool();
+            // The number of segments that each tile has run.
+            var progress = new Dictionary<UnityEngine.Terrain, int>();
+            foreach (int i in NextSweep(tiles.Count))
+            {
+                RunSegments(tiles[i].Terrain, segments.Count - 1);
+            }
+            PeakHeightStates = states.Peak;
 
-                var segmentTiles = new List<UnityEngine.Terrain>();
-                for (int k = 0; k < segments.Count; k++)
+            // Runs the segments of a tile up to a segment and stores its ring there. Before the tile applies a
+            // neighbourhood stamp, the neighbours that it reads run up to that stamp. So a tile finishes early and gives
+            // its state back, and only the tiles around the current one hold a state (16 MB for a tile of 2049).
+            void RunSegments(UnityEngine.Terrain terrain, int last)
+            {
+                StampTile tile = all[terrain];
+                progress.TryGetValue(terrain, out int k);
+                for (; k <= last; k++)
                 {
-                    segmentTiles.Clear();
-                    foreach (UnityEngine.Terrain terrain in _terrains)
+                    if (k > 0)
                     {
-                        if (terrain && needed[k].Contains(terrain)) segmentTiles.Add(terrain);
+                        ApplyBarrier(tile, k - 1);
                     }
-                    foreach (int i in NextSweep(segmentTiles.Count))
+                    RenderTexture state = states.Get(tile);
+                    _evaluator.EvaluateSegment(tile, segments[k], laterModifiers[k], state, k == 0);
+                    progress[terrain] = k + 1;
+                    bool ends = k == segments.Count - 1;
+                    if (!ends && barriers[k].ReadsNeighbours &&
+                        StampMapping.Touches(tile.WorldRect, Grow(_evaluator.AreaOf(barriers[k]), barriers[k].Reach)))
                     {
-                        UnityEngine.Terrain terrain = segmentTiles[i];
-                        _evaluator.EvaluateSegment(all[terrain], segments[k], laterModifiers[k], _mapping, _halo,
-                            states[terrain], k == 0);
+                        _evaluator.StoreNeighbourhoodRing(tile, barriers[k], state);
                     }
-                    if (k == barriers.Count) break;
-
-                    LoogaNeighbourhoodStamp barrier = barriers[k];
-                    Rect cull = _evaluator.AreaOf(barrier, _mapping);
-                    Rect reach = Grow(cull, barrier.Reach);
-                    // All rings of the segment are stored before the stamp changes a state.
-                    foreach (UnityEngine.Terrain terrain in needed[k])
+                    if (ends)
                     {
-                        if (!barrier.ReadsNeighbours) break;
-                        if (!StampMapping.Touches(all[terrain].WorldRect, reach)) continue;
-                        _evaluator.StoreNeighbourhoodRing(all[terrain], barrier, _mapping, _halo, states[terrain]);
+                        _evaluator.WriteState(tile, state, written[terrain]);
                     }
-                    foreach (UnityEngine.Terrain terrain in needed[k + 1])
+                    if (ends || !needed[k + 1].Contains(terrain))
                     {
-                        if (!StampMapping.Touches(all[terrain].WorldRect, cull)) continue;
-                        GetNeighbours(terrain, all, neighbours);
-                        _evaluator.ApplyNeighbourhood(all[terrain], barrier, _mapping, _halo, states[terrain], neighbours);
-                    }
-                }
-
-                if (_mapping != HeightMapping.MicroVerseParity)
-                {
-                    for (int i = 0; i < tiles.Count; i++)
-                    {
-                        _evaluator.WriteState(tiles[i], _mapping, _halo, states[tiles[i].Terrain], outputs[i]);
+                        states.Return(terrain);
                     }
                 }
             }
-            finally
+
+            void ApplyBarrier(in StampTile tile, int k)
             {
-                foreach (RenderTexture state in owned)
+                LoogaNeighbourhoodStamp barrier = barriers[k];
+                Rect cull = _evaluator.AreaOf(barrier);
+                if (!StampMapping.Touches(tile.WorldRect, cull)) return;
+                var around = new UnityEngine.Terrain[9];
+                GetNeighbours(tile.Terrain, all, around);
+                if (barrier.ReadsNeighbours)
+                {
+                    Rect read = Grow(StampMapping.Intersect(tile.WorldRect, cull), barrier.Reach);
+                    foreach (UnityEngine.Terrain neighbour in around)
+                    {
+                        if (!neighbour || neighbour == tile.Terrain || !needed[k].Contains(neighbour)) continue;
+                        if (StampMapping.Touches(all[neighbour].WorldRect, read)) RunSegments(neighbour, k);
+                    }
+                }
+                _evaluator.ApplyNeighbourhood(tile, barrier, states.Get(tile), around);
+            }
+        }
+
+        /// <summary>
+        /// The most height states that one evaluation with neighbourhood stamps held at a time. Memory checks read it.
+        /// </summary>
+        internal static int PeakHeightStates { get; private set; }
+
+        // The evaluation states of the tiles that have started and not finished. A finished tile gives its texture to the
+        // next tile of the same size.
+        private sealed class HeightStatePool : IDisposable
+        {
+            private readonly Dictionary<UnityEngine.Terrain, RenderTexture> _used = new();
+            private readonly List<RenderTexture> _free = new();
+
+            internal int Peak { get; private set; }
+
+            internal RenderTexture Get(in StampTile tile)
+            {
+                if (_used.TryGetValue(tile.Terrain, out RenderTexture state)) return state;
+                int size = tile.Resolution;
+                int index = _free.FindIndex(free => free.width == size);
+                if (index >= 0)
+                {
+                    state = _free[index];
+                    _free.RemoveAt(index);
+                }
+                else
+                {
+                    // A state of another size is of no use now, and it would only hold memory.
+                    ReleaseFree();
+                    state = HeightStampEvaluator.CreateState(tile);
+                }
+                _used.Add(tile.Terrain, state);
+                Peak = Mathf.Max(Peak, _used.Count);
+                return state;
+            }
+
+            internal void Return(UnityEngine.Terrain terrain)
+            {
+                if (_used.Remove(terrain, out RenderTexture state)) _free.Add(state);
+            }
+
+            public void Dispose()
+            {
+                _free.AddRange(_used.Values);
+                _used.Clear();
+                ReleaseFree();
+            }
+
+            private void ReleaseFree()
+            {
+                foreach (RenderTexture state in _free)
                 {
                     state.Release();
                     DestroyImmediate(state);
                 }
+                _free.Clear();
             }
         }
 
@@ -1965,7 +2071,7 @@ namespace LoogaSoft.Terrain.Stamps
             foreach (LoogaHeightModifier modifier in modifiers)
             {
                 if (modifier is not LoogaNeighbourhoodStamp stamp) continue;
-                if (StampMapping.Touches(Grow(stamp.GetCullRect(_mapping), stamp.Reach), region))
+                if (StampMapping.Touches(Grow(stamp.GetCullRect(), stamp.Reach), region))
                 {
                     reach = Mathf.Max(reach, stamp.Reach);
                 }
@@ -2024,14 +2130,15 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Gets the active texture modifiers in hierarchy order.</summary>
         public void GetTextureModifiers(List<LoogaTextureModifier> modifiers)
         {
+            UpgradeStampData();
             GetComponentsInChildren(false, modifiers);
             // A stamp that waits for the falloff texture of its texture source would paint its whole box.
             modifiers.RemoveAll(modifier => !modifier.enabled || LoogaStampTextureSource.Waits(modifier));
         }
 
         /// <summary>
-        /// Gets the terrain layers that the texture modifiers use, also disabled ones, sorted by name. This is the layer
-        /// list that MicroVerse assigns to its terrains.
+        /// Gets the terrain layers that the texture modifiers use, also disabled ones, sorted by name. <see cref="SyncTerrainLayers"/>
+        /// gives this list to the terrains.
         /// </summary>
         public List<TerrainLayer> GetTerrainLayers()
         {
@@ -2049,8 +2156,8 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>
-        /// Gives each owned terrain the layer list of <see cref="GetTerrainLayers"/> when its list differs, like
-        /// MicroVerse. Rebuild the textures after a change.
+        /// Gives each owned terrain the layer list of <see cref="GetTerrainLayers"/> when its list differs.
+        /// Rebuild the textures after a change.
         /// </summary>
         /// <returns>The number of terrains that changed.</returns>
         public int SyncTerrainLayers()
@@ -2138,7 +2245,7 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 modifiers.RemoveAll(modifier => !include(modifier));
             }
-            HeightSampling heights = CreateHeightSampling(tiles, out int normalResolution);
+            HeightSampling heights = CreateHeightSampling(tiles);
             var layers = new List<TextureStampEvaluator.TileLayers>(new TextureStampEvaluator.TileLayers[tiles.Count]);
             PlacementFieldSources fieldSources = null;
             try
@@ -2148,8 +2255,8 @@ namespace LoogaSoft.Terrain.Stamps
                 foreach (int i in NextSweep(tiles.Count))
                 {
                     Texture placementFields = StoredPlacementFields(tiles[i], modifiers, ref fieldSources);
-                    layers[i] = _textureEvaluator.EvaluateTile(tiles[i], modifiers, heights.Get, normalResolution,
-                        _fieldMaps, placementFields);
+                    layers[i] = _textureEvaluator.EvaluateTile(tiles[i], modifiers, heights.Get, _fieldMaps,
+                        placementFields);
                     if (!placementFields)
                     {
                         layers[i].KeepRawBorders();
@@ -2188,7 +2295,7 @@ namespace LoogaSoft.Terrain.Stamps
             foreach (LoogaTextureModifier modifier in modifiers)
             {
                 needed |= modifier is LoogaTextureStamp { ReadsPlacementFields: true } &&
-                    StampMapping.Touches(modifier.GetCullRect(HeightMapping.MicroVerseParity), tile.WorldRect);
+                    StampMapping.Touches(modifier.GetCullRect(), tile.WorldRect);
             }
             if (!needed) return null;
             sources ??= CreateFieldSources(new List<StampTile>());
@@ -2198,39 +2305,36 @@ namespace LoogaSoft.Terrain.Stamps
             return fields;
         }
 
+        private void SetFieldBudgets()
+        {
+            _evaluator.DistanceFields.CacheBudget = (long)DistanceFieldBudget * 1024 * 1024;
+            _evaluator.WaterFields.CacheBudget = (long)WaterFieldBudget * 1024 * 1024;
+        }
+
         private void CreateTextureEvaluator()
         {
             _evaluator ??= new HeightStampEvaluator();
-            _evaluator.DistanceFields.CacheBudget = (long)_distanceFieldBudget * 1024 * 1024;
-            _evaluator.WaterFields.CacheBudget = (long)_waterFieldBudget * 1024 * 1024;
+            SetFieldBudgets();
             _textureEvaluator ??= new TextureStampEvaluator(_evaluator.DistanceFields, _evaluator.WaterFields);
             _fieldMaps ??= new TerrainFieldMaps();
         }
 
-        // Height sampling for the terrains of the world. MicroVerse makes the normal map of every tile at the heightmap
-        // resolution of its first terrain.
+        // Height sampling for the terrains of the world.
         // The heights of the tiles and their neighbours are ready before the evaluation, because a height evaluation changes
         // the shared buffers of a running texture or placement evaluation.
-        private HeightSampling CreateHeightSampling(IReadOnlyList<StampTile> tiles, out int normalResolution)
+        private HeightSampling CreateHeightSampling(IReadOnlyList<StampTile> tiles)
         {
             PrepareBaseHeights(tiles);
             var world = new HashSet<UnityEngine.Terrain>();
-            normalResolution = 0;
             foreach (UnityEngine.Terrain terrain in _terrains)
             {
-                if (!terrain || !terrain.terrainData) continue;
-                if (world.Count == 0)
-                {
-                    normalResolution = terrain.terrainData.heightmapResolution;
-                }
-                world.Add(terrain);
+                if (terrain && terrain.terrainData) world.Add(terrain);
             }
             return new HeightSampling(this, world);
         }
 
         /// <summary>
-        /// Gives the texture filters the terrain heights with anisoLevel 0, like the height textures of MicroVerse, for
-        /// the time of one evaluation. The terrain heightmap textures have anisoLevel 1, and forced anisotropic
+        /// Gives the texture filters the terrain heights with anisoLevel 0 for the time of one evaluation. The terrain heightmap textures have anisoLevel 1, and forced anisotropic
         /// filtering changes the samples, also with explicit levels and inline samplers. Restores the levels on
         /// dispose.
         /// </summary>
@@ -2282,7 +2386,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         /// <summary>
         /// Evaluates all texture modifiers and writes the alphamaps into the terrains on the GPU. The CPU copies of the
-        /// alphamaps synchronize later (on save or on request), like MicroVerse. The world keeps the layer and weight
+        /// alphamaps synchronize later (on save or on request). The world keeps the layer and weight
         /// maps of each terrain for region updates.
         /// </summary>
         public void RebuildTextures()
@@ -2342,7 +2446,7 @@ namespace LoogaSoft.Terrain.Stamps
             foreach (LoogaTextureModifier modifier in modifiers)
             {
                 if (modifier is not LoogaTextureStamp { NeedsHeights: true }) continue;
-                Rect cull = modifier.GetCullRect(HeightMapping.MicroVerseParity);
+                Rect cull = modifier.GetCullRect();
                 foreach (StampTile tile in tiles)
                 {
                     if (StampMapping.Touches(cull, tile.WorldRect)) return true;
@@ -2392,7 +2496,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             if (!terrain || !terrain.terrainData || Array.IndexOf(_terrains, terrain) < 0) return null;
             CreateTextureEvaluator();
-            using HeightSampling heights = CreateHeightSampling(new[] { new StampTile(terrain) }, out _);
+            using HeightSampling heights = CreateHeightSampling(new[] { new StampTile(terrain) });
             Texture2D flow = _fieldMaps.Get(new StampTile(terrain), heights.Get, true)?.Water;
             _fieldMaps.Release();
             return flow;
@@ -2412,7 +2516,7 @@ namespace LoogaSoft.Terrain.Stamps
             faces = null;
             if (!terrain || !terrain.terrainData || Array.IndexOf(_terrains, terrain) < 0) return false;
             CreateTextureEvaluator();
-            using HeightSampling heights = CreateHeightSampling(new[] { new StampTile(terrain) }, out _);
+            using HeightSampling heights = CreateHeightSampling(new[] { new StampTile(terrain) });
             TerrainFieldMaps.TileFields fields = _fieldMaps.Measure(new StampTile(terrain), heights.Get);
             if (fields == null) return false;
             shape = fields.Shape;
@@ -2478,7 +2582,7 @@ namespace LoogaSoft.Terrain.Stamps
             if (LoogaTerrainSurfaceFields.WantedCount == 0 || IsUpdating || !HeightsSynchronized) return;
             _surfaceFields ??= new SurfaceFieldMaps();
             CreateTextureEvaluator();
-            using HeightSampling heights = CreateHeightSampling(_surfaceFields.Pending > 0 ? GetTiles(null) : null, out _);
+            using HeightSampling heights = CreateHeightSampling(_surfaceFields.Pending > 0 ? GetTiles(null) : null);
             _surfaceFields.Step(_terrains, _fieldMaps, heights.Get);
             // A player does not use the flow again, and the flow of a tile takes about 1 MB.
             if (Application.isPlaying && _surfaceFields.Pending == 0)
@@ -2686,6 +2790,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Gets the active placement modifiers (clear, object and detail stamps) in apply order.</summary>
         public void GetPlacementModifiers(List<LoogaPlacementModifier> modifiers)
         {
+            UpgradeStampData();
             GetComponentsInChildren(false, modifiers);
             // A stamp that waits for the falloff texture of its texture source would apply over its whole box.
             modifiers.RemoveAll(modifier => !modifier.enabled || LoogaStampTextureSource.Waits(modifier));
@@ -2694,6 +2799,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Gets the active path clears. Their order has no effect.</summary>
         public void GetPathClears(List<LoogaPathClear> clears)
         {
+            UpgradeStampData();
             GetComponentsInChildren(false, clears);
             clears.RemoveAll(clear => !clear.enabled);
         }
@@ -2799,7 +2905,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>
         /// Evaluates the placements of all object stamps and the detail layers of all detail stamps on all terrains.
         /// The terrains and the instance set do not change. Each tile reads the current terrain heights and its texture
-        /// layers before the edge copy, like MicroVerse.
+        /// layers before the edge copy.
         /// </summary>
         public StampPlacements EvaluatePlacements()
         {
@@ -3102,7 +3208,7 @@ namespace LoogaSoft.Terrain.Stamps
             foreach (LoogaTextureModifier modifier in modifiers)
             {
                 if (modifier is not LoogaTextureStamp { ReadsPlacementFields: true }) continue;
-                Rect cull = modifier.GetCullRect(HeightMapping.MicroVerseParity);
+                Rect cull = modifier.GetCullRect();
                 if (!cull.Overlaps(region)) continue;
                 Rect part = Rect.MinMaxRect(Mathf.Max(cull.xMin, region.xMin), Mathf.Max(cull.yMin, region.yMin),
                     Mathf.Min(cull.xMax, region.xMax), Mathf.Min(cull.yMax, region.yMax));
@@ -3231,19 +3337,22 @@ namespace LoogaSoft.Terrain.Stamps
             bool needsFields = false;
             bool needsFlow = false;
             bool needsPlacementFields = false;
+            bool needsSteepness = false;
             foreach (LoogaPlacementModifier modifier in modifiers)
             {
                 needsLayers |= modifier is LoogaObjectStamp { TextureFilterEnabled: true } or
                     LoogaDetailStamp { TextureFilterEnabled: true } or LoogaClearStamp { TextureFilterEnabled: true };
                 needsPlacementFields |= fieldSources != null && ReadsPlacementFields(modifier) &&
-                    StampMapping.Touches(modifier.GetCullRect(HeightMapping.MicroVerseParity), tile.WorldRect);
+                    StampMapping.Touches(modifier.GetCullRect(), tile.WorldRect);
                 float reach = TerrainFieldReachOf(modifier);
-                if (reach <= 0f || !StampMapping.Touches(modifier.GetCullRect(HeightMapping.MicroVerseParity),
-                        tile.WorldRect)) continue;
+                bool readsSlope = ReadsSlope(modifier);
+                if (reach <= 0f && !readsSlope || !StampMapping.Touches(modifier.GetCullRect(), tile.WorldRect)) continue;
+                needsSteepness |= readsSlope;
+                if (reach <= 0f) continue;
                 needsFields = true;
                 needsFlow |= reach >= TerrainFieldMaps.FlowReach;
             }
-            using HeightSampling heights = CreateHeightSampling(new[] { tile }, out int normalResolution);
+            using HeightSampling heights = CreateHeightSampling(new[] { tile });
             TextureStampEvaluator.TileLayers layers = null;
             if (needsLayers)
             {
@@ -3254,7 +3363,7 @@ namespace LoogaSoft.Terrain.Stamps
                         written.HasRawBorders &&
                         written.Width == TextureStampEvaluator.ControlResolution(tile.Terrain) && written.Load();
                     layers = stored ? _textureLayers[tile.Terrain].CopyRaw() :
-                        _textureEvaluator.EvaluateTile(tile, textureModifiers, heights.Get, normalResolution, _fieldMaps);
+                        _textureEvaluator.EvaluateTile(tile, textureModifiers, heights.Get, _fieldMaps);
                 }
             }
             if (layers != null)
@@ -3271,8 +3380,9 @@ namespace LoogaSoft.Terrain.Stamps
                     _placementFieldMaps ??= new PlacementFieldMaps();
                     placementFields = _placementFieldMaps.Build(tile, fieldSources, _terrains);
                 }
+                RenderTexture steepness = needsSteepness ? _fieldMaps.GetSteepness(tile, heights.Get) : null;
                 _placementEvaluator.EvaluateTile(tile, modifiers, pathClears, PathMaskSize(),
-                    heights.Get(tile.Terrain), layers, fields, placementFields, output, wait);
+                    heights.Get(tile.Terrain), steepness, layers, fields, placementFields, output, wait);
                 NoteRefusedReads(tile.WorldRect);
             }
             finally
@@ -3280,6 +3390,12 @@ namespace LoogaSoft.Terrain.Stamps
                 layers?.Dispose();
                 _fieldMaps.Release();
             }
+        }
+
+        private static bool ReadsSlope(LoogaPlacementModifier modifier)
+        {
+            return modifier is LoogaObjectStamp { SlopeFilter: { Enabled: true } } or
+                LoogaDetailStamp { SlopeFilter: { Enabled: true } } or LoogaClearStamp { SlopeFilter: { Enabled: true } };
         }
 
         // Reach of the field filters of a placement modifier in metres, 0 when it uses none.
@@ -3292,25 +3408,6 @@ namespace LoogaSoft.Terrain.Stamps
                 LoogaClearStamp stamp => TerrainFieldMaps.ReachOf(stamp.FieldFilter, stamp.FieldFilter2),
                 _ => 0f
             };
-        }
-
-        /// <summary>
-        /// Object clear map of one terrain: R = index of the last covering clear / 256, G = sum of the clear weights.
-        /// Null when no modifier clears objects. The caller releases it with RenderTexture.ReleaseTemporary.
-        /// </summary>
-        /// <param name="include">Keeps only the modifiers that it accepts. Null keeps all.</param>
-        internal RenderTexture EvaluateClearMap(UnityEngine.Terrain terrain, Predicate<LoogaPlacementModifier> include)
-        {
-            CreateTextureEvaluator();
-            _placementEvaluator ??= new PlacementEvaluator(_evaluator.DistanceFields, _evaluator.WaterFields);
-            var modifiers = new List<LoogaPlacementModifier>();
-            GetPlacementModifiers(modifiers);
-            if (include != null)
-            {
-                modifiers.RemoveAll(modifier => !include(modifier));
-            }
-            using HeightSampling heights = CreateHeightSampling(new[] { new StampTile(terrain) }, out _);
-            return _placementEvaluator.EvaluateClearMap(new StampTile(terrain), modifiers, heights.Get(terrain));
         }
 
         /// <summary>
@@ -3636,7 +3733,7 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        // Path occlusion mask resolution, like MicroVerse: the first terrain's heightmap resolution - 1 or its alphamap
+        // Path mask resolution: the first terrain's heightmap resolution - 1 or its alphamap
         // resolution, whichever is larger, clamped to 512..1024.
         private int PathMaskSize()
         {
@@ -3972,7 +4069,7 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>
-        /// Converts a placement into instance set space like the MicroVerse placement bridge. The rotation is
+        /// Converts a placement into instance set space. The rotation is
         /// normalized. A sheared result returns false.
         /// </summary>
         public static bool TryConvert(Matrix4x4 worldToSet, in Placement placement, out InstanceSet.Placement result)

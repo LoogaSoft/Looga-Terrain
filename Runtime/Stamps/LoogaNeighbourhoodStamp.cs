@@ -62,7 +62,7 @@ namespace LoogaSoft.Terrain.Stamps
             return changed;
         }
 
-        internal override Rect GetCullRect(HeightMapping mapping)
+        internal override Rect GetCullRect()
         {
             return GetArea();
         }
@@ -79,22 +79,17 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly NeighbourhoodStampPass _pass;
         private readonly StampTile _tile;
         private readonly LoogaNeighbourhoodStamp _stamp;
-        private readonly HeightMapping _mapping;
-        private readonly int _halo;
         private readonly UnityEngine.Terrain[] _neighbours;
         private readonly SplineDistanceField _splineFields;
         private readonly WaterDistanceField _waterFields;
         private RenderTexture _apron;
 
-        internal NeighbourhoodTile(NeighbourhoodStampPass pass, in StampTile tile, LoogaNeighbourhoodStamp stamp,
-            HeightMapping mapping, int halo, RenderTexture target, UnityEngine.Terrain[] neighbours,
+        internal NeighbourhoodTile(NeighbourhoodStampPass pass, in StampTile tile, LoogaNeighbourhoodStamp stamp, RenderTexture target, UnityEngine.Terrain[] neighbours,
             SplineDistanceField splineFields, WaterDistanceField waterFields)
         {
             _pass = pass;
             _tile = tile;
             _stamp = stamp;
-            _mapping = mapping;
-            _halo = halo;
             Target = target;
             _neighbours = neighbours;
             _splineFields = splineFields;
@@ -111,7 +106,7 @@ namespace LoogaSoft.Terrain.Stamps
         public float TexelSize => _tile.Size.x / (_tile.Resolution - 1);
 
         /// <summary>World XZ position of target texel (0, 0).</summary>
-        public Vector2 TexelOrigin => new Vector2(_tile.Position.x, _tile.Position.z) - Vector2.one * (_halo * TexelSize);
+        public Vector2 TexelOrigin => new Vector2(_tile.Position.x, _tile.Position.z);
 
         /// <summary>Height of one heightmap texture unit in metres.</summary>
         public float RealHeight => _tile.RealHeight;
@@ -131,24 +126,24 @@ namespace LoogaSoft.Terrain.Stamps
         {
             if (!_apron)
             {
-                _apron = _pass.BuildApron(_tile, _stamp, _mapping, _halo, Target, _neighbours);
+                _apron = _pass.BuildApron(_tile, _stamp, Target, _neighbours);
             }
             return _apron;
         }
 
         internal void ApplySmooth(LoogaSmoothStamp stamp)
         {
-            _pass.ApplySmooth(_tile, stamp, _mapping, _halo, Target, _neighbours, _splineFields, _waterFields);
+            _pass.ApplySmooth(_tile, stamp, Target, _neighbours, _splineFields, _waterFields);
         }
 
         internal void ApplyTalus(LoogaTalusStamp stamp)
         {
-            _pass.ApplyTalus(_tile, stamp, _mapping, _halo, Target, _neighbours, _splineFields, _waterFields);
+            _pass.ApplyTalus(_tile, stamp, Target, _neighbours, _splineFields, _waterFields);
         }
 
         internal void ApplyErosion(LoogaErosionStamp stamp)
         {
-            _pass.ApplyErosion(_tile, stamp, _mapping, _halo, Target, _neighbours, _splineFields, _waterFields);
+            _pass.ApplyErosion(_tile, stamp, Target, _neighbours, _splineFields, _waterFields);
         }
 
         internal void Release()

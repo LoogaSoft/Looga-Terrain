@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace LoogaSoft.Terrain.Stamps
 {
-    // Values must agree with Shaders/PlacementFilters.hlsl.
+    // Values must agree with Shaders/StampFilters.hlsl.
     public enum StampNoiseOperation
     {
         Add = 0,

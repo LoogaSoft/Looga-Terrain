@@ -8,11 +8,13 @@
 // 4. BlurFaces: a 5 x 5 blur of the face map smooths the noise of the turned rays.
 // SurfaceFields reads the ground grid and the flow map and writes the field map of the terrain surface. It replaces
 // steps 3 and 4 when only that map is necessary.
+// TileSteepness gives the steepness on the heightmap samples of the tile, for the slope filters.
 #pragma kernel Gather
 #pragma kernel Steepness
 #pragma kernel Fields
 #pragma kernel BlurFaces
 #pragma kernel SurfaceFields
+#pragma kernel TileSteepness
 
 #define LOOGA_PI 3.14159265358979
 // Directions of the face search.
@@ -78,11 +80,11 @@ int2 _SurfaceEnd;
 // Wetness index of a filled cell without a hollow.
 #define DRY_FILLED_WETNESS 6.0
 
-// Bilinear sample with texel centres at (k + 0.5) / resolution, clamped like a linear clamp sampler. Load reads the
-// stored values, so forced anisotropic filtering cannot change them.
+// Bilinear sample of a heightmap at a tile position. Its outer samples are on the tile edge. Load reads the stored
+// values, so forced anisotropic filtering cannot change them.
 float LoadBilinear(Texture2D<float> heights, float2 uv, float resolution)
 {
-    float2 position = clamp(uv * resolution - 0.5, 0, resolution - 1);
+    float2 position = saturate(uv) * (resolution - 1);
     int2 low = (int2)floor(position);
     int2 high = min(low + 1, (int)resolution - 1);
     float2 blend = position - low;
@@ -311,4 +313,43 @@ void SurfaceFields(uint3 id : SV_DispatchThreadID)
     float large = RelativeHeight(position, height, _LargeRadius);
     float2 water = SampleWater(uv, saturate(-large / 2));
     _Surface[texel] = saturate(float4((water.y - 2) / 13, small / 4 + 0.5, large / 16 + 0.5, water.x / 6));
+}
+
+// Steepness in radians on the heightmap samples.
+RWTexture2D<float> _SteepnessOut;
+int _SteepnessSize;
+// Tile size x and z in metres.
+float2 _SteepnessTileSize;
+
+// x = world height at a tile position, in the neighbour tile when the position is past an edge. y = 0 when no tile is
+// there.
+float2 TileHeight(float2 position)
+{
+    const float tolerance = 1e-5;
+    int2 offset = int2(position.x < -tolerance ? -1 : (position.x > 1 + tolerance ? 1 : 0),
+        position.y < -tolerance ? -1 : (position.y > 1 + tolerance ? 1 : 0));
+    int slot = (offset.y + 1) * 3 + offset.x + 1;
+    if (_Slots[slot].w < 0.5) return 0;
+    return float2(_Slots[slot].x + SlotSample(slot, position - offset) * _Slots[slot].y, 1);
+}
+
+// Height difference per metre along one axis. At the edge of the world it uses one side only.
+float AxisGradient(float2 position, float2 delta, float height, float metres)
+{
+    float2 before = TileHeight(position - delta);
+    float2 after = TileHeight(position + delta);
+    float rise = (after.y > 0 ? after.x - height : 0) - (before.y > 0 ? before.x - height : 0);
+    return rise / (max(before.y + after.y, 1) * metres);
+}
+
+[numthreads(8, 8, 1)]
+void TileSteepness(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _SteepnessSize || (int)id.y >= _SteepnessSize) return;
+    float step = 1.0 / (_SteepnessSize - 1);
+    float2 position = id.xy * step;
+    float height = TileHeight(position).x;
+    float2 gradient = float2(AxisGradient(position, float2(step, 0), height, step * _SteepnessTileSize.x),
+        AxisGradient(position, float2(0, step), height, step * _SteepnessTileSize.y));
+    _SteepnessOut[id.xy] = atan(length(gradient));
 }

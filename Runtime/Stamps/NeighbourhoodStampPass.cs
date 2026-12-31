@@ -33,7 +33,6 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int StateId = Shader.PropertyToID("_State");
         private static readonly int RingOutId = Shader.PropertyToID("_RingOut");
         private static readonly int TileResolutionId = Shader.PropertyToID("_TileResolution");
-        private static readonly int HaloId = Shader.PropertyToID("_Halo");
         private static readonly int ReachId = Shader.PropertyToID("_Reach");
         private static readonly int TargetSizeId = Shader.PropertyToID("_TargetSize");
         private static readonly int ApronSizeId = Shader.PropertyToID("_ApronSize");
@@ -55,7 +54,6 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int KeepAboveWaterId = Shader.PropertyToID("_KeepAboveWater");
         private static readonly int KeepUnderwaterId = Shader.PropertyToID("_KeepUnderwater");
         private static readonly int RimFieldId = Shader.PropertyToID("_RimField");
-        private static readonly int RimFieldScaleId = Shader.PropertyToID("_RimFieldScale");
         private static readonly int RimWidthId = Shader.PropertyToID("_RimWidth");
         private static readonly int WaterClearanceId = Shader.PropertyToID("_WaterClearance");
         private static readonly int RimNotFoundId = Shader.PropertyToID("_RimNotFound");
@@ -107,11 +105,10 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly Dictionary<(UnityEngine.Terrain, LoogaNeighbourhoodStamp), Ring> _rings = new();
         private readonly List<(UnityEngine.Terrain, LoogaNeighbourhoodStamp)> _deadRings = new();
 
-        // The heights of a ring depend on the mapping, and its layout on the resolution and the depth.
+        // The layout of a ring depends on the resolution and the depth.
         private struct Ring
         {
             public RenderTexture Texture;
-            public HeightMapping Mapping;
             public int Resolution;
             public int Depth;
         }
@@ -180,19 +177,17 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        /// <summary>True when the tile has a ring for the stamp with this mapping, resolution and reach.</summary>
-        /// <param name="halo">Halo of the state: 0 in parity mode.</param>
-        internal bool HasRing(in StampTile tile, LoogaNeighbourhoodStamp stamp, HeightMapping mapping, int halo)
+        /// <summary>True when the tile has a ring for the stamp with this resolution and reach.</summary>
+        internal bool HasRing(in StampTile tile, LoogaNeighbourhoodStamp stamp)
         {
-            return TryGetRing(tile.Terrain, tile, stamp, mapping, halo, out _);
+            return TryGetRing(tile.Terrain, tile, stamp, out _);
         }
 
         /// <summary>Stores the border ring of the tile state before the stamp. It replaces the old one.</summary>
-        /// <param name="halo">Halo of the state: 0 in parity mode.</param>
-        internal void StoreRing(in StampTile tile, LoogaNeighbourhoodStamp stamp, HeightMapping mapping, int halo,
+        internal void StoreRing(in StampTile tile, LoogaNeighbourhoodStamp stamp,
             RenderTexture state)
         {
-            int depth = Depth(tile, stamp, halo);
+            int depth = Depth(tile, stamp);
             var key = (tile.Terrain, stamp);
             if (!_rings.TryGetValue(key, out Ring ring) || ring.Resolution != tile.Resolution || ring.Depth != depth)
             {
@@ -209,10 +204,8 @@ namespace LoogaSoft.Terrain.Stamps
                 ring.Resolution = tile.Resolution;
                 ring.Depth = depth;
             }
-            ring.Mapping = mapping;
             _rings[key] = ring;
             _compute.SetInt(TileResolutionId, tile.Resolution);
-            _compute.SetInt(HaloId, halo);
             _compute.SetInt(RingDepthId, depth);
             _compute.SetTexture(_ringKernel, StateId, state);
             _compute.SetTexture(_ringKernel, RingOutId, ring.Texture);
@@ -223,17 +216,14 @@ namespace LoogaSoft.Terrain.Stamps
         /// Builds the apron of the tile state: the state plus the stamp reach on each side, with the border rings of the
         /// neighbours. The caller releases it with RenderTexture.ReleaseTemporary.
         /// </summary>
-        /// <param name="halo">Halo of the state: 0 in parity mode.</param>
         /// <param name="neighbours">The tile (slot 4) and its eight neighbours. See LoogaHeightSmooth.compute.</param>
-        internal RenderTexture BuildApron(in StampTile tile, LoogaNeighbourhoodStamp stamp, HeightMapping mapping,
-            int halo, RenderTexture state, UnityEngine.Terrain[] neighbours)
+        internal RenderTexture BuildApron(in StampTile tile, LoogaNeighbourhoodStamp stamp, RenderTexture state, UnityEngine.Terrain[] neighbours)
         {
             int reach = Reach(tile, stamp);
             int target = state.width;
             int apronSize = target + 2 * reach;
             RenderTexture apron = Temporary(apronSize);
             _compute.SetInt(TileResolutionId, tile.Resolution);
-            _compute.SetInt(HaloId, halo);
             _compute.SetInt(ReachId, reach);
             _compute.SetInts(TargetSizeId, target, target);
             _compute.SetInts(ApronSizeId, apronSize, apronSize);
@@ -242,28 +232,27 @@ namespace LoogaSoft.Terrain.Stamps
             for (int slot = 0; slot < 9; slot++)
             {
                 if (slot == 4) continue;
-                bool present = TryGetRing(neighbours[slot], tile, stamp, mapping, halo, out Ring ring);
+                bool present = TryGetRing(neighbours[slot], tile, stamp, out Ring ring);
                 if (present) mask |= 1 << slot;
                 _compute.SetTexture(_apronKernel, RingIds[slot], present ? ring.Texture : state);
             }
             _compute.SetInt(RingMaskId, mask);
-            _compute.SetInt(RingDepthId, Depth(tile, stamp, halo));
+            _compute.SetInt(RingDepthId, Depth(tile, stamp));
             _compute.SetTexture(_apronKernel, StateId, state);
             _compute.SetTexture(_apronKernel, ApronId, apron);
             Dispatch(_apronKernel, apronSize);
             return apron;
         }
 
-        /// <param name="halo">Halo of the state: 0 in parity mode.</param>
         /// <param name="neighbours">The tile (slot 4) and its eight neighbours. See LoogaHeightSmooth.compute.</param>
-        internal void ApplySmooth(in StampTile tile, LoogaSmoothStamp stamp, HeightMapping mapping, int halo,
+        internal void ApplySmooth(in StampTile tile, LoogaSmoothStamp stamp,
             RenderTexture state, UnityEngine.Terrain[] neighbours, SplineDistanceField splineFields,
             WaterDistanceField waterFields)
         {
             float spacing = tile.Size.x / (tile.Resolution - 1);
             int target = state.width;
             int apronSize = target + 2 * Reach(tile, stamp);
-            RenderTexture apron = BuildApron(tile, stamp, mapping, halo, state, neighbours);
+            RenderTexture apron = BuildApron(tile, stamp, state, neighbours);
             RenderTexture blurTemp = Temporary(apronSize);
             RenderTexture blurred = Temporary(apronSize);
             RenderTexture weight = Temporary(target);
@@ -292,7 +281,7 @@ namespace LoogaSoft.Terrain.Stamps
                 }
 
                 _target.Kernel = _applyKernel;
-                _compute.SetMatrix(TileToStampId, StampMapping.TileToStamp(tile, stamp.transform, mapping));
+                _compute.SetMatrix(TileToStampId, StampMapping.TileToStamp(tile, stamp.transform));
                 HeightStampEvaluator.SetFalloff(_target, tile, stamp.Falloff, splineFields, waterFields);
                 _compute.SetFloat(MaxChangeId, stamp.MaxChange / tile.RealHeight);
                 _compute.SetFloat(StrengthId, stamp.Strength);
@@ -304,7 +293,6 @@ namespace LoogaSoft.Terrain.Stamps
                 _compute.SetInt(KeepUnderwaterId, underwater ? 1 : 0);
                 _compute.SetTexture(_applyKernel, RimFieldId,
                     rim || underwater ? waterFields.Get(tile, stamp.WaterFilter.Area) : Texture2D.blackTexture);
-                _compute.SetVector(RimFieldScaleId, HeightStampEvaluator.WaterFieldScale(tile));
                 _compute.SetFloat(RimWidthId, stamp.RimWidth);
                 _compute.SetFloat(WaterClearanceId, stamp.WaterClearance);
                 _compute.SetFloat(RimNotFoundId, WaterDistanceField.NotFound * 0.5f);
@@ -323,9 +311,8 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        /// <param name="halo">Halo of the state: 0 in parity mode.</param>
         /// <param name="neighbours">The tile (slot 4) and its eight neighbours. See LoogaHeightSmooth.compute.</param>
-        internal void ApplyTalus(in StampTile tile, LoogaTalusStamp stamp, HeightMapping mapping, int halo,
+        internal void ApplyTalus(in StampTile tile, LoogaTalusStamp stamp,
             RenderTexture state, UnityEngine.Terrain[] neighbours, SplineDistanceField splineFields,
             WaterDistanceField waterFields)
         {
@@ -334,7 +321,7 @@ namespace LoogaSoft.Terrain.Stamps
             int reach = Reach(tile, stamp);
             int target = state.width;
             int apronSize = target + 2 * reach;
-            RenderTexture apron = BuildApron(tile, stamp, mapping, halo, state, neighbours);
+            RenderTexture apron = BuildApron(tile, stamp, state, neighbours);
             RenderTexture steep = Temporary(apronSize);
             RenderTexture distanceA = Temporary(apronSize);
             RenderTexture distanceB = Temporary(apronSize);
@@ -346,12 +333,11 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 ComputeShader compute = _talusCompute;
                 compute.SetInt(TileResolutionId, tile.Resolution);
-                compute.SetInt(HaloId, halo);
                 compute.SetInt(ReachId, reach);
                 compute.SetInts(TargetSizeId, target, target);
                 compute.SetInts(ApronSizeId, apronSize, apronSize);
                 Vector2 apronOrigin = new Vector2(tile.Position.x, tile.Position.z) -
-                                      Vector2.one * ((halo + reach) * spacing);
+                                      Vector2.one * (reach * spacing);
                 compute.SetVector(ApronOriginId, apronOrigin);
                 compute.SetFloat(TexelSizeId, spacing);
                 compute.SetFloat(SteepSlopeId, Mathf.Tan(stamp.FaceAngle * Mathf.Deg2Rad) * spacing / tile.RealHeight);
@@ -429,7 +415,7 @@ namespace LoogaSoft.Terrain.Stamps
                 }
 
                 _talusTarget.Kernel = _talusApplyKernel;
-                compute.SetMatrix(TileToStampId, StampMapping.TileToStamp(tile, stamp.transform, mapping));
+                compute.SetMatrix(TileToStampId, StampMapping.TileToStamp(tile, stamp.transform));
                 HeightStampEvaluator.SetFalloff(_talusTarget, tile, stamp.Falloff, splineFields, waterFields);
                 compute.SetTexture(_talusApplyKernel, ApronInId, apron);
                 compute.SetTexture(_talusApplyKernel, SteepInId, steep);
@@ -452,18 +438,17 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        /// <param name="halo">Halo of the state: 0 in parity mode.</param>
         /// <param name="neighbours">The tile (slot 4) and its eight neighbours. See LoogaHeightSmooth.compute.</param>
-        internal void ApplyErosion(in StampTile tile, LoogaErosionStamp stamp, HeightMapping mapping, int halo,
+        internal void ApplyErosion(in StampTile tile, LoogaErosionStamp stamp,
             RenderTexture state, UnityEngine.Terrain[] neighbours, SplineDistanceField splineFields,
             WaterDistanceField waterFields)
         {
             // The erosion kernels load on first use, so worlds without an erosion stamp do not load them.
             _erosion ??= new ErosionStampPass();
-            RenderTexture apron = BuildApron(tile, stamp, mapping, halo, state, neighbours);
+            RenderTexture apron = BuildApron(tile, stamp, state, neighbours);
             try
             {
-                _erosion.Apply(tile, stamp, mapping, halo, Reach(tile, stamp), apron, state, splineFields, waterFields);
+                _erosion.Apply(tile, stamp, Reach(tile, stamp), apron, state, splineFields, waterFields);
             }
             finally
             {
@@ -492,11 +477,10 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         // A neighbour ring fits when the neighbour has the resolution of the tile. Tiles of a world have one size.
-        private bool TryGetRing(UnityEngine.Terrain terrain, in StampTile tile, LoogaNeighbourhoodStamp stamp,
-            HeightMapping mapping, int halo, out Ring ring)
+        private bool TryGetRing(UnityEngine.Terrain terrain, in StampTile tile, LoogaNeighbourhoodStamp stamp, out Ring ring)
         {
-            return _rings.TryGetValue((terrain, stamp), out ring) && ring.Texture && ring.Mapping == mapping &&
-                ring.Resolution == tile.Resolution && ring.Depth == Depth(tile, stamp, halo);
+            return _rings.TryGetValue((terrain, stamp), out ring) && ring.Texture &&
+                ring.Resolution == tile.Resolution && ring.Depth == Depth(tile, stamp);
         }
 
         // Stamp reach in samples.
@@ -506,10 +490,10 @@ namespace LoogaSoft.Terrain.Stamps
             return Mathf.Max(1, Mathf.CeilToInt(stamp.Reach / spacing));
         }
 
-        // Ring depth in samples: the apron reads neighbour samples within the reach and the halo of the shared edge.
-        private static int Depth(in StampTile tile, LoogaNeighbourhoodStamp stamp, int halo)
+        // Ring depth in samples: the apron reads neighbour samples within the reach of the shared edge.
+        private static int Depth(in StampTile tile, LoogaNeighbourhoodStamp stamp)
         {
-            return Mathf.Min(tile.Resolution, Reach(tile, stamp) + halo + 1);
+            return Mathf.Min(tile.Resolution, Reach(tile, stamp) + 1);
         }
 
         private static void Release(RenderTexture texture)

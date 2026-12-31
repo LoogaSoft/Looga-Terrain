@@ -100,9 +100,9 @@ namespace LoogaSoft.Terrain.Stamps
             MarkChanged();
         }
 
-        internal override Rect GetCullRect(HeightMapping mapping)
+        internal override Rect GetCullRect()
         {
-            // A spline area falloff limits the stamp to the area, like MicroVerse HeightStamp.GetBounds. A water area
+            // A spline area falloff limits the stamp to the area. A water area
             // does the same.
             if (_falloff.TryGetAreaRect(out Rect area))
             {
@@ -110,9 +110,9 @@ namespace LoogaSoft.Terrain.Stamps
             }
             if (_falloff.Shape == FalloffShape.Global && _falloff.PaintedArea && _falloff.PaintedArea.LimitToBounds)
             {
-                return StampMapping.CullRect(_falloff.PaintedArea.transform, mapping);
+                return StampMapping.CullRect(_falloff.PaintedArea.transform);
             }
-            return StampMapping.CullRect(transform, mapping);
+            return StampMapping.CullRect(transform);
         }
 
         private bool TryGetSource(out LoogaStampTextureSource source)

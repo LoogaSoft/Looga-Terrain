@@ -453,7 +453,7 @@ namespace LoogaSoft.Terrain.Stamps
         private static Rect FieldRect(in StampTile tile, float reach)
         {
             return Rect.MinMaxRect(tile.Position.x - reach, tile.Position.z - reach,
-                tile.Position.x + tile.SampleSpan.x + reach, tile.Position.z + tile.SampleSpan.y + reach);
+                tile.Position.x + tile.Size.x + reach, tile.Position.z + tile.Size.z + reach);
         }
 
         private static bool AnySourceInReach(in StampTile tile, LoogaWaterArea area)
@@ -488,7 +488,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             int resolution = area.Resolution;
             float reach = area.MaxDistance;
-            var fieldRect = new Rect(tile.Position.x, tile.Position.z, tile.SampleSpan.x, tile.SampleSpan.y);
+            Rect fieldRect = tile.WorldRect;
             Rect search = Rect.MinMaxRect(fieldRect.xMin - reach, fieldRect.yMin - reach, fieldRect.xMax + reach,
                 fieldRect.yMax + reach);
             EnsureSurface(resolution);
@@ -501,6 +501,7 @@ namespace LoogaSoft.Terrain.Stamps
             _tileEdgeHeights.Clear();
             var fieldRectVector = new Vector4(fieldRect.x, fieldRect.y, 1f / fieldRect.width, 1f / fieldRect.height);
             _surfaceMaterial.SetVector(FieldRectId, fieldRectVector);
+            _surfaceMaterial.SetFloat(ResolutionId, resolution);
             foreach (LoogaWaterSource source in area.Sources)
             {
                 if (!source || !source.isActiveAndEnabled) continue;

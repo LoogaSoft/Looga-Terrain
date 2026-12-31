@@ -63,7 +63,6 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 FalloffEasing.Smoothstep);
             if (surface) surface.SetTexture(surface.Layer, roadClass.HalfWidth + 0.5f, 4f, 1f);
             pathClear.SetClear(new LoogaPathClear.ClearShape(true, roadClass.HalfWidth + 2f, ClearSmoothness),
-                new LoogaPathClear.ClearShape(true, roadClass.HalfWidth + 1f, ClearSmoothness),
                 new LoogaPathClear.ClearShape(!roadClass.Paved, roadClass.HalfWidth + 1f, ClearSmoothness));
             SetDistanceField(path, surface, pathClear, path.Widths.ToList());
             EditorUtility.SetDirty(path);
@@ -79,14 +78,14 @@ namespace LoogaSoft.Terrain.Roads.Editor
         }
 
         // The distance search reaches the widest effect of the path plus the widest flare plus 3 m, and the bounds
-        // pad is the largest width or smoothness. The object clear does not widen the search.
+        // pad is the largest width or smoothness.
         private static void SetDistanceField(LoogaSplinePath path, LoogaPathTexture surface, LoogaPathClear clear,
             List<LoogaSplinePath.SplineWidths> widths)
         {
             float surfaceWidth = surface ? surface.Width : 0f;
             float surfaceSmoothness = surface ? surface.Smoothness : 0f;
             float reach = Mathf.Max(surfaceWidth + surfaceSmoothness,
-                Mathf.Max(clear.Trees.Width + clear.Trees.Smoothness, clear.Details.Width + clear.Details.Smoothness));
+                Mathf.Max(clear.Objects.Width + clear.Objects.Smoothness, clear.Details.Width + clear.Details.Smoothness));
             if (path.enabled) reach = Mathf.Max(reach, path.Width + path.FillShoulder + path.Smoothness);
             float widest = widths.SelectMany(width => width.Points).Select(point => point.y).DefaultIfEmpty(0f).Max();
             float padding = Mathf.Max(Mathf.Max(path.Width, surfaceWidth), Mathf.Max(path.Smoothness,

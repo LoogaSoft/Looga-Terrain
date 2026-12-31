@@ -40,7 +40,7 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private Vector2 _rotationY = new Vector2(-180f, 180f);
         [SerializeField] private Vector2 _rotationZ;
         [SerializeField] private AxisLock _rotationLock;
-        [Tooltip("0 = upright, 1 = turned to the terrain slope.")]
+        [Tooltip("Share of the ground angle that the object follows. 0 = upright, 1 = at a right angle to the ground.")]
         [SerializeField, Range(0f, 1f)] private float _slopeAlignment;
 
         [Header("Scale")]
@@ -123,6 +123,11 @@ namespace LoogaSoft.Terrain.Stamps
             _slopeAlignment = slopeAlignment;
         }
 
+        internal void ConvertAlignment(in StampUpgrade upgrade)
+        {
+            _slopeAlignment = upgrade.ConvertAlignment(_slopeAlignment);
+        }
+
         public void SetScale(Vector2 x, Vector2 y, Vector2 z, AxisLock scaleLock, float scaleAtBoundaries)
         {
             _scaleX = x;
@@ -193,7 +198,7 @@ namespace LoogaSoft.Terrain.Stamps
             }
             for (int i = 0; i < layers.Length && i < weights.Length; i++)
             {
-                // A later list entry for the same layer wins, like MicroVerse.
+                // A later list entry for the same layer wins.
                 foreach (TextureFilterLayer filter in filters)
                 {
                     if (ReferenceEquals(filter.Layer, layers[i]))
@@ -238,24 +243,6 @@ namespace LoogaSoft.Terrain.Stamps
         Water
     }
 
-    /// <summary>How an object stamp makes its candidates (<see cref="LoogaObjectStamp.Layout"/>).</summary>
-    public enum CandidateLayout
-    {
-        /// <summary>
-        /// A grid in terrain UV that a Poisson disk texture moves, as MicroVerse. Each terrain tile gets the same layout,
-        /// and candidates can come near each other.
-        /// </summary>
-        [InspectorName("MicroVerse Grid")]
-        MicroVerse,
-
-        /// <summary>
-        /// One candidate in each cell of a world grid, as the Unreal PCG surface sampler. A tileable blue-noise rank
-        /// decides which candidates a weight keeps, so the kept candidates are evenly spaced at each weight.
-        /// </summary>
-        [InspectorName("Blue Noise")]
-        BlueNoise
-    }
-
     /// <summary>
     /// The radius with which an object stamp prunes its own placements (<see cref="LoogaObjectStamp.Pruning"/>), as the
     /// self-pruning of Unreal PCG: the largest placements stay, and a placement nearer to a kept one than the pruning
@@ -274,10 +261,10 @@ namespace LoogaSoft.Terrain.Stamps
     }
 
     /// <summary>
-    /// Places prefabs in an area. The stamp makes 512 x density^2 candidates for each square kilometre. The layout
-    /// (<see cref="CandidateLayout"/>) sets where they are and the value that the weight must reach. A candidate spawns
-    /// where the filtered stamp weight is at least that value. The stamp world writes the placements into its instance
-    /// set.
+    /// Places prefabs in an area. The stamp makes 512 x density^2 candidates for each square kilometre: one in each cell of a
+    /// world grid, as the Unreal PCG surface sampler. A tileable blue-noise rank decides which candidates a weight keeps, so
+    /// the kept candidates are evenly spaced at each weight. A candidate spawns where the filtered stamp weight is at least
+    /// its rank. The stamp world writes the placements into its instance set.
     /// </summary>
     [AddComponentMenu("Looga/Stamps/Object Stamp")]
     public sealed class LoogaObjectStamp : LoogaPlacementModifier
@@ -286,28 +273,20 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private List<ObjectPrototype> _prototypes = new();
 
         [Header("Spawning")]
-        [Tooltip("Candidates for each square kilometre = 512 x density^2. Blue Noise: the cell size is 44.19 m / density.")]
+        [Tooltip("Candidates for each square kilometre = 512 x density^2. One candidate stands in each cell of " +
+                 "44.19 m / density.")]
         [SerializeField, Min(0.01f)] private float _density = 1f;
-        [Tooltip("Blue Noise: changes the spacing pattern, the prefab picks, the rotation, the scale and the sink. " +
-                 "MicroVerse Grid: changes only the disk offsets.")]
+        [Tooltip("Changes the spacing pattern, the prefab picks, the rotation, the scale and the sink.")]
         [SerializeField] private uint _seed;
-        [Tooltip("MicroVerse Grid: a grid in terrain UV that the Poisson disk moves, as MicroVerse. Blue Noise: one " +
-                 "candidate in each world grid cell, evenly spaced at each weight, as the Unreal PCG surface sampler.")]
-        [SerializeField] private CandidateLayout _layout;
-        [Tooltip("Blue Noise only: the share of the cell in which a candidate can move. 0 = cell centres. 1 = anywhere in " +
-                 "the cell. The smallest distance at full weight is (1 - looseness) x the cell size.")]
+        [Tooltip("The share of the cell in which a candidate can move. 0 = cell centres. 1 = anywhere in the cell. The " +
+                 "smallest distance at full weight is (1 - looseness) x the cell size.")]
         [SerializeField, Range(0f, 1f)] private float _looseness = 0.5f;
-        [Tooltip("MicroVerse Grid only: texture that moves the candidates away from the grid (the MicroVerse disk).")]
-        [SerializeField] private Texture2D _poissonDisk;
-        [Tooltip("MicroVerse Grid only: how far the disk moves a candidate. 1 = about one cell.")]
-        [SerializeField, Range(0f, 2f)] private float _poissonDiskStrength = 1f;
         [Tooltip("Multiplies the stamp weight.")]
         [SerializeField, Min(0f)] private float _weight = 1f;
 
         [Header("Falloff")]
         [SerializeField] private StampFalloff _falloff = new StampFalloff();
-        [Tooltip("Texture falloff only. On: sample the falloff texture with clamped UV and ignore its rotation, " +
-                 "scale and offset. Off: repeat the texture and use them.")]
+        [Tooltip("Texture falloff only. On: the edge pixels of the texture continue outside it. Off: the texture repeats.")]
         [SerializeField] private bool _clampFalloffTexture;
 
         [Header("Filters")]
@@ -315,12 +294,9 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private StampWeightNoise _weightNoise = new StampWeightNoise();
         [Tooltip("Combines with the first weight noise by its operation.")]
         [SerializeField] private StampWeightNoise _weight2Noise = new StampWeightNoise();
-        [Tooltip("Slope in degrees. The slope measure sets how the slope is measured.")]
+        [Tooltip("Slope of the ground in degrees: 0 = level, 90 = vertical.")]
         [SerializeField] private StampRangeFilter _slopeFilter = new StampRangeFilter();
-        [Tooltip("Parity: like MicroVerse, the value also grows with the terrain height. " +
-                 "Steepness: the true angle of the ground in degrees.")]
-        [SerializeField] private SlopeMeasure _slopeMeasure;
-        [Tooltip("Steepness only: distance in metres. The filter reads the steepest ground within it, so it also " +
+        [Tooltip("Distance in metres. The slope filter reads the steepest ground within it, so it also " +
                  "takes the ground next to a steep face.")]
         [SerializeField, Min(0f)] private float _slopeReach;
         [Tooltip("Terrain height in metres above the terrain position.")]
@@ -389,13 +365,15 @@ namespace LoogaSoft.Terrain.Stamps
         [Tooltip("Group of the placements in the instance set, for example a grade group. 0 = none.")]
         [SerializeField, Range(0, 255)] private int _instanceGroup;
 
+        // 0 = saved before slopes were true angles. See StampUpgrade.
+        [SerializeField, HideInInspector] private int _dataVersion;
+        // Read only by the upgrade of old data: 1 = the slope filter already used the true angle.
+        [SerializeField, HideInInspector] private int _slopeMeasure;
+
         public IReadOnlyList<ObjectPrototype> Prototypes => _prototypes;
         public float Density => _density;
         public uint Seed => _seed;
-        public CandidateLayout Layout => _layout;
         public float Looseness => _looseness;
-        public Texture2D PoissonDisk => _poissonDisk;
-        public float PoissonDiskStrength => _poissonDiskStrength;
         public float Weight => _weight;
         /// <summary>The area of the stamp: the area of its biome (<see cref="LoogaBiome"/>) when it is under one.</summary>
         public StampFalloff Falloff => LoogaBiome.Of(this) is { } biome ? biome.Area : _falloff;
@@ -403,7 +381,6 @@ namespace LoogaSoft.Terrain.Stamps
         public StampWeightNoise WeightNoise => _weightNoise;
         public StampWeightNoise Weight2Noise => _weight2Noise;
         public StampRangeFilter SlopeFilter => _slopeFilter;
-        public SlopeMeasure SlopeMeasure => _slopeMeasure;
         public float SlopeReach => _slopeReach;
         public StampRangeFilter HeightFilter => _heightFilter;
         public StampWaterFilter WaterFilter => _waterFilter;
@@ -427,27 +404,19 @@ namespace LoogaSoft.Terrain.Stamps
         public bool Colliders => _colliders;
         public int InstanceGroup => _instanceGroup;
 
-        /// <summary>
-        /// Sets the spawn settings and the MicroVerse Grid layout, which uses the disk. Converters and tests use it. For
-        /// the Blue Noise layout, call <see cref="SetLayout"/> after it.
-        /// </summary>
-        public void SetSpawning(float density, uint seed, Texture2D poissonDisk, float poissonDiskStrength, float weight,
-            bool clampFalloffTexture)
+        /// <summary>Sets the spawn settings. Converters and tests use it.</summary>
+        public void SetSpawning(float density, uint seed, float weight, bool clampFalloffTexture)
         {
-            _layout = CandidateLayout.MicroVerse;
             _density = density;
             _seed = seed;
-            _poissonDisk = poissonDisk;
-            _poissonDiskStrength = poissonDiskStrength;
             _weight = weight;
             _clampFalloffTexture = clampFalloffTexture;
             MarkChanged();
         }
 
-        /// <summary>Sets the candidate layout and the looseness of the Blue Noise layout (0 to 1).</summary>
-        public void SetLayout(CandidateLayout layout, float looseness = 0.5f)
+        /// <summary>Sets the share of its cell in which a candidate can move (0 to 1).</summary>
+        public void SetLooseness(float looseness)
         {
-            _layout = layout;
             _looseness = Mathf.Clamp01(looseness);
             MarkChanged();
         }
@@ -484,11 +453,11 @@ namespace LoogaSoft.Terrain.Stamps
             MarkChanged();
         }
 
-        /// <summary>Sets how the slope filter measures the slope.</summary>
-        /// <param name="reach">Steepness only: the filter reads the steepest ground within this distance (m).</param>
-        public void SetSlopeMeasure(SlopeMeasure measure, float reach = 0f)
+        /// <summary>
+        /// Sets the distance in metres within which the slope filter reads the steepest ground. 0 reads only the point.
+        /// </summary>
+        public void SetSlopeReach(float reach)
         {
-            _slopeMeasure = measure;
             _slopeReach = Mathf.Max(0f, reach);
             MarkChanged();
         }
@@ -559,15 +528,28 @@ namespace LoogaSoft.Terrain.Stamps
             LoogaBiome.Of(this)?.ApplyGround(layers, weights, _textureFilterEnabled);
         }
 
-        // A new stamp uses the Blue Noise layout. Stamps saved before the layout existed load as MicroVerse Grid.
+        // Unity also calls it when the component is added in the editor.
         private void Reset()
         {
-            _layout = CandidateLayout.BlueNoise;
+            _dataVersion = StampUpgrade.CurrentVersion;
         }
 
-        internal override Rect GetCullRect(HeightMapping mapping)
+        internal override bool UpgradeData(in StampUpgrade upgrade)
         {
-            return _waterFilter.Limit(FalloffCullRect(Falloff, transform, mapping));
+            if (_dataVersion >= StampUpgrade.CurrentVersion) return false;
+            if (_slopeMeasure == 0) upgrade.Convert(_slopeFilter);
+            foreach (ObjectPrototype prototype in _prototypes)
+            {
+                prototype?.ConvertAlignment(upgrade);
+            }
+            _dataVersion = StampUpgrade.CurrentVersion;
+            MarkChanged();
+            return true;
+        }
+
+        internal override Rect GetCullRect()
+        {
+            return _waterFilter.Limit(FalloffCullRect(Falloff, transform));
         }
 
         private void OnDrawGizmosSelected()

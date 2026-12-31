@@ -2,6 +2,8 @@
 // surface mask (negative inside water), and the water level at the nearest point of the nearest edge.
 #pragma kernel WaterDistance
 
+#include "../Shaders/TileGrid.hlsl"
+
 // x = inside mask, y = highest water surface.
 Texture2D<float2> _Surface;
 RWTexture2D<float2> _Field;
@@ -32,9 +34,9 @@ float SegmentDistance(float2 position, float2 a, float2 b, out float along)
 void WaterDistance(uint3 id : SV_DispatchThreadID)
 {
     if (any((int2)id.xy >= _Resolution)) return;
-    float2 uv = (id.xy + 0.5) / _Resolution;
-    float2 position = _FieldRect.xy + uv * _FieldRect.zw;
-    uint2 bin = min((uint2)(uv * _BinCount), (uint)(_BinCount - 1));
+    float2 tilePosition = GridPosition(id.xy, _Resolution);
+    float2 position = _FieldRect.xy + tilePosition * _FieldRect.zw;
+    uint2 bin = min((uint2)(tilePosition * _BinCount), (uint)(_BinCount - 1));
     uint2 range = _Bins[bin.y * _BinCount + bin.x];
     float nearest = _NotFound;
     float level = -_NotFound;

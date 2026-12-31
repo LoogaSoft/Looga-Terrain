@@ -1,5 +1,5 @@
-// Looga Stamps height pass (World Aligned mode). The work texture holds one terrain tile plus a halo, in heightmap
-// texture units. One unit is twice the terrain height, so the largest terrain height is 32766 / 65535.
+// Looga Stamps height pass. The work texture holds the samples of one terrain tile, in heightmap texture units.
+// One unit is twice the terrain height, so the largest terrain height is 32766 / 65535.
 #pragma kernel ClearHeights
 #pragma kernel ApplyHeightStamp
 #pragma kernel WriteHeights
@@ -14,7 +14,6 @@
 
 RWTexture2D<float> _Heights;
 int2 _HeightsSize;
-int _Halo;
 float _Resolution;
 int2 _RectOffset;
 int2 _RectSize;
@@ -48,20 +47,20 @@ void ApplyHeightStamp(uint3 id : SV_DispatchThreadID)
     int2 texel = _RectOffset + (int2)id.xy;
     if (any(texel >= _HeightsSize)) return;
 
-    float2 tileUv = (float2(texel - _Halo) + 0.5) / _Resolution;
+    float2 tileUv = GridPosition(texel, _Resolution);
     float2 stampUv = mul(_TileToStamp, float4(tileUv, 0, 1)).xy;
-    if (any(stampUv < 0) || any(stampUv > 1)) return;
+    if (!InsideStamp(stampUv)) return;
 
     FalloffInput input;
     input.stampUv = stampUv;
-    input.stampUvDx = _TileToStamp._m00_m10 / _Resolution;
-    input.stampUvDy = _TileToStamp._m01_m11 / _Resolution;
+    input.stampUvDx = _TileToStamp._m00_m10 / (_Resolution - 1);
+    input.stampUvDy = _TileToStamp._m01_m11 / (_Resolution - 1);
     input.tileUv = tileUv;
     input.worldNoiseUv = NoiseUv(tileUv);
     _Heights[texel] = StampHeight(_Heights[texel], input);
 }
 
-// The snapshot is a copy of the work texture, with the same size and halo.
+// The snapshot is a copy of the work texture.
 Texture2D<float> _Snapshot;
 
 [numthreads(8, 8, 1)]
@@ -71,14 +70,14 @@ void ApplySnapshotLimit(uint3 id : SV_DispatchThreadID)
     int2 texel = _RectOffset + (int2)id.xy;
     if (any(texel >= _HeightsSize)) return;
 
-    float2 tileUv = (float2(texel - _Halo) + 0.5) / _Resolution;
+    float2 tileUv = GridPosition(texel, _Resolution);
     float2 stampUv = mul(_TileToStamp, float4(tileUv, 0, 1)).xy;
-    if (any(stampUv < 0) || any(stampUv > 1)) return;
+    if (!InsideStamp(stampUv)) return;
 
     FalloffInput input;
     input.stampUv = stampUv;
-    input.stampUvDx = _TileToStamp._m00_m10 / _Resolution;
-    input.stampUvDy = _TileToStamp._m01_m11 / _Resolution;
+    input.stampUvDx = _TileToStamp._m00_m10 / (_Resolution - 1);
+    input.stampUvDy = _TileToStamp._m01_m11 / (_Resolution - 1);
     input.tileUv = tileUv;
     input.worldNoiseUv = NoiseUv(tileUv);
     _Heights[texel] = SnapshotLimitHeight(_Heights[texel], _Snapshot[texel], input);
@@ -91,8 +90,8 @@ void ApplySplinePath(uint3 id : SV_DispatchThreadID)
     int2 texel = _RectOffset + (int2)id.xy;
     if (any(texel >= _HeightsSize)) return;
 
-    float2 tileUv = (float2(texel - _Halo) + 0.5) / _Resolution;
-    _Heights[texel] = PathHeight(_Heights[texel], tileUv, _Resolution);
+    float2 tileUv = GridPosition(texel, _Resolution);
+    _Heights[texel] = PathHeight(_Heights[texel], tileUv);
 }
 
 [numthreads(8, 8, 1)]
@@ -102,23 +101,23 @@ void ApplyWaterBed(uint3 id : SV_DispatchThreadID)
     int2 texel = _RectOffset + (int2)id.xy;
     if (any(texel >= _HeightsSize)) return;
 
-    float2 tileUv = (float2(texel - _Halo) + 0.5) / _Resolution;
+    float2 tileUv = GridPosition(texel, _Resolution);
     // The falloff mask can use the bed transform. Samples outside the transform box still get the area shapes.
     FalloffInput input;
     input.stampUv = mul(_TileToStamp, float4(tileUv, 0, 1)).xy;
-    input.stampUvDx = _TileToStamp._m00_m10 / _Resolution;
-    input.stampUvDy = _TileToStamp._m01_m11 / _Resolution;
+    input.stampUvDx = _TileToStamp._m00_m10 / (_Resolution - 1);
+    input.stampUvDy = _TileToStamp._m01_m11 / (_Resolution - 1);
     input.tileUv = tileUv;
     input.worldNoiseUv = NoiseUv(tileUv);
     _Heights[texel] = WaterBedHeight(_Heights[texel], input);
 }
 
-// Copies the tile interior (without the halo) to a terrain heightmap texture.
+// Copies the tile to a terrain heightmap texture. The nearest 16-bit value of each height.
 [numthreads(8, 8, 1)]
 void WriteHeights(uint3 id : SV_DispatchThreadID)
 {
-    if (any((int2)id.xy >= _HeightsSize - 2 * _Halo)) return;
-    _Output[id.xy] = _Heights[(int2)id.xy + _Halo];
+    if (any((int2)id.xy >= _HeightsSize)) return;
+    _Output[id.xy] = round(_Heights[id.xy] * 65535.0) / 65535.0;
 }
 
 // Writes the mean of two shared tile edges into both edges.

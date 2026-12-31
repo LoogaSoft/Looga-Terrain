@@ -8,10 +8,6 @@ namespace LoogaSoft.Terrain.Stamps
     /// stamps that are occluded by paths, independent of the hierarchy order. It uses the distance field of the path,
     /// also when the path component is disabled.
     /// </summary>
-    /// <remarks>
-    /// Objects use the larger of the tree clear and the object clear, like MicroVerse object stamps. The weight of a
-    /// placement is multiplied by (1 - tree clear) and by (1 - object clear) before the spawn test.
-    /// </remarks>
     [AddComponentMenu("Looga/Stamps/Path Clear")]
     [RequireComponent(typeof(LoogaSplinePath))]
     public sealed class LoogaPathClear : MonoBehaviour
@@ -39,12 +35,14 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        [Tooltip("Clear for object stamps. MicroVerse calls it the object clear.")]
-        [SerializeField] private ClearShape _objects = new ClearShape(false, 1f, 3f);
-        [Tooltip("Second clear for object stamps. MicroVerse calls it the tree clear.")]
-        [SerializeField] private ClearShape _trees = new ClearShape(true, 1f, 3f);
+        [Tooltip("Clear for object stamps.")]
+        [SerializeField] private ClearShape _objects = new ClearShape(true, 1f, 3f);
         [Tooltip("Clear for detail stamps.")]
         [SerializeField] private ClearShape _details = new ClearShape(true, 1f, 3f);
+
+        // 0 = saved with a second object clear, the tree clear. The stamp world joins it with the object clear.
+        [SerializeField, HideInInspector] private int _dataVersion;
+        [SerializeField, HideInInspector] private ClearShape _trees = new ClearShape(true, 1f, 3f);
 
         private LoogaSplinePath _path;
 
@@ -52,26 +50,50 @@ namespace LoogaSoft.Terrain.Stamps
         internal int Revision { get; private set; }
 
         public ClearShape Objects => _objects;
-        public ClearShape Trees => _trees;
         public ClearShape Details => _details;
 
         /// <summary>The spline path whose distance field gives the clear.</summary>
         public LoogaSplinePath Path => _path ? _path : _path = GetComponent<LoogaSplinePath>();
 
         /// <summary>Sets the clear settings. Converters and tests use it.</summary>
-        public void SetClear(ClearShape objects, ClearShape trees, ClearShape details)
+        public void SetClear(ClearShape objects, ClearShape details)
         {
             _objects = objects;
-            _trees = trees;
             _details = details;
             Revision++;
             LoogaStampWorld.RevisionChanges++;
         }
 
-        /// <summary>World XZ rectangle that decides which tiles get the clear: the cull rectangle of the path.</summary>
-        internal Rect GetCullRect(HeightMapping mapping)
+        // Unity also calls it when the component is added in the editor.
+        private void Reset()
         {
-            return Path ? Path.GetCullRect(mapping) : Rect.zero;
+            _dataVersion = StampUpgrade.CurrentVersion;
+        }
+
+        /// <summary>
+        /// Joins the tree clear of old data with the object clear: both removed objects. Returns true when it changed the
+        /// component.
+        /// </summary>
+        internal bool UpgradeData()
+        {
+            if (_dataVersion >= StampUpgrade.CurrentVersion) return false;
+            if (_trees.Enabled)
+            {
+                _objects = _objects.Enabled
+                    ? new ClearShape(true, Mathf.Max(_objects.Width, _trees.Width),
+                        Mathf.Max(_objects.Smoothness, _trees.Smoothness))
+                    : _trees;
+            }
+            _dataVersion = StampUpgrade.CurrentVersion;
+            Revision++;
+            LoogaStampWorld.RevisionChanges++;
+            return true;
+        }
+
+        /// <summary>World XZ rectangle that decides which tiles get the clear: the cull rectangle of the path.</summary>
+        internal Rect GetCullRect()
+        {
+            return Path ? Path.GetCullRect() : Rect.zero;
         }
 
         private void OnValidate()

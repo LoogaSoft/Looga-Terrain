@@ -12,8 +12,6 @@
 int _UseWaterFilter;
 // x = signed distance past the water edge, y = water level of the nearest edge. Both in metres.
 Texture2D<float4> _WaterField;
-// Field UV = tile UV (0 to 1 over the terrain size) * scale.
-float2 _WaterFieldScale;
 // World height of the terrain position, and the height of one heightmap texture unit, in metres.
 float _WaterTerrainHeight;
 float _WaterRealHeight;
@@ -47,7 +45,7 @@ float WaterFilterWeight(float2 tileUv, float2 noiseUv, float heightmapValue)
     float weight = 1;
     if (_UseWaterFilter)
     {
-        float2 water = _WaterField.SampleLevel(looga_linear_clamp_sampler, tileUv * _WaterFieldScale, 0).xy;
+        float2 water = _WaterField.SampleLevel(looga_linear_clamp_sampler, GridUv(_WaterField, tileUv), 0).xy;
         float edge = WaterBandEnabled(LOOGA_WATER_EDGE_BAND) ? WaterBand(LOOGA_WATER_EDGE_BAND, water.x, noiseUv) : 0;
         float low = 0;
         if (WaterBandEnabled(LOOGA_WATER_LOW_DISTANCE) || WaterBandEnabled(LOOGA_WATER_LOW_HEIGHT))

@@ -45,7 +45,7 @@ LayerOutput InsertLayer(float weight, float layer, float4 weights, float4 layers
     return output;
 }
 
-// 1 inside the range. The smoothness widens the range on each side with a smoothstep edge, like MicroVerse.
+// 1 inside the range. The smoothness widens the range on each side with a smoothstep edge.
 float RangeWeight(float2 range, float2 smoothness, float value)
 {
     smoothness = max(0.00001, smoothness);

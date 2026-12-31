@@ -63,12 +63,10 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(heights.ReadTile(1), Has.All.EqualTo((ushort)expected));
         }
 
-        // MicroVerse rounds to 16 bits after each stamp, so adds below half a step have no effect.
-        [TestCase(HeightMapping.MicroVerseParity, 0)]
-        [TestCase(HeightMapping.WorldAligned, 3)]
-        public void SmallAddsDependOnPerStampRounding(HeightMapping mapping, int expectedSteps)
+        // The evaluation rounds to 16 bits only at its end, so adds below half a step add up.
+        [Test]
+        public void SmallAddsAddUp()
         {
-            SetMapping(mapping);
             AddStamp(HeightCombineMode.Override, new Vector3(100f, 50.3f, 50f), 400f, FalloffShape.Global);
             for (int i = 0; i < 10; i++)
             {
@@ -77,7 +75,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             using StampHeights heights = _world.EvaluateHeights();
             int start = Mathf.RoundToInt(50.3f / RealHeight * 65535f);
             ushort[] tile = heights.ReadTile(0);
-            Assert.That(tile[64 * Resolution + 64] - start, Is.EqualTo(expectedSteps));
+            Assert.That(tile[64 * Resolution + 64] - start, Is.EqualTo(3));
         }
 
         [Test]
@@ -94,6 +92,36 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(tile[64 * Resolution + 10], Is.EqualTo(low), "Outside the outer radius");
             int edge = tile[64 * Resolution + 40];
             Assert.That(edge, Is.GreaterThan(low).And.LessThan(high), "Inside the falloff band");
+        }
+
+        // Constant noise of 6 m (balance -0.5, frequency 0 and amplitude 12) moves the outer edge of a round stamp inward by
+        // 6 m, less where the weight is higher. The terrain height and the stamp size have no effect.
+        [TestCase(60f)]
+        [TestCase(80f)]
+        public void EdgeNoiseIsInMetres(float size)
+        {
+            AddStamp(HeightCombineMode.Override, new Vector3(100f, 20f, 50f), 400f, FalloffShape.Global);
+            LoogaHeightStamp hill = AddStamp(HeightCombineMode.Max, new Vector3(50f, 60f, 50f), size, FalloffShape.Range);
+            hill.Falloff.SetShape(FalloffShape.Range, new Vector2(0f, 1f), FalloffEasing.Linear);
+            ushort[] plain;
+            using (StampHeights heights = _world.EvaluateHeights())
+            {
+                plain = heights.ReadTile(0);
+            }
+            hill.Falloff.SetNoise(StampNoiseType.Fbm, StampNoiseSpace.World, 0f, 12f, 0f, -0.5f);
+            hill.MarkChanged();
+            using StampHeights moved = _world.EvaluateHeights();
+            ushort[] noise = moved.ReadTile(0);
+            int low = Mathf.RoundToInt(20f / RealHeight * 65535f);
+            int high = Mathf.RoundToInt(60f / RealHeight * 65535f);
+            for (int x = 20; x <= 64; x++)
+            {
+                float radius = (64 - x) * 100f / (Resolution - 1);
+                float weight = (plain[64 * Resolution + x] - low) / (float)(high - low);
+                float outer = size * 0.5f - 6f * (1f - weight);
+                float expected = Mathf.Lerp(low, high, 1f - Mathf.Clamp01(radius / outer));
+                Assert.That(noise[64 * Resolution + x], Is.EqualTo(expected).Within(4f), "Sample " + x);
+            }
         }
 
         // A white stamp from 20 m to 60 m with sink 1.2 meets the 20 m ground at weight 1/6. Weight mode mixes it in
@@ -352,13 +380,6 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             stamp.SetHeight(mode, null, 0f, 1f, Vector2.zero);
             stamp.Falloff.SetShape(shape, new Vector2(0.8f, 1f), FalloffEasing.Linear);
             return stamp;
-        }
-
-        private void SetMapping(HeightMapping mapping)
-        {
-            var serialized = new UnityEditor.SerializedObject(_world);
-            serialized.FindProperty("_mapping").enumValueIndex = (int)mapping;
-            serialized.ApplyModifiedPropertiesWithoutUndo();
         }
     }
 }

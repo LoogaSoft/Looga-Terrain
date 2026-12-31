@@ -219,9 +219,9 @@ namespace LoogaSoft.Terrain.Stamps.Tests
 
         private int MoveBox(Vector3 position)
         {
-            Rect old = _box.GetCullRect(HeightMapping.MicroVerseParity);
+            Rect old = _box.GetCullRect();
             _box.transform.position = position;
-            Rect moved = _box.GetCullRect(HeightMapping.MicroVerseParity);
+            Rect moved = _box.GetCullRect();
             return _world.UpdateTextureRegion(Rect.MinMaxRect(Mathf.Min(old.xMin, moved.xMin),
                 Mathf.Min(old.yMin, moved.yMin), Mathf.Max(old.xMax, moved.xMax), Mathf.Max(old.yMax, moved.yMax)));
         }

@@ -18,15 +18,12 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private bool _clearObjects = true;
         [Tooltip("Remove the details of earlier detail stamps.")]
         [SerializeField] private bool _clearDetails = true;
-        [Tooltip("Kept from MicroVerse content. Looga Stamps places no terrain trees.")]
-        [SerializeField] private bool _clearTrees = true;
         [Tooltip("Multiplies the clear weight.")]
         [SerializeField, Min(0f)] private float _weight = 1f;
 
         [Header("Falloff")]
         [SerializeField] private StampFalloff _falloff = new StampFalloff();
-        [Tooltip("Texture falloff only. On: sample the falloff texture with clamped UV and ignore its rotation, " +
-                 "scale and offset. Off: repeat the texture and use them.")]
+        [Tooltip("Texture falloff only. On: the edge pixels of the texture continue outside it. Off: the texture repeats.")]
         [SerializeField] private bool _clampFalloffTexture;
 
         [Header("Filters")]
@@ -34,12 +31,9 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private StampWeightNoise _weightNoise = new StampWeightNoise();
         [Tooltip("Combines with the first weight noise by its operation.")]
         [SerializeField] private StampWeightNoise _weight2Noise = new StampWeightNoise();
-        [Tooltip("Slope in degrees. The slope measure sets how the slope is measured.")]
+        [Tooltip("Slope of the ground in degrees: 0 = level, 90 = vertical.")]
         [SerializeField] private StampRangeFilter _slopeFilter = new StampRangeFilter();
-        [Tooltip("Parity: like MicroVerse, the value also grows with the terrain height. " +
-                 "Steepness: the true angle of the ground in degrees.")]
-        [SerializeField] private SlopeMeasure _slopeMeasure;
-        [Tooltip("Steepness only: distance in metres. The filter reads the steepest ground within it, so it also " +
+        [Tooltip("Distance in metres. The slope filter reads the steepest ground within it, so it also " +
                  "takes the ground next to a steep face.")]
         [SerializeField, Min(0f)] private float _slopeReach;
         [Tooltip("Terrain height in metres above the terrain position.")]
@@ -59,9 +53,13 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField, Range(0f, 1f)] private float _otherTextureWeight = 1f;
         [SerializeField] private List<TextureFilterLayer> _textureFilters = new();
 
+        // 0 = saved before slopes were true angles. See StampUpgrade.
+        [SerializeField, HideInInspector] private int _dataVersion;
+        // Read only by the upgrade of old data: 1 = the slope filter already used the true angle.
+        [SerializeField, HideInInspector] private int _slopeMeasure;
+
         public bool ClearObjects => _clearObjects;
         public bool ClearDetails => _clearDetails;
-        public bool ClearTrees => _clearTrees;
         public float Weight => _weight;
         /// <summary>The area of the stamp: the area of its biome (<see cref="LoogaBiome"/>) when it is under one.</summary>
         public StampFalloff Falloff => LoogaBiome.Of(this) is { } biome ? biome.Area : _falloff;
@@ -69,7 +67,6 @@ namespace LoogaSoft.Terrain.Stamps
         public StampWeightNoise WeightNoise => _weightNoise;
         public StampWeightNoise Weight2Noise => _weight2Noise;
         public StampRangeFilter SlopeFilter => _slopeFilter;
-        public SlopeMeasure SlopeMeasure => _slopeMeasure;
         public float SlopeReach => _slopeReach;
         public StampRangeFilter HeightFilter => _heightFilter;
         public StampWaterFilter WaterFilter => _waterFilter;
@@ -81,21 +78,20 @@ namespace LoogaSoft.Terrain.Stamps
         public IReadOnlyList<TextureFilterLayer> TextureFilters => _textureFilters;
 
         /// <summary>Sets the clear settings. Converters and tests use it.</summary>
-        public void SetClear(bool clearObjects, bool clearDetails, bool clearTrees, float weight, bool clampFalloffTexture)
+        public void SetClear(bool clearObjects, bool clearDetails, float weight, bool clampFalloffTexture)
         {
             _clearObjects = clearObjects;
             _clearDetails = clearDetails;
-            _clearTrees = clearTrees;
             _weight = weight;
             _clampFalloffTexture = clampFalloffTexture;
             MarkChanged();
         }
 
-        /// <summary>Sets how the slope filter measures the slope.</summary>
-        /// <param name="reach">Steepness only: the filter reads the steepest ground within this distance (m).</param>
-        public void SetSlopeMeasure(SlopeMeasure measure, float reach = 0f)
+        /// <summary>
+        /// Sets the distance in metres within which the slope filter reads the steepest ground. 0 reads only the point.
+        /// </summary>
+        public void SetSlopeReach(float reach)
         {
-            _slopeMeasure = measure;
             _slopeReach = Mathf.Max(0f, reach);
             MarkChanged();
         }
@@ -116,9 +112,24 @@ namespace LoogaSoft.Terrain.Stamps
             LoogaBiome.Of(this)?.ApplyGround(layers, weights, _textureFilterEnabled);
         }
 
-        internal override Rect GetCullRect(HeightMapping mapping)
+        // Unity also calls it when the component is added in the editor.
+        private void Reset()
         {
-            return _waterFilter.Limit(FalloffCullRect(Falloff, transform, mapping));
+            _dataVersion = StampUpgrade.CurrentVersion;
+        }
+
+        internal override bool UpgradeData(in StampUpgrade upgrade)
+        {
+            if (_dataVersion >= StampUpgrade.CurrentVersion) return false;
+            if (_slopeMeasure == 0) upgrade.Convert(_slopeFilter);
+            _dataVersion = StampUpgrade.CurrentVersion;
+            MarkChanged();
+            return true;
+        }
+
+        internal override Rect GetCullRect()
+        {
+            return _waterFilter.Limit(FalloffCullRect(Falloff, transform));
         }
 
         private void OnDrawGizmosSelected()

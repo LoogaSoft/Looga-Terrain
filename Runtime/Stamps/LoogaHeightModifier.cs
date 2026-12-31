@@ -34,7 +34,7 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>World XZ rectangle that decides which tiles get the modifier.</summary>
-        internal abstract Rect GetCullRect(HeightMapping mapping);
+        internal abstract Rect GetCullRect();
     }
 
     /// <summary>Detects changes of the serialized settings of a stamp between two OnValidate calls.</summary>
