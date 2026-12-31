@@ -64,6 +64,21 @@ namespace LoogaSoft.Terrain.Stamps
                  "1 = the top sinks to the bottom. Min stamps rise by the same amount.")]
         [SerializeField, Range(0.1f, 4f)] private float _sinkDepth = 1.2f;
 
+        [Header("Area Profile")]
+        [Tooltip("Shapes the ground along the edge of the spline area or water area of the falloff, for example a shore, " +
+                 "a bank or a ramp. Other falloff shapes ignore it.")]
+        [SerializeField] private bool _useAreaProfile;
+        [Tooltip("Height in metres, added to the stamp height, over the distance from the area edge in metres. " +
+                 "Distances inside the area are negative. Past the first and the last key the height stays level. " +
+                 "The falloff still sets where the stamp applies.")]
+        [SerializeField] private AnimationCurve _areaProfile = AnimationCurve.Linear(0f, 0f, 100f, -10f);
+
+        private const int AreaProfileSamples = 1024;
+
+        // Unity keeps private fields over a script reload, so the texture is not lost.
+        private Texture2D _areaProfileTexture;
+        private bool _areaProfileChanged;
+
         /// <summary>True when the child places set the areas of the stamp.</summary>
         public bool ChildPlaces => _childPlaces;
         public HeightCombineMode Mode => _mode;
@@ -81,6 +96,24 @@ namespace LoogaSoft.Terrain.Stamps
         public StampFalloff Falloff => _falloff;
         public FalloffApply FalloffApply => _falloffApply;
         public float SinkDepth => _sinkDepth;
+
+        public bool UseAreaProfile => _useAreaProfile;
+        public AnimationCurve AreaProfile => new AnimationCurve(_areaProfile.keys);
+
+        /// <summary>True when the area profile changes the height: it is on, has keys and the falloff has an area.</summary>
+        internal bool HasAreaProfile => _useAreaProfile && _areaProfile.length > 0 &&
+            (_falloff.Shape == FalloffShape.SplineArea && _falloff.SplineArea ||
+             _falloff.Shape == FalloffShape.WaterArea && _falloff.WaterArea);
+
+        /// <summary>Distances in metres of the first and the last sample of the profile texture.</summary>
+        internal Vector2 AreaProfileSpan
+        {
+            get
+            {
+                float first = _areaProfile[0].time;
+                return new Vector2(first, Mathf.Max(first + 0.01f, _areaProfile[_areaProfile.length - 1].time));
+            }
+        }
 
         /// <summary>True when the stamp applies the Sink falloff. Override stamps always use the weight.</summary>
         internal bool Sinks => _falloffApply == FalloffApply.Sink && _mode != HeightCombineMode.Override;
@@ -111,6 +144,43 @@ namespace LoogaSoft.Terrain.Stamps
             _falloffApply = apply;
             _sinkDepth = Mathf.Clamp(sinkDepth, 0.1f, 4f);
             MarkChanged();
+        }
+
+        /// <summary>
+        /// Sets the height in metres over the distance from the edge of the falloff area. Null turns the profile off.
+        /// </summary>
+        public void SetAreaProfile(AnimationCurve profile)
+        {
+            _useAreaProfile = profile != null;
+            if (profile != null) _areaProfile = new AnimationCurve(profile.keys);
+            _areaProfileChanged = true;
+            MarkChanged();
+        }
+
+        /// <summary>The area profile as a texture with one row. The samples go from the first to the last key.</summary>
+        internal Texture2D GetAreaProfileTexture()
+        {
+            if (_areaProfileTexture && !_areaProfileChanged) return _areaProfileTexture;
+            if (!_areaProfileTexture)
+            {
+                _areaProfileTexture = new Texture2D(AreaProfileSamples, 1, TextureFormat.RFloat, false, true)
+                {
+                    name = "Looga Area Profile",
+                    wrapMode = TextureWrapMode.Clamp,
+                    filterMode = FilterMode.Bilinear,
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+            }
+            Vector2 span = AreaProfileSpan;
+            var values = new float[AreaProfileSamples];
+            for (int i = 0; i < values.Length; i++)
+            {
+                values[i] = _areaProfile.Evaluate(Mathf.Lerp(span.x, span.y, i / (values.Length - 1f)));
+            }
+            _areaProfileTexture.SetPixelData(values, 0);
+            _areaProfileTexture.Apply(false, false);
+            _areaProfileChanged = false;
+            return _areaProfileTexture;
         }
 
         /// <summary>Applies the stamp at its child places. Off = at its own transform.</summary>
@@ -180,6 +250,17 @@ namespace LoogaSoft.Terrain.Stamps
                 return StampMapping.CullRect(_falloff.PaintedArea.transform);
             }
             return StampMapping.CullRect(transform);
+        }
+
+        protected override void OnValidate()
+        {
+            base.OnValidate();
+            _areaProfileChanged = true;
+        }
+
+        private void OnDestroy()
+        {
+            if (_areaProfileTexture) DestroyImmediate(_areaProfileTexture);
         }
 
         private bool TryGetSource(out LoogaStampTextureSource source)

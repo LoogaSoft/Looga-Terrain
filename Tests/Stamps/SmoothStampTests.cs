@@ -82,6 +82,24 @@ namespace LoogaSoft.Terrain.Stamps.Tests
         }
 
         [Test]
+        public void PassesGiveTheSameHeightsAsOneStampForEachPass()
+        {
+            AddHill();
+            LoogaSmoothStamp smooth = AddSmooth(5f, 100f);
+            ushort[][] once = Evaluate();
+            LoogaSmoothStamp second = AddSmooth(5f, 100f);
+            LoogaSmoothStamp third = AddSmooth(5f, 100f);
+            ushort[][] expected = Evaluate();
+            second.enabled = third.enabled = false;
+            smooth.SetPasses(3);
+            ushort[][] actual = Evaluate();
+            Assert.That(expected, Is.Not.EqualTo(once), "Three stamps smooth more than one");
+            Assert.That(actual, Is.EqualTo(expected));
+            smooth.SetPasses(1);
+            Assert.That(Evaluate(), Is.EqualTo(once), "Back to one pass");
+        }
+
+        [Test]
         public void MaxChangeLimitsTheChange()
         {
             AddHill();

@@ -102,6 +102,57 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             }
         }
 
+        // Before the profile, a slope along an outline needed one Override stamp for each step.
+        [Test]
+        public void AreaProfileGivesTheSameHeightsAsOneStampForEachStep()
+        {
+            var steps = new (float distance, float height)[] { (0f, 19f), (6f, 17f), (14f, 16f), (30f, 8f) };
+            var single = new List<GameObject>();
+            float previous = -0.01f;
+            foreach ((float distance, float height) in steps)
+            {
+                LoogaHeightStamp one = AddStamp("Step", null, FalloffShape.SplineArea, HeightCombineMode.Override);
+                one.Falloff.SetShape(FalloffShape.SplineArea, Vector2.one, FalloffEasing.Linear);
+                one.Falloff.SetSplineArea(Area(), distance - previous, previous, true);
+                Place(one.transform, new Vector3(150f, height, 50f), 0f, new Vector3(400f, 1f, 200f));
+                single.Add(one.gameObject);
+                previous = distance;
+            }
+            ushort[][] expected = Evaluate();
+            single.ForEach(Object.DestroyImmediate);
+            ushort[][] flat = Evaluate();
+
+            LoogaHeightStamp stamp = AddStamp("Profile", null, FalloffShape.SplineArea, HeightCombineMode.Override);
+            stamp.Falloff.SetShape(FalloffShape.SplineArea, Vector2.one, FalloffEasing.Linear);
+            stamp.Falloff.SetSplineArea(Area(), 0.01f, -0.01f, true);
+            Place(stamp.transform, new Vector3(150f, 20f, 50f), 0f, new Vector3(400f, 1f, 200f));
+            var profile = new AnimationCurve();
+            foreach ((float distance, float height) in steps)
+            {
+                profile.AddKey(distance, height - 20f);
+            }
+            for (int i = 0; i < profile.length; i++)
+            {
+                AnimationUtility.SetKeyLeftTangentMode(profile, i, AnimationUtility.TangentMode.Linear);
+                AnimationUtility.SetKeyRightTangentMode(profile, i, AnimationUtility.TangentMode.Linear);
+            }
+            stamp.SetAreaProfile(profile);
+            ushort[][] actual = Evaluate();
+            // 4 height units are 2.4 cm: the profile texture rounds the corners between two steps.
+            for (int i = 0; i < TileCount; i++)
+            {
+                Assert.That(expected[i], Is.Not.EqualTo(flat[i]), "The steps change tile " + i);
+                Assert.That(actual[i], Is.EqualTo(expected[i]).Within(4), "Tile " + i);
+            }
+
+            stamp.SetAreaProfile(AnimationCurve.Constant(0f, 30f, 5f));
+            Assert.That(Evaluate(), Is.Not.EqualTo(actual), "A new profile replaces the old one");
+            stamp.Falloff.SetShape(FalloffShape.Global, Vector2.one, FalloffEasing.Linear);
+            ushort[][] ignored = Evaluate();
+            stamp.SetAreaProfile(null);
+            Assert.That(Evaluate(), Is.EqualTo(ignored), "A falloff without an area ignores the profile");
+        }
+
         [Test]
         public void OnlyActiveDirectChildrenArePlaces()
         {

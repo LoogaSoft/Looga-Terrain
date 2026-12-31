@@ -2089,14 +2089,20 @@ namespace LoogaSoft.Terrain.Stamps
         private void EvaluateWithBarriers(List<StampTile> tiles, RenderTexture[] outputs,
             List<LoogaHeightModifier> modifiers)
         {
+            // A stamp with more than one pass is in the list one time for each pass.
             var barriers = new List<LoogaNeighbourhoodStamp>();
+            var passes = new List<int>();
             var segments = new List<List<LoogaHeightModifier>> { new() };
             foreach (LoogaHeightModifier modifier in modifiers)
             {
                 if (modifier is LoogaNeighbourhoodStamp barrier)
                 {
-                    barriers.Add(barrier);
-                    segments.Add(new List<LoogaHeightModifier>());
+                    for (int pass = 0; pass < barrier.Passes; pass++)
+                    {
+                        barriers.Add(barrier);
+                        passes.Add(pass);
+                        segments.Add(new List<LoogaHeightModifier>());
+                    }
                 }
                 else
                 {
@@ -2130,7 +2136,7 @@ namespace LoogaSoft.Terrain.Stamps
                     {
                         if (!neighbour || needed[k].Contains(neighbour)) continue;
                         if (!StampMapping.Touches(all[neighbour].WorldRect, read)) continue;
-                        if (_evaluator.HasNeighbourhoodRing(all[neighbour], barriers[k])) continue;
+                        if (_evaluator.HasNeighbourhoodRing(all[neighbour], barriers[k], passes[k])) continue;
                         needed[k].Add(neighbour);
                     }
                 }
@@ -2179,7 +2185,7 @@ namespace LoogaSoft.Terrain.Stamps
                     if (!ends && barriers[k].ReadsNeighbours &&
                         StampMapping.Touches(tile.WorldRect, Grow(_evaluator.AreaOf(barriers[k]), barriers[k].Reach)))
                     {
-                        _evaluator.StoreNeighbourhoodRing(tile, barriers[k], state);
+                        _evaluator.StoreNeighbourhoodRing(tile, barriers[k], passes[k], state);
                     }
                     if (ends)
                     {
@@ -2208,7 +2214,7 @@ namespace LoogaSoft.Terrain.Stamps
                         if (StampMapping.Touches(all[neighbour].WorldRect, read)) RunSegments(neighbour, k);
                     }
                 }
-                _evaluator.ApplyNeighbourhood(tile, barrier, states.Get(tile), around);
+                _evaluator.ApplyNeighbourhood(tile, barrier, passes[k], states.Get(tile), around);
             }
         }
 
@@ -2310,9 +2316,11 @@ namespace LoogaSoft.Terrain.Stamps
             foreach (LoogaHeightModifier modifier in modifiers)
             {
                 if (modifier is not LoogaNeighbourhoodStamp stamp) continue;
-                if (StampMapping.Touches(Grow(stamp.GetCullRect(), stamp.Reach), region))
+                // Repeated Gaussian blurs reach as far as one blur with the root of their number times the sigma.
+                float stampReach = stamp.Reach * Mathf.Sqrt(stamp.Passes);
+                if (StampMapping.Touches(Grow(stamp.GetCullRect(), stampReach), region))
                 {
-                    reach = Mathf.Max(reach, stamp.Reach);
+                    reach = Mathf.Max(reach, stampReach);
                 }
             }
             return reach > 0f ? Grow(region, reach) : region;

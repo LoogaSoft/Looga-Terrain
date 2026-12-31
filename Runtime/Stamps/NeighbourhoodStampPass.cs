@@ -102,8 +102,11 @@ namespace LoogaSoft.Terrain.Stamps
         private int _talusWaterWeightKernel;
         private int _talusApplyKernel;
         private ErosionStampPass _erosion;
-        private readonly Dictionary<(UnityEngine.Terrain, LoogaNeighbourhoodStamp), Ring> _rings = new();
-        private readonly List<(UnityEngine.Terrain, LoogaNeighbourhoodStamp)> _deadRings = new();
+        // Each pass of a stamp has its own rings.
+        private readonly Dictionary<(UnityEngine.Terrain, LoogaNeighbourhoodStamp, int), Ring> _rings = new();
+        private readonly List<(UnityEngine.Terrain, LoogaNeighbourhoodStamp, int)> _deadRings = new();
+        // The pass that BuildApron reads the rings of.
+        private int _pass;
 
         // The layout of a ring depends on the resolution and the depth.
         private struct Ring
@@ -168,7 +171,7 @@ namespace LoogaSoft.Terrain.Stamps
             _deadRings.Clear();
             foreach (var key in _rings.Keys)
             {
-                if (!key.Item1 || !key.Item2) _deadRings.Add(key);
+                if (!key.Item1 || !key.Item2 || key.Item3 >= key.Item2.Passes) _deadRings.Add(key);
             }
             foreach (var key in _deadRings)
             {
@@ -177,18 +180,23 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        /// <summary>True when the tile has a ring for the stamp with this resolution and reach.</summary>
-        internal bool HasRing(in StampTile tile, LoogaNeighbourhoodStamp stamp)
+        /// <summary>Sets the pass of the stamp that applies next.</summary>
+        internal void BeginPass(int pass)
         {
-            return TryGetRing(tile.Terrain, tile, stamp, out _);
+            _pass = pass;
         }
 
-        /// <summary>Stores the border ring of the tile state before the stamp. It replaces the old one.</summary>
-        internal void StoreRing(in StampTile tile, LoogaNeighbourhoodStamp stamp,
-            RenderTexture state)
+        /// <summary>True when the tile has a ring for a pass of the stamp with this resolution and reach.</summary>
+        internal bool HasRing(in StampTile tile, LoogaNeighbourhoodStamp stamp, int pass)
+        {
+            return TryGetRing(tile.Terrain, tile, stamp, pass, out _);
+        }
+
+        /// <summary>Stores the border ring of the tile state before a pass of the stamp. It replaces the old one.</summary>
+        internal void StoreRing(in StampTile tile, LoogaNeighbourhoodStamp stamp, int pass, RenderTexture state)
         {
             int depth = Depth(tile, stamp);
-            var key = (tile.Terrain, stamp);
+            var key = (tile.Terrain, stamp, pass);
             if (!_rings.TryGetValue(key, out Ring ring) || ring.Resolution != tile.Resolution || ring.Depth != depth)
             {
                 if (ring.Texture) Release(ring.Texture);
@@ -232,7 +240,7 @@ namespace LoogaSoft.Terrain.Stamps
             for (int slot = 0; slot < 9; slot++)
             {
                 if (slot == 4) continue;
-                bool present = TryGetRing(neighbours[slot], tile, stamp, out Ring ring);
+                bool present = TryGetRing(neighbours[slot], tile, stamp, _pass, out Ring ring);
                 if (present) mask |= 1 << slot;
                 _compute.SetTexture(_apronKernel, RingIds[slot], present ? ring.Texture : state);
             }
@@ -477,9 +485,10 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         // A neighbour ring fits when the neighbour has the resolution of the tile. Tiles of a world have one size.
-        private bool TryGetRing(UnityEngine.Terrain terrain, in StampTile tile, LoogaNeighbourhoodStamp stamp, out Ring ring)
+        private bool TryGetRing(UnityEngine.Terrain terrain, in StampTile tile, LoogaNeighbourhoodStamp stamp, int pass,
+            out Ring ring)
         {
-            return _rings.TryGetValue((terrain, stamp), out ring) && ring.Texture &&
+            return _rings.TryGetValue((terrain, stamp, pass), out ring) && ring.Texture &&
                 ring.Resolution == tile.Resolution && ring.Depth == Depth(tile, stamp);
         }
 

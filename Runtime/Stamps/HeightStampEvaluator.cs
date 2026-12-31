@@ -38,6 +38,9 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int FalloffApplyId = Shader.PropertyToID("_FalloffApply");
         private static readonly int SinkDepthId = Shader.PropertyToID("_SinkDepth");
         private static readonly int HeightRangeId = Shader.PropertyToID("_HeightRange");
+        private static readonly int UseAreaProfileId = Shader.PropertyToID("_UseAreaProfile");
+        private static readonly int AreaProfileId = Shader.PropertyToID("_AreaProfile");
+        private static readonly int AreaProfileSpanId = Shader.PropertyToID("_AreaProfileSpan");
         private static readonly int FalloffShapeId = Shader.PropertyToID("_FalloffShape");
         private static readonly int FalloffRangeId = Shader.PropertyToID("_FalloffRange");
         private static readonly int FalloffEasingId = Shader.PropertyToID("_FalloffEasing");
@@ -473,14 +476,15 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>
-        /// Applies a neighbourhood stamp to the evaluation state of one tile. The stamp reads the state and the stored
+        /// Applies one pass of a neighbourhood stamp to the evaluation state of one tile. The stamp reads the state and the stored
         /// border rings of the neighbours: slot = (z offset + 1) * 3 + (x offset + 1), slot 4 is the tile. A null slot
         /// or a slot without a ring is a missing neighbour.
         /// </summary>
-        internal void ApplyNeighbourhood(in StampTile tile, LoogaNeighbourhoodStamp stamp, RenderTexture state,
+        internal void ApplyNeighbourhood(in StampTile tile, LoogaNeighbourhoodStamp stamp, int pass, RenderTexture state,
             UnityEngine.Terrain[] neighbours)
         {
             _neighbourhood ??= new NeighbourhoodStampPass();
+            _neighbourhood.BeginPass(pass);
             var context = new NeighbourhoodTile(_neighbourhood, tile, stamp, state, neighbours, _distanceField,
                 _waterFields);
             try
@@ -493,17 +497,18 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        /// <summary>True when the tile has a stored border ring for the neighbourhood stamp.</summary>
-        internal bool HasNeighbourhoodRing(in StampTile tile, LoogaNeighbourhoodStamp stamp)
+        /// <summary>True when the tile has a stored border ring for the pass of the neighbourhood stamp.</summary>
+        internal bool HasNeighbourhoodRing(in StampTile tile, LoogaNeighbourhoodStamp stamp, int pass)
         {
-            return _neighbourhood != null && _neighbourhood.HasRing(tile, stamp);
+            return _neighbourhood != null && _neighbourhood.HasRing(tile, stamp, pass);
         }
 
-        /// <summary>Stores the border ring of the tile state before the neighbourhood stamp.</summary>
-        internal void StoreNeighbourhoodRing(in StampTile tile, LoogaNeighbourhoodStamp stamp, RenderTexture state)
+        /// <summary>Stores the border ring of the tile state before the pass of the neighbourhood stamp.</summary>
+        internal void StoreNeighbourhoodRing(in StampTile tile, LoogaNeighbourhoodStamp stamp, int pass,
+            RenderTexture state)
         {
             _neighbourhood ??= new NeighbourhoodStampPass();
-            _neighbourhood.StoreRing(tile, stamp, state);
+            _neighbourhood.StoreRing(tile, stamp, pass, state);
         }
 
         internal void ReleaseDeadNeighbourhoodRings()
@@ -966,6 +971,10 @@ namespace LoogaSoft.Terrain.Stamps
             target.SetInt(CombineModeId, (int)stamp.Mode);
             target.SetInt(FalloffApplyId, stamp.Sinks ? (int)FalloffApply.Sink : (int)FalloffApply.Weight);
             target.SetFloat(SinkDepthId, stamp.SinkDepth);
+            bool useProfile = stamp.HasAreaProfile;
+            target.SetInt(UseAreaProfileId, useProfile ? 1 : 0);
+            target.SetTexture(AreaProfileId, useProfile ? stamp.GetAreaProfileTexture() : Texture2D.blackTexture);
+            target.SetVector(AreaProfileSpanId, useProfile ? stamp.AreaProfileSpan : Vector2.up);
             SetFalloff(target, tile, stamp.Falloff, _distanceField, _waterFields, stamp.EvaluatedFalloffTexture);
         }
 

@@ -193,10 +193,15 @@ float AreaWeight(float field, float range)
     return saturate(distance / max(0.0001, range));
 }
 
+// Signed distance to the edge of the spline area or water area in metres, negative inside.
+float AreaField(float2 tileUv)
+{
+    return _AreaDistance.SampleLevel(sampler_AreaDistance, GridUv(_AreaDistance, tileUv), 0).r;
+}
+
 float SplineAreaFalloff(float2 tileUv, float noise)
 {
-    return AreaWeight(
-        _AreaDistance.SampleLevel(sampler_AreaDistance, GridUv(_AreaDistance, tileUv), 0).r, _AreaRange - noise);
+    return AreaWeight(AreaField(tileUv), _AreaRange - noise);
 }
 
 float PaintedWeight(float2 worldNoiseUv)

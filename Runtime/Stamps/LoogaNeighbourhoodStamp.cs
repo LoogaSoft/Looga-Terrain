@@ -20,6 +20,9 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>False for a stamp that reads no neighbour heights. Its tiles then need no border rings.</summary>
         internal virtual bool ReadsNeighbours => true;
 
+        /// <summary>How many times the stamp applies, one after the other. Each pass reads the result of the last one.</summary>
+        internal virtual int Passes => 1;
+
         /// <summary>World XZ rectangle where the stamp can change the heights.</summary>
         protected abstract Rect GetArea();
 

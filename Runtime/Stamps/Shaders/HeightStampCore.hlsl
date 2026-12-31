@@ -31,6 +31,11 @@ float2 _HeightRange;
 int _FalloffApply;
 // Sink: drop at falloff weight 0 in stamp height units.
 float _SinkDepth;
+// Area profile: height in metres over the distance to the area edge. The first and the last texel hold the values at the
+// distances x and y.
+int _UseAreaProfile;
+Texture2D<float> _AreaProfile;
+float2 _AreaProfileSpan;
 
 // Spline path. The distance texture holds x = distance outside the spline width (metres) and y = world height of the
 // nearest polyline vertex.
@@ -96,6 +101,14 @@ float2 NoiseUv(float2 tileUv)
     return tileUv * _NoiseTransform.zw + _NoiseTransform.xy;
 }
 
+float AreaProfile(float2 tileUv)
+{
+    float width, height;
+    _AreaProfile.GetDimensions(width, height);
+    float position = saturate((AreaField(tileUv) - _AreaProfileSpan.x) / (_AreaProfileSpan.y - _AreaProfileSpan.x));
+    return _AreaProfile.SampleLevel(looga_linear_clamp_sampler, float2((position * (width - 1) + 0.5) / width, 0.5), 0);
+}
+
 // New height of a sample inside the stamp square.
 float StampHeight(float oldHeight, FalloffInput input)
 {
@@ -111,6 +124,7 @@ float StampHeight(float oldHeight, FalloffInput input)
     }
     float range = _HeightRange.y - _HeightRange.x;
     float newHeight = _HeightRange.x + stampSample * range;
+    if (_UseAreaProfile) newHeight += AreaProfile(input.tileUv) / _RealHeight;
     if (sink)
     {
         // The surface sinks toward the edge until the combine keeps the previous height there. A Min stamp rises.

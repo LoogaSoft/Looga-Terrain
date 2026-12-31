@@ -11,10 +11,15 @@ namespace LoogaSoft.Terrain.Stamps
     [AddComponentMenu("Looga/Stamps/Smooth Stamp")]
     public sealed class LoogaSmoothStamp : LoogaNeighbourhoodStamp
     {
+        private const int MaximumPasses = 8;
+
         [Header("Smoothing")]
         [Tooltip("Gaussian sigma in metres. The blur reads up to three sigma around each sample.")]
         [SerializeField, Range(0.5f, 21f)] private float _sigma = 5f;
-        [Tooltip("Largest height change in metres.")]
+        [Tooltip("Repeats the smoothing. More passes smooth wider shapes: 4 passes are like 2 times the sigma. Each pass " +
+                 "takes the time of one stamp.")]
+        [SerializeField, Range(1, MaximumPasses)] private int _passes = 1;
+        [Tooltip("Largest height change of one pass in metres.")]
         [SerializeField, Min(0f)] private float _maxChange = 3f;
         [SerializeField, Range(0f, 1f)] private float _strength = 1f;
         [Tooltip("Noise added to the smoothed height, in metres.")]
@@ -52,6 +57,15 @@ namespace LoogaSoft.Terrain.Stamps
 
         /// <summary>Distance in metres that the blur reads around each sample.</summary>
         public override float Reach => 3f * _sigma;
+
+        internal override int Passes => Mathf.Clamp(_passes, 1, MaximumPasses);
+
+        /// <summary>Sets how many times the smoothing repeats.</summary>
+        public void SetPasses(int passes)
+        {
+            _passes = Mathf.Clamp(passes, 1, MaximumPasses);
+            MarkChanged();
+        }
 
         public void SetSmoothing(float sigma, float maxChange, float strength)
         {

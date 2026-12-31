@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: Passes of the smooth stamp. One stamp repeats its smoothing up to 8 times, for wide and very smooth ground.
+- Added: Area Profile of the height stamp. A curve sets the height over the distance from the edge of the spline area or water area of the stamp,
+  so one stamp makes a complete shore, bank or ramp along any outline.
 - Added: Child Places of the height stamp. One stamp works at any number of places: each child object with a Stamp Place has its own position,
   turn, size and, if it is set, height texture. All other settings are on the stamp. An edit of one place updates only the ground near it.
 - Added: `LoogaHeightLayerStamp`, a base for generators. One stamp applies any number of generated height maps, for example all cliffs of a
