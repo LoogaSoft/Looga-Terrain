@@ -254,9 +254,9 @@ namespace LoogaSoft.Terrain.Benchmarks
             SaveReport(true);
             foreach (TerrainRenderer renderer in _renderers)
             {
-                renderer.enabled = false;
+                renderer.Enabled = false;
                 Destroy(renderer.Source.terrainData);
-                Destroy(renderer.gameObject);
+                Destroy(renderer.Owner.gameObject);
             }
             foreach (Texture2D normals in _normals.Values)
             {
@@ -338,7 +338,9 @@ namespace LoogaSoft.Terrain.Benchmarks
                 terrain.SetSplatMaterialPropertyBlock(properties);
                 terrain.materialTemplate = native;
                 _nativeMaterials.Add(native);
-                TerrainRenderer renderer = tileObject.AddComponent<TerrainRenderer>();
+                LoogaTerrainTile terrainTile = LoogaTerrainTile.GetOrAdd(tileObject);
+                TerrainRenderer renderer = terrainTile.Renderer;
+                renderer.Enabled = true;
                 renderer.Configure(_selection, _gpuSurface, _patchCount);
                 renderer.SetLodQuality(_errorPixels, !_noCulling);
                 renderer.SetShadowCasting(!_noTerrainShadows);
@@ -348,12 +350,11 @@ namespace LoogaSoft.Terrain.Benchmarks
                 }
                 Texture normals = _normals[data];
                 renderer.BindMaterialProperties += block => BindSurface(block, controls, data.holesTexture, normals);
-                renderer.enabled = false;
+                renderer.Enabled = false;
                 _renderers.Add(renderer);
                 if (_compareVirtual)
                 {
-                    var virtualTexture = tileObject.AddComponent<TerrainVirtualTexture>();
-                    virtualTexture.enabled = false;
+                    TerrainVirtualTexture virtualTexture = terrainTile.VirtualTexture;
                     virtualTexture.Configure(_virtualSettings, _pageProducer);
                     _virtualTextures.Add(virtualTexture);
                 }
@@ -433,10 +434,10 @@ namespace LoogaSoft.Terrain.Benchmarks
         {
             foreach (TerrainRenderer renderer in _renderers)
             {
-                renderer.enabled = _compareVirtual || gpu;
+                renderer.Enabled = _compareVirtual || gpu;
                 if (_compareVirtual)
                 {
-                    renderer.GetComponent<TerrainVirtualTexture>().enabled = gpu;
+                    ((LoogaTerrainTile)renderer.Owner).VirtualTexture.Enabled = gpu;
                 }
                 if ((_compareVirtual || gpu) && !renderer.IsReady)
                 {

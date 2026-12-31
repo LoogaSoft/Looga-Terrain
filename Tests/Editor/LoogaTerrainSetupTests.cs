@@ -1,0 +1,269 @@
+using System.Linq;
+using LoogaSoft.Terrain.Editor;
+using LoogaSoft.Terrain.Instances;
+using LoogaSoft.Terrain.Surface;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using Object = UnityEngine.Object;
+
+namespace LoogaSoft.Terrain.Tests
+{
+    public sealed class LoogaTerrainSetupTests
+    {
+        private const string OutputFolder = "Assets/Tests/LoogaTerrain/WorldSetupGenerated";
+        private Scene _scene;
+        private TerrainData _terrainData;
+
+        [SetUp]
+        public void SetUp()
+        {
+            _scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            _terrainData = new TerrainData { heightmapResolution = 33, size = new Vector3(32, 10, 32) };
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            AssetDatabase.DeleteAsset(OutputFolder);
+            if (_terrainData) Object.DestroyImmediate(_terrainData);
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        }
+
+        [Test]
+        public void ConfigureConnectsTerrainsAndCamerasOnce()
+        {
+            GameObject terrain = CreateTerrain(null);
+            var camera = new GameObject("Camera", typeof(Camera));
+            LoogaTerrain world = CreateWorld();
+            world.HideBehindHills = false;
+
+            LoogaTerrainSetupUtility.Configure(world);
+            LoogaTerrainSetupUtility.Configure(world);
+
+            LoogaTerrainTile tile = terrain.GetComponents<LoogaTerrainTile>().Single();
+            Assert.That(tile.World, Is.SameAs(world));
+            Assert.That(world.Groups.Count, Is.EqualTo(1));
+            Assert.That(tile.Renderer.IsReady, Is.True, tile.Renderer.Diagnostic);
+            Assert.That(tile.Plants.Enabled, Is.True);
+            Assert.That(tile.VirtualTexture.Enabled, Is.False);
+            Assert.That(camera.GetComponents<TerrainWaterCamera>().Length, Is.EqualTo(1));
+            Assert.That(camera.GetComponent<TerrainOcclusionCamera>(), Is.Null);
+        }
+
+        [Test]
+        public void DisabledWorldGivesTheTerrainBackToUnity()
+        {
+            GameObject owner = CreateTerrain(null);
+            var terrain = owner.GetComponent<UnityEngine.Terrain>();
+            LoogaTerrain world = CreateWorld();
+            LoogaTerrainSetupUtility.Configure(world);
+            Assert.That(terrain.drawHeightmap, Is.False);
+
+            world.enabled = false;
+            Assert.That(terrain.drawHeightmap, Is.True);
+            Assert.That(terrain.drawTreesAndFoliage, Is.True);
+            Assert.That(owner.GetComponent<LoogaTerrainTile>().Renderer.Enabled, Is.False);
+
+            world.enabled = true;
+            Assert.That(terrain.drawHeightmap, Is.False);
+        }
+
+        [Test]
+        public void TerrainsConnectInEachEnableOrder([Values(false, true)] bool worldFirst)
+        {
+            GameObject owner = CreateTerrain(null);
+            LoogaTerrain world = CreateWorld();
+            LoogaTerrainSetupUtility.Configure(world);
+            var tile = owner.GetComponent<LoogaTerrainTile>();
+            world.enabled = false;
+            tile.enabled = false;
+
+            world.enabled = worldFirst;
+            tile.enabled = true;
+            world.enabled = true;
+
+            Assert.That(tile.World, Is.SameAs(world));
+            Assert.That(tile.Renderer.IsReady, Is.True, tile.Renderer.Diagnostic);
+        }
+
+        [Test]
+        public void GroupSwitchesChangeOnlyTheirTerrains()
+        {
+            Transform near = new GameObject("Near").transform;
+            Transform far = new GameObject("Far").transform;
+            var nearTile = CreateTerrain(near).AddComponent<LoogaTerrainTile>();
+            var farTile = CreateTerrain(far).AddComponent<LoogaTerrainTile>();
+            LoogaTerrain world = CreateWorld();
+            world.Groups.Add(new LoogaTerrain.Group { Root = near });
+            world.Groups.Add(new LoogaTerrain.Group { Root = far, Plants = false, Collider = false });
+            LoogaTerrainSetupUtility.Configure(world);
+
+            Assert.That(world.Groups.Count, Is.EqualTo(2));
+            Assert.That(nearTile.Plants.Enabled, Is.True);
+            Assert.That(farTile.Plants.Enabled, Is.False);
+            Assert.That(nearTile.GetComponent<TerrainCollider>().enabled, Is.True);
+            Assert.That(farTile.GetComponent<TerrainCollider>().enabled, Is.False);
+
+            world.Groups.RemoveAt(1);
+            world.Apply();
+            Assert.That(farTile.World, Is.Null);
+            Assert.That(farTile.Renderer.Enabled, Is.False);
+            Assert.That(nearTile.Renderer.Enabled, Is.True);
+        }
+
+        [Test]
+        public void VirtualTextureSwitchMakesSharedSettings()
+        {
+            var tile = CreateTerrain(null).AddComponent<LoogaTerrainTile>();
+            LoogaTerrain world = CreateWorld();
+            world.UseVirtualTexture = true;
+            LoogaTerrainSetupUtility.Configure(world);
+
+            Assert.That(world.VirtualTextureSettings, Is.Not.Null);
+            Assert.That(tile.VirtualTexture.Enabled, Is.True);
+            Assert.That(world.GroundCache, Is.Not.Null);
+
+            world.UseVirtualTexture = false;
+            world.Apply();
+            Assert.That(tile.VirtualTexture.Enabled, Is.False);
+            Assert.That(world.GroundCache, Is.Null);
+        }
+
+        [Test]
+        public void AddTerrainPlacesAConnectedTerrainBesideTheLastOne()
+        {
+            LoogaTerrain world = CreateWorld();
+            LoogaTerrainSetupUtility.AddTerrain(world);
+            LoogaTerrainSetupUtility.AddTerrain(world);
+
+            UnityEngine.Terrain[] terrains = world.GetComponentsInChildren<UnityEngine.Terrain>();
+            Assert.That(terrains.Length, Is.EqualTo(2));
+            Assert.That(terrains[1].transform.position.x - terrains[0].transform.position.x,
+                Is.EqualTo(terrains[0].terrainData.size.x));
+            Assert.That(terrains.All(item => item.GetComponent<LoogaTerrainTile>().World == world), Is.True);
+        }
+
+        [Test]
+        public void UpgradeMovesTheOldComponentsToOneWorld()
+        {
+            var root = new GameObject("Terrains").transform;
+            GameObject near = CreateTerrain(root);
+            GameObject backdrop = CreateTerrain(null);
+            var plantSettings = ScriptableObject.CreateInstance<VegetationSettings>();
+            var surface = ScriptableObject.CreateInstance<LoogaTerrainSurface>();
+            var material = new Material(Shader.Find("Looga/Terrain/Lit"));
+            try
+            {
+                var renderer = near.AddComponent<LegacyTerrainRenderer>();
+                renderer._errorPixels = 3f;
+                renderer._patchCount = 64;
+                renderer._surfaceMaterial = material;
+                var binding = near.AddComponent<LegacySurfaceBinding>();
+                binding._surface = surface;
+                binding._restoreBasemapDistance = 512f;
+                var plants = near.AddComponent<LegacyVegetationProvider>();
+                plants._instanceLimit = 1234;
+                plants._worldSourceId = "saved id";
+                backdrop.AddComponent<LegacyTerrainRenderer>()._castShadows = false;
+                var controller = new GameObject("Looga World").AddComponent<LegacyWorldController>();
+                controller._terrainGroups = new[] { new LegacyTerrainGroup { _root = root } };
+                controller._vegetationSettings = plantSettings;
+                controller._previewVegetationInEditor = false;
+
+                Assert.That(LoogaTerrainUpgrade.Upgrade(_scene, out string report), Is.True, report);
+
+                var world = controller ? null : Object.FindAnyObjectByType<LoogaTerrain>();
+                Assert.That(world, Is.Not.Null);
+                Assert.That(world.isActiveAndEnabled, Is.True);
+                Assert.That(world.Surface, Is.SameAs(surface));
+                Assert.That(world.Detail.ErrorPixels, Is.EqualTo(3f));
+                Assert.That(world.Detail.PatchCount, Is.EqualTo(64));
+                Assert.That(world.PlantSettings.InstanceLimit, Is.EqualTo(1234));
+                Assert.That(world.VegetationSettings, Is.SameAs(plantSettings));
+                Assert.That(world.PreviewPlantsInEditor, Is.False);
+                Assert.That(world.Groups.Select(group => group.Root), Is.EqualTo(new[] { root, backdrop.transform }));
+                Assert.That(world.Groups.Select(group => group.Plants), Is.EqualTo(new[] { true, false }));
+                Assert.That(world.Groups.Select(group => group.CastShadows), Is.EqualTo(new[] { true, false }));
+                LoogaTerrainTile tile = near.GetComponent<LoogaTerrainTile>();
+                Assert.That(tile.World, Is.SameAs(world));
+                Assert.That(tile.Data.SurfaceMaterial, Is.SameAs(material));
+                // The empty test surface cannot draw, so the terrain has its own distance back.
+                Assert.That(near.GetComponent<UnityEngine.Terrain>().basemapDistance, Is.EqualTo(512f));
+                Assert.That(tile.Data.WorldSourceId, Is.EqualTo("saved id"));
+                Assert.That(near.GetComponents<MonoBehaviour>().Length, Is.EqualTo(1), "The old components must be gone.");
+                Assert.That(LoogaTerrainUpgrade.Upgrade(_scene, out _), Is.False, "A second run has nothing to do.");
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Object.DestroyImmediate(plantSettings);
+                Object.DestroyImmediate(surface);
+                Object.DestroyImmediate(material);
+            }
+        }
+
+        [Test]
+        public void InspectorDrawsEachTabAndASearch([Values("0", "1", "2", "3", "shadow")] string page)
+        {
+            CreateTerrain(null);
+            LoogaTerrain world = CreateWorld();
+            world.UseVirtualTexture = true;
+            world.Surface = ScriptableObject.CreateInstance<LoogaTerrainSurface>();
+            LoogaTerrainSetupUtility.Configure(world);
+            bool search = !int.TryParse(page, out int tab);
+            SessionState.SetInt(LoogaTerrainEditor.TabKey, tab);
+            var window = ScriptableObject.CreateInstance<InspectorWindow>();
+            try
+            {
+                window.Inspector = UnityEditor.Editor.CreateEditor(world);
+                if (search)
+                {
+                    ((LoogaTerrainEditor)window.Inspector).Search = page;
+                }
+                window.Show();
+                // Unity logs an exception in the inspector as an error, which fails the test.
+                window.SendEvent(new Event { type = EventType.Layout });
+                window.SendEvent(new Event { type = EventType.Repaint });
+                Assert.That(window.Draws, Is.GreaterThan(0));
+            }
+            finally
+            {
+                Object.DestroyImmediate(window.Inspector);
+                window.Close();
+                SessionState.EraseInt(LoogaTerrainEditor.TabKey);
+                Object.DestroyImmediate(world.Surface);
+            }
+        }
+
+        private sealed class InspectorWindow : EditorWindow
+        {
+            public UnityEditor.Editor Inspector;
+            public int Draws;
+
+            private void OnGUI()
+            {
+                if (!Inspector) return;
+
+                Inspector.OnInspectorGUI();
+                Draws++;
+            }
+        }
+
+        private GameObject CreateTerrain(Transform parent)
+        {
+            GameObject terrain = UnityEngine.Terrain.CreateTerrainGameObject(_terrainData);
+            terrain.transform.SetParent(parent);
+            return terrain;
+        }
+
+        private static LoogaTerrain CreateWorld()
+        {
+            var world = new GameObject("Looga Terrain").AddComponent<LoogaTerrain>();
+            world.GeneratedAssetFolder = OutputFolder;
+            return world;
+        }
+    }
+}

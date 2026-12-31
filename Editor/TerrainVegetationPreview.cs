@@ -28,7 +28,7 @@ namespace LoogaSoft.Terrain.Editor
         private static readonly Stopwatch Watch = new();
         // Reused each tick, so that the preview makes no garbage between discoveries.
         private static readonly List<Transform> ObserverList = new();
-        private static LoogaWorldController[] _controllers = Array.Empty<LoogaWorldController>();
+        private static LoogaTerrain[] _worlds = Array.Empty<LoogaTerrain>();
         private static VegetationInterest[] _interests = Array.Empty<VegetationInterest>();
         private static Transform[] _observers = Array.Empty<Transform>();
         private static double[] _priorities = Array.Empty<double>();
@@ -67,9 +67,9 @@ namespace LoogaSoft.Terrain.Editor
         }
 
         /// <summary>Returns the preview state for one world.</summary>
-        public static string GetStatus(LoogaWorldController controller)
+        public static string GetStatus(LoogaTerrain world)
         {
-            if (!controller || !controller.PreviewVegetationInEditor) return "Native authoring preview";
+            if (!world || !world.PreviewPlantsInEditor) return "Native authoring preview";
             if (Application.isPlaying) return "Runtime rendering active";
             if (!string.IsNullOrEmpty(_error)) return _error;
             if (!string.IsNullOrEmpty(_pauseReason)) return _pauseReason;
@@ -78,39 +78,13 @@ namespace LoogaSoft.Terrain.Editor
             long resident = 0;
             foreach (TerrainVegetationProvider provider in Providers)
             {
-                if (!provider || provider.gameObject.scene != controller.gameObject.scene) continue;
+                if (!provider || ((LoogaTerrainTile)provider.Owner).World != world) continue;
                 total++;
                 if (provider.IsRendering) owned++;
                 resident += provider.InstanceCount;
             }
             if (total == 0) return "Waiting for a Scene view camera";
             return $"{owned}/{total} terrains ready  |  {resident:N0} loaded placements";
-        }
-
-        /// <summary>Draws the preview preference and its current ownership state.</summary>
-        public static void DrawControls(LoogaWorldController controller)
-        {
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
-            {
-                EditorGUI.BeginChangeCheck();
-                bool enabled = EditorGUILayout.Toggle(new GUIContent("Looga Scene view preview",
-                    "Uses authored density, mesh LODs, and shadow policy. Runtime camera observers remain unchanged."),
-                    controller.PreviewVegetationInEditor);
-                if (EditorGUI.EndChangeCheck())
-                {
-                    Undo.RecordObject(controller, "Change vegetation preview");
-                    controller.SetEditorVegetationPreview(enabled);
-                    EditorUtility.SetDirty(controller);
-                    EditorSceneManager.MarkSceneDirty(controller.gameObject.scene);
-                    RequestDiscovery();
-                }
-                EditorGUILayout.LabelField(GetStatus(controller), EditorStyles.wordWrappedMiniLabel);
-                if (enabled)
-                {
-                    EditorGUILayout.LabelField("Full authored quality. A terrain paint tool uses native rendering on the selected terrain.",
-                        EditorStyles.wordWrappedMiniLabel);
-                }
-            }
         }
 
         private static void RequestDiscovery()
@@ -166,7 +140,7 @@ namespace LoogaSoft.Terrain.Editor
             }
             if (now < _resumeAfter || now < _nextUpdate) return;
             _nextUpdate = now + 0.03;
-            if (AnyControllerStopped())
+            if (AnyWorldStopped())
             {
                 Stop();
                 RequestDiscovery();
@@ -174,8 +148,8 @@ namespace LoogaSoft.Terrain.Editor
             bool rediscover = now >= _nextDiscovery;
             if (rediscover)
             {
-                _controllers = LoogaSoft.Instancing.UnityObjects.FindAll<LoogaWorldController>()
-                    .Where(c => c.isActiveAndEnabled && c.RenderVegetation && c.PreviewVegetationInEditor).ToArray();
+                _worlds = LoogaSoft.Instancing.UnityObjects.FindAll<LoogaTerrain>()
+                    .Where(c => c.isActiveAndEnabled && c.RenderPlants && c.PreviewPlantsInEditor).ToArray();
                 _interests = LoogaSoft.Instancing.UnityObjects.FindAll<VegetationInterest>();
                 _nextDiscovery = now + 1;
             }
@@ -202,7 +176,7 @@ namespace LoogaSoft.Terrain.Editor
                     observers.Add(interest.transform);
                 }
             }
-            if (_controllers.Length == 0 || observers.Count == 0)
+            if (_worlds.Length == 0 || observers.Count == 0)
             {
                 Stop();
                 return;
@@ -229,8 +203,8 @@ namespace LoogaSoft.Terrain.Editor
             {
                 // While play mode ends, a tick can still see the providers of the play mode scene. They keep their
                 // runtime observers and go away in the same transition.
-                if (!provider || !provider.isActiveAndEnabled || SelectedProviders.Contains(provider) ||
-                    Application.IsPlaying(provider)) continue;
+                if (!provider || !provider.IsActive || SelectedProviders.Contains(provider) ||
+                    Application.IsPlaying(provider.Owner)) continue;
                 bool ready = provider.IsRendering;
                 int count = provider.InstanceCount;
                 provider.BeginEditorPreview(_observers);
@@ -279,7 +253,7 @@ namespace LoogaSoft.Terrain.Editor
             foreach (TerrainVegetationProvider provider in Providers)
             {
                 if (!provider) continue;
-                var terrain = provider.GetComponent<UnityEngine.Terrain>();
+                UnityEngine.Terrain terrain = provider.Source;
                 bool selected = terrain && (Selection.Contains(terrain.gameObject)
                     || (Selection.activeObject is TerrainData data && terrain.terrainData == data));
                 if (!selected) continue;
@@ -290,12 +264,12 @@ namespace LoogaSoft.Terrain.Editor
             return released;
         }
 
-        private static bool AnyControllerStopped()
+        private static bool AnyWorldStopped()
         {
-            foreach (LoogaWorldController controller in _controllers)
+            foreach (LoogaTerrain world in _worlds)
             {
-                if (!controller || !controller.isActiveAndEnabled || !controller.RenderVegetation ||
-                    !controller.PreviewVegetationInEditor) return true;
+                if (!world || !world.isActiveAndEnabled || !world.RenderPlants ||
+                    !world.PreviewPlantsInEditor) return true;
             }
             return false;
         }
@@ -343,7 +317,7 @@ namespace LoogaSoft.Terrain.Editor
         {
             range = 0f;
             if (!provider) return float.PositiveInfinity;
-            var terrain = provider.GetComponent<UnityEngine.Terrain>();
+            UnityEngine.Terrain terrain = provider.Source;
             if (!terrain || !terrain.terrainData) return float.PositiveInfinity;
             range = terrain.detailObjectDistance;
             Vector3 origin = terrain.GetPosition();
@@ -363,14 +337,14 @@ namespace LoogaSoft.Terrain.Editor
         private static void RefreshProviders()
         {
             var desired = new HashSet<TerrainVegetationProvider>();
-            foreach (LoogaWorldController controller in _controllers)
+            foreach (LoogaTerrain world in _worlds)
             {
-                if (!controller || !controller.isActiveAndEnabled || !controller.PreviewVegetationInEditor) continue;
-                foreach (TerrainVegetationProvider provider in controller.GetVegetationProviders())
+                if (!world || !world.isActiveAndEnabled || !world.PreviewPlantsInEditor) continue;
+                foreach (LoogaTerrainTile tile in LoogaTerrainTile.ActiveTiles)
                 {
-                    if (provider && provider.isActiveAndEnabled)
+                    if (tile.World == world && tile.Plants.IsActive)
                     {
-                        desired.Add(provider);
+                        desired.Add(tile.Plants);
                     }
                 }
             }
@@ -409,7 +383,7 @@ namespace LoogaSoft.Terrain.Editor
             {
                 if (provider && provider.EndEditorPreviewForReload(out bool nativeState))
                 {
-                    AppendHiddenFoliage(values, provider.GetComponent<UnityEngine.Terrain>().GetEntityId(), nativeState);
+                    AppendHiddenFoliage(values, provider.Source.GetEntityId(), nativeState);
                 }
             }
             // Terrains that this domain did not give back yet stay hidden too.
@@ -445,7 +419,7 @@ namespace LoogaSoft.Terrain.Editor
         private static void AdoptHiddenFoliage(TerrainVegetationProvider provider)
         {
             if (HiddenFoliage.Count == 0) return;
-            var terrain = provider.GetComponent<UnityEngine.Terrain>();
+            UnityEngine.Terrain terrain = provider.Source;
             if (terrain && HiddenFoliage.Remove(terrain.GetEntityId(), out bool nativeState))
             {
                 provider.AdoptHiddenNativeFoliage(nativeState);
@@ -460,7 +434,7 @@ namespace LoogaSoft.Terrain.Editor
             foreach (UnityEngine.Terrain terrain in LoogaSoft.Instancing.UnityObjects.FindAll<UnityEngine.Terrain>())
             {
                 if (!HiddenFoliage.TryGetValue(terrain.GetEntityId(), out bool nativeState)) continue;
-                if (!all && terrain.TryGetComponent(out TerrainVegetationProvider provider) &&
+                if (!all && LoogaTerrainTile.TryGet(terrain, out TerrainVegetationProvider provider) &&
                     Providers.Contains(provider)) continue;
                 terrain.drawTreesAndFoliage = nativeState;
                 HiddenFoliage.Remove(terrain.GetEntityId());
@@ -499,7 +473,7 @@ namespace LoogaSoft.Terrain.Editor
             _saving = true;
             foreach (TerrainVegetationProvider provider in Providers)
             {
-                if (provider && provider.gameObject.scene == scene)
+                if (provider && provider.Owner.gameObject.scene == scene)
                 {
                     provider.RestoreNativeFoliage();
                 }
@@ -545,7 +519,7 @@ namespace LoogaSoft.Terrain.Editor
 
         private static void RecordDataVersion(TerrainVegetationProvider provider)
         {
-            var terrain = provider.GetComponent<UnityEngine.Terrain>();
+            UnityEngine.Terrain terrain = provider.Source;
             if (terrain && terrain.terrainData)
             {
                 DataVersions[terrain.terrainData] = EditorUtility.GetDirtyCount(terrain.terrainData);
@@ -567,7 +541,7 @@ namespace LoogaSoft.Terrain.Editor
             {
                 if (!provider) continue;
                 provider.ReclaimNativeFoliage();
-                var terrain = provider.GetComponent<UnityEngine.Terrain>();
+                UnityEngine.Terrain terrain = provider.Source;
                 TerrainData data = terrain ? terrain.terrainData : null;
                 if (!data || !DataVersions.TryGetValue(data, out int version) ||
                     version == EditorUtility.GetDirtyCount(data)) continue;

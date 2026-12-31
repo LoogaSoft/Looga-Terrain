@@ -52,7 +52,7 @@ namespace LoogaSoft.Terrain.Surface
             {
                 MapChanged?.Invoke(terrain);
             }
-            if (!terrain.TryGetComponent(out TerrainRenderer renderer)) return;
+            if (!LoogaTerrainTile.TryGet(terrain, out TerrainRenderer renderer)) return;
             renderer.RefreshSurface(normalizedRegion ?? new Rect(0f, 0f, 1f, 1f));
         }
 

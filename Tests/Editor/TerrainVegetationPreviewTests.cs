@@ -27,7 +27,8 @@ namespace LoogaSoft.Terrain.Tests
             GameObject tile = UnityEngine.Terrain.CreateTerrainGameObject(_data);
             SceneManager.MoveGameObjectToScene(tile, _scene);
             _terrain = tile.GetComponent<UnityEngine.Terrain>();
-            _provider = tile.AddComponent<TerrainVegetationProvider>();
+            _provider = LoogaTerrainTile.GetOrAdd(tile).Plants;
+            _provider.Enabled = true;
             var observer = new GameObject("Preview observer", typeof(Camera));
             SceneManager.MoveGameObjectToScene(observer, _scene);
             _camera = observer.GetComponent<Camera>();
@@ -45,7 +46,7 @@ namespace LoogaSoft.Terrain.Tests
         [Test]
         public void PreviewRestoresNativeVisibilityWithoutSerializingObserverChanges()
         {
-            string before = EditorJsonUtility.ToJson(_provider);
+            string before = EditorJsonUtility.ToJson(_provider.Owner);
             _provider.BeginEditorPreview(new[] { _camera.transform });
             Assert.IsTrue(_provider.ProcessChanges(), _provider.Diagnostic);
             Assert.IsTrue(_provider.EditorPreviewActive);
@@ -54,7 +55,7 @@ namespace LoogaSoft.Terrain.Tests
             Assert.IsFalse(_provider.EditorPreviewActive);
             Assert.IsFalse(_provider.IsRendering);
             Assert.IsTrue(_terrain.drawTreesAndFoliage);
-            Assert.AreEqual(before, EditorJsonUtility.ToJson(_provider));
+            Assert.AreEqual(before, EditorJsonUtility.ToJson(_provider.Owner));
         }
 
         [Test]
@@ -112,7 +113,7 @@ namespace LoogaSoft.Terrain.Tests
         {
             _provider.BeginEditorPreview(new[] { _camera.transform });
             Assert.IsTrue(_provider.ProcessChanges(), _provider.Diagnostic);
-            _provider.enabled = false;
+            _provider.Enabled = false;
             Assert.IsFalse(_provider.EditorPreviewActive);
             Assert.IsTrue(_terrain.drawTreesAndFoliage);
         }

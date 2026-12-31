@@ -2429,7 +2429,7 @@ namespace LoogaSoft.Terrain.Stamps
                 if (same) continue;
                 terrain.terrainData.terrainLayers = layers;
                 // The renderer binds the control textures and layer data again.
-                if (terrain.TryGetComponent(out TerrainRenderer renderer))
+                if (LoogaTerrainTile.TryGet(terrain, out TerrainRenderer renderer))
                 {
                     renderer.RefreshSource();
                 }
@@ -3968,8 +3968,7 @@ namespace LoogaSoft.Terrain.Stamps
                     }
                 }
                 // Unity reports no detail changes, so the vegetation provider and the grass read the terrain again.
-                if (changed.HasValue && terrain.TryGetComponent(
-                        out LoogaSoft.Terrain.Instances.TerrainVegetationProvider provider))
+                if (changed.HasValue && LoogaTerrainTile.TryGet(terrain, out LoogaSoft.Terrain.Instances.TerrainVegetationProvider provider))
                 {
                     provider.InvalidateDetails(changed.Value);
                 }

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added: `LoogaTerrain`, the main control of all terrains. One component holds the settings of the ground, plants and rendering, with a switch for
+  each feature and for each group of terrains. It replaces Looga World Controller, Terrain Renderer Settings and Terrain Ground Cache Bindings.
+- Changed: each terrain has one `LoogaTerrainTile` in place of Terrain Renderer, Terrain Vegetation Provider, Looga Terrain Surface Binding and
+  Terrain Virtual Texture. These are now parts of the tile, for example `tile.Renderer`. Old scenes change when they open.
+- Changed: `LoogaTerrainSetupUtility` and `LoogaTerrainSetupExtension` replace the world setup classes. The ground cache assembly is part of the
+  runtime assembly.
+- Fixed: an undo of a setting of Looga Terrain or the stamp world turned all terrains, stamps and plants off and on again. The inspectors now use an undo that changes only the settings.
+- Fixed: an undo on the stamp world object or a parent of outlines, painted areas, water areas or path clears updated all their stamps. Now only
+  changed settings update.
+- Removed: Instance Roots of the world controller. A `SceneInstanceProvider` does the same work.
 - Added: Child Splines of the spline path. One path works at any number of places: each child object with a Path Spline has its own splines and
   extra width. All other settings are on the path. The places apply in hierarchy order, like one path for each, and an edit of one place
   updates only the ground near it.

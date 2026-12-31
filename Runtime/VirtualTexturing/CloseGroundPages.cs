@@ -130,7 +130,7 @@ namespace LoogaSoft.Terrain
         /// </summary>
         internal Vector2Int TileOrigin(TerrainRenderer renderer)
         {
-            Vector3 origin = renderer.transform.position;
+            Vector3 origin = renderer.Source.transform.position;
             Vector3 size = renderer.Source.terrainData.size;
             return new Vector2Int(Mathf.RoundToInt(origin.x / size.x * _basePages), Mathf.RoundToInt(origin.z / size.z * _basePages))
                 * (1 << Levels);
@@ -139,7 +139,7 @@ namespace LoogaSoft.Terrain
         /// <summary>The page of the finest level under a camera, in the grid of all tiles.</summary>
         internal Vector2Int CameraPage(Vector3 camera, TerrainRenderer reference)
         {
-            Vector3 origin = reference.transform.position;
+            Vector3 origin = reference.Source.transform.position;
             Vector3 size = reference.Source.terrainData.size;
             int pages = _basePages << Levels;
             return TileOrigin(reference) + new Vector2Int(Mathf.FloorToInt((camera.x - origin.x) / size.x * pages),

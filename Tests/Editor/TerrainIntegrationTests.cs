@@ -28,7 +28,8 @@ namespace LoogaSoft.Terrain.Tests
             SceneManager.MoveGameObjectToScene(tile, _scene);
             _terrain = tile.GetComponent<UnityEngine.Terrain>();
             _material = new Material(Shader.Find("Looga/Terrain/Lit"));
-            _renderer = tile.AddComponent<TerrainRenderer>();
+            _renderer = LoogaTerrainTile.GetOrAdd(tile).Renderer;
+            _renderer.Enabled = true;
             _renderer.Configure(AssetDatabase.LoadAssetAtPath<ComputeShader>(
                 "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/TerrainSelection.compute"), _material, 8);
             Assert.That(_renderer.IsReady, Is.True, _renderer.Diagnostic);
@@ -56,7 +57,7 @@ namespace LoogaSoft.Terrain.Tests
             _renderer.SetIntegrationBlock(_guardA, "Fallback test");
             _renderer.SetIntegrationBlock(_guardA, null);
             _renderer.RefreshCompatibility();
-            _renderer.enabled = false;
+            _renderer.Enabled = false;
             Assert.That(_terrain.enabled, Is.True);
             Assert.That(_terrain.drawTreesAndFoliage, Is.EqualTo(visible));
             Assert.That(_terrain.treeDistance, Is.EqualTo(173f));
@@ -82,7 +83,7 @@ namespace LoogaSoft.Terrain.Tests
             _renderer.RefreshCompatibility();
             Assert.That(_renderer.IsReady, Is.True);
             Assert.That(_terrain.drawHeightmap, Is.False);
-            _renderer.enabled = false;
+            _renderer.Enabled = false;
             Assert.That(_terrain.drawHeightmap, Is.True);
         }
 

@@ -43,11 +43,11 @@ namespace LoogaSoft.Terrain.Editor
                 EditorUtility.SetDirty(profile);
             }
             _details = EditorGUILayout.Foldout(_details, "Detail defaults", true);
-            if (_details) LoogaWorldControllerEditor.DrawDefaults(profile, VegetationKind.Detail, ref _error);
+            if (_details) PlantCatalogPanel.DrawDefaults(profile, VegetationKind.Detail, ref _error);
             _trees = EditorGUILayout.Foldout(_trees, "Tree defaults", true);
-            if (_trees) LoogaWorldControllerEditor.DrawDefaults(profile, VegetationKind.Tree, ref _error);
+            if (_trees) PlantCatalogPanel.DrawDefaults(profile, VegetationKind.Tree, ref _error);
             _objects = EditorGUILayout.Foldout(_objects, "Object defaults", true);
-            if (_objects) LoogaWorldControllerEditor.DrawDefaults(profile, VegetationKind.Object, ref _error);
+            if (_objects) PlantCatalogPanel.DrawDefaults(profile, VegetationKind.Object, ref _error);
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Source overrides", EditorStyles.boldLabel);
             EditorGUILayout.HelpBox("Select Looga World in the scene to inspect the source catalog and edit individual override fields.", MessageType.Info);

@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using UnityEditor;
@@ -52,11 +53,17 @@ namespace LoogaSoft.Terrain.Surface.Editor
             long after = 0;
             int stored = 0;
             var error = new CompactResult();
-            foreach (GameObject root in scene.GetRootGameObjects())
+            GameObject[] roots = scene.GetRootGameObjects();
+            LoogaTerrain[] worlds = roots.SelectMany(root => root.GetComponentsInChildren<LoogaTerrain>()).ToArray();
+            foreach (GameObject root in roots)
             {
-                foreach (LoogaTerrainSurfaceBinding binding in root.GetComponentsInChildren<LoogaTerrainSurfaceBinding>(true))
+                foreach (LoogaTerrainTile tile in root.GetComponentsInChildren<LoogaTerrainTile>())
                 {
-                    if (!binding.enabled || !binding.gameObject.activeInHierarchy || !binding.Surface) continue;
+                    // The scene of a build is not active, so its tiles have no world yet.
+                    LoogaTerrain world = Array.Find(worlds, item => item.enabled && item.Contains(tile.transform));
+                    if (!tile.enabled || !world || !world.FindSurface(tile.transform)) continue;
+
+                    LoogaTerrainSurfaceBinding binding = tile.Surface;
                     if (binding.StoresPackedControls)
                     {
                         // Its terrain data already has small alphamaps.
@@ -66,12 +73,12 @@ namespace LoogaSoft.Terrain.Surface.Editor
                         before += TextureBytes(maps.Index) + TextureBytes(maps.Weight);
                         Texture2D compact = Compact(maps.Index, maps.Weight, maps.name + " Compact", ref error);
                         after += TextureBytes(compact);
-                        Ship(binding, compact);
+                        Ship(tile, compact);
                         stored++;
                         continue;
                     }
-                    if (!binding.PackControls) continue;
-                    if (!binding.TryGetComponent(out UnityEngine.Terrain terrain)) continue;
+                    if (!world.PackControls) continue;
+                    if (!tile.TryGetComponent(out UnityEngine.Terrain terrain)) continue;
 
                     TerrainData data = terrain.terrainData;
                     if (!data || copies.ContainsKey(data)) continue;
@@ -87,7 +94,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
                         before += UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(control);
                     }
                     after += TextureBytes(controls);
-                    Ship(binding, controls);
+                    Ship(tile, controls);
                     copies.Add(data, CreateShippedData(data));
                 }
             }
@@ -101,11 +108,11 @@ namespace LoogaSoft.Terrain.Surface.Editor
         }
 
         // The compact map replaces the packed storage asset, so the build does not ship its maps.
-        private static void Ship(LoogaTerrainSurfaceBinding binding, Texture2D controls)
+        private static void Ship(LoogaTerrainTile tile, Texture2D controls)
         {
-            var serialized = new SerializedObject(binding);
-            serialized.FindProperty("_shippedControls").objectReferenceValue = controls;
-            serialized.FindProperty("_controlMaps").objectReferenceValue = null;
+            var serialized = new SerializedObject(tile);
+            serialized.FindProperty("_data.ShippedControls").objectReferenceValue = controls;
+            serialized.FindProperty("_data.ControlMaps").objectReferenceValue = null;
             serialized.ApplyModifiedPropertiesWithoutUndo();
         }
 

@@ -25,42 +25,42 @@ Terrain patch Hi-Z uses the shared camera visibility context of Graphics Pro Ins
 2. Open **Window > LoogaSoft > Setup** and select **Set Up All**. This also sets up the renderer, the sky and the light.
 3. For a scene that gets its terrain later, select **Set Up** on the Terrain line after you add it. The line does the same as
    **GameObject > Looga > Create and Configure World**.
-4. Review the report on `LoogaWorldController`, and save the scene.
+4. Read the report in the Overview tab of **Looga Terrain**, and save the scene.
 
-The controller discovers every terrain and base camera in its scene. It adds terrain surfaces, vegetation providers,
-camera support, and the shared Hi-Z renderer feature. Optional setup extensions configure installed MicroSplat
-integrations. Generated materials stay under `Assets/Looga/Generated/Terrain` by default.
+`LoogaTerrain` is the main control. One component on the top object holds all settings of the terrains and switches each feature on or off:
 
-Terrain quality is shared through **Terrain Renderer Settings** assets (**Create > Looga > Terrain > Terrain Renderer
-Settings**): patch count, error pixels, frustum culling, shadow casting, shadow error texels and surface batching. On
-`LoogaWorldController`, **Terrain Settings** applies to every terrain, and each **Terrain Groups** entry applies its
-settings to the terrains below its root (the first matching group wins). The controller assigns the asset to each
-`TerrainRenderer`. A renderer with an asset ignores its local values; edits to the asset change all its terrains
-during the next camera render, and a patch count change builds their resources again. Both inspectors show the
-values of the assigned assets. Neighbor tiles must keep equal patch counts, so give adjacent groups the same patch
-count.
+- **Overview**: the groups of terrains with their plants, stored ground, shadows and colliders, all features, and buttons to add a terrain or
+  to connect the scene again.
+- **Ground**: the surface, and virtual texturing.
+- **Plants**: the plant settings, the preview in the Scene view and the streaming limits.
+- **Rendering**: terrain detail, culling, shadows and cameras.
+
+It controls the terrains below its object and below the root of each group. The first group that contains a terrain applies. A group can use
+another surface. Each terrain has one small `LoogaTerrainTile` component, which holds only the saved data of that terrain. Neighbor tiles need
+the same patch count, so this value is the same for all groups. To give the terrains back to Unity, switch `LoogaTerrain` off. TerrainData,
+colliders and source materials do not change.
+
+Scenes with the earlier components (Terrain Renderer, Terrain Vegetation Provider, Looga Terrain Surface Binding, Terrain Virtual Texture,
+Terrain Ground Cache Bindings and Looga World Controller) change to the new components when they open. Save the scene to keep the change.
+Player builds change such scenes too.
 
 Dense placed objects draw through virtual geometry by themselves (see the Virtual Geometry page of Looga Graphics Pro). For other
-authored scene vegetation, rocks, or repeated props, drag only their top-level static or LODGroup objects into
-**Scene Instance Roots**. The controller creates one shared `SceneInstanceProvider`; supported roots move to BRG and
-unsupported roots stay on native rendering with a report. Looga never scans all scene meshes or takes ownership of
-buildings, characters, transparent objects, or interactive props implicitly.
+authored scene vegetation, rocks, or repeated props, add a `SceneInstanceProvider` and assign their top-level static or LODGroup objects.
+Supported roots move to BRG and unsupported roots stay on native rendering with a report.
 
-Enable **Use Terrain Virtual Texturing** when the surface cache is useful for the target world. The controller creates
-one shared settings asset with GPU feedback compaction, parallel feedback processing, and cache compression. Basic
-Looga surfaces use their own producer. Compatible MicroSplat terrains receive matching generated virtual surfaces and
-page producers. Leave this disabled for direct shading; it is a measured quality/performance choice rather than a
-requirement for Looga Terrain.
+Switch **Virtual Texturing** on when stored ground is useful for the world. **Connect Scene** makes one shared settings asset with GPU feedback
+compaction, parallel feedback processing, and cache compression. Looga surfaces fill their own pages. Compatible MicroSplat terrains get
+matching generated materials. Without it, the ground is calculated directly.
 
-Select **Restore Native Rendering** to remove only components and renderer features created by the controller.
-The command preserves existing components, TerrainData, colliders, source materials, and generated assets.
+Scripts can control one terrain without a `LoogaTerrain` component:
 
-Advanced users can still add components directly:
+```csharp
+LoogaTerrainTile tile = LoogaTerrainTile.GetOrAdd(terrain.gameObject);
+tile.Renderer.Configure(selectionCompute, surfaceMaterial);
+tile.Renderer.Enabled = true;
+```
 
-1. Add `TerrainRenderer` to a native Terrain. Keep the Terrain and TerrainCollider enabled.
-2. Assign `Runtime/Shaders/TerrainSelection.compute` and a material that uses `Looga/Terrain/Lit`.
-3. Select **Apply Renderer Settings** after resource or patch-count changes.
-4. Disable `TerrainRenderer` to restore the original native heightmap visibility.
+`tile.Surface`, `tile.VirtualTexture` and `tile.Plants` work the same way. These settings are not saved with the scene.
 
 Call `TerrainValidationScene.Create()` from an Editor script to create two synthetic test tiles.
 
@@ -91,7 +91,7 @@ because a spline on a cliff rim usually samples the upper plateau rather than th
 ## MicroSplat integration
 
 Install MicroSplat 3.9 and its URP module. Select a synchronized MicroSplat terrain, then use **LoogaSoft > Terrain > Export Selected MicroSplat Surface**.
-The command creates a separate shader and material under consumer Assets. Assign that material to `TerrainRenderer` and add `MicroSplatTerrainBridge` to the same tile.
+The command creates a separate shader and material under consumer Assets. Assign that material to the **Surface Material** of the `LoogaTerrainTile` and add `MicroSplatTerrainBridge` to the same terrain.
 The bridge binds the tile's native controls, holes, and normal textures. The layer order must match the MicroSplat texture array.
 
 The exporter replaces geometry in the generated 3.9 URP shader. It preserves fragment shading and does not modify vendor code or source materials.
@@ -123,7 +123,7 @@ RAM remains optional. The core does not reference its assemblies.
 ### Terrain vegetation
 
 Stamps and terrain tools write native tree instances and detail layers. Keep the native Terrain enabled because it remains the authoring and fallback source.
-Add `TerrainVegetationProvider` when those trees and mesh details should use Graphics Pro Instancing. The provider reads TerrainData without rewriting it, transfers visibility only after the complete population is ready, and restores the prior Draw Trees And Foliage state when disabled. Unsupported prototypes, active vendor owners, streaming warmup, and unsynchronized heights retain native rendering with a diagnostic.
+Switch **Plants** on in `LoogaTerrain` when those trees and mesh details should use Graphics Pro Instancing. It reads TerrainData without rewriting it, transfers visibility only after the complete population is ready, and restores the prior Draw Trees And Foliage state when disabled. Unsupported prototypes, active vendor owners, streaming warmup, and unsynchronized heights retain native rendering with a diagnostic.
 Use tree prefabs with qualified mesh, LOD and wind shaders. Instanced details require a supported mesh prefab and material. Unsupported populations stay native rather than disappearing.
 
 ### MicroSplat Terrain Blending
@@ -162,7 +162,7 @@ This is a separate world-space receiver cache. The terrain page cache below rema
 Use **LoogaSoft > Terrain > Export Graphics Pro Clipmap Writer** with an existing page producer and its matching native material.
 Assign the exported material to **Terrain Writers** on the Graphics Pro RVT renderer feature.
 The adapter reuses the producer surface code and its conservative feature validation.
-It does not require TerrainRenderer or TerrainVirtualTexture components on the source terrain.
+It does not require Looga Terrain on the source terrain.
 Native height, holes, normal and control textures remain read-only.
 The stable base surface is captured; omitted camera-dependent effects are not added back.
 See Graphics Pro's runtime virtual texturing documentation for atlas channels, cache refresh and tested limits.
@@ -175,13 +175,13 @@ Lighting, holes and geometry still update through the normal renderer.
 
 1. Create an asset with **Create > Looga > Terrain > Virtual Texture Settings**.
 2. Assign the package's **Runtime/Shaders/VirtualTexturing/VirtualTextureFeedback.shader** to its Feedback Shader field.
-3. Add **TerrainVirtualTexture** to each participating Looga terrain.
-4. Assign the same settings asset to tiles that must share one cache.
-5. Assign a matching page-producer material. The basic **Looga/Terrain/Lit** material can also serve as its own producer.
-6. For MicroSplat, follow the export steps below and assign the separate generated producer.
-7. Use the component inspector to inspect page use, memory, pending requests and evictions.
+3. In the Ground tab of `LoogaTerrain`, switch **Virtual Texturing** on and assign the settings asset. **Connect Scene** makes an asset when
+   none is assigned.
+4. In the Overview tab, choose the groups of terrains that use it.
+5. For MicroSplat, follow the export steps below and assign the generated page producer to the `LoogaTerrainTile`.
+6. Open **State** in the Ground tab to see page use, memory, waiting pages and removed pages.
 
-Disable **TerrainVirtualTexture** to restore direct surface shading. Disable **TerrainRenderer** to restore native terrain rendering.
+Switch **Virtual Texturing** off for direct surface shading. Switch `LoogaTerrain` off for native terrain rendering.
 The feature is opt-in. The sample builder does not convert existing world terrain.
 
 The default settings use 16384 virtual texels per tile and 512 physical pages.
@@ -205,7 +205,7 @@ Disable **Blend Mip Transitions** to sample one virtual level per pixel. Disable
 
 The built-in `Looga/Terrain/Lit` surface can merge compatible tiles into one indirect surface submission. Surface batching starts at four tiles by default. It excludes MicroSplat derivatives, terrain RVT receivers and integration-bound materials because those surfaces need per-tile bindings. Use `SetSurfaceBatching` to change the threshold.
 
-Terrain shadows come from one shadow BatchRendererGroup for all tiles. It draws the tiles as static shadow casters, so Looga Shadows caches them in its coarse levels. For each culling split it selects light-space patches on the GPU: a patch is split while its height error is larger than **Shadow Error Texels** times the texel size of the split. The selection does not depend on the camera. It works with Looga Shadows and with URP shadows, also for spot and point lights. Each shadow view uses a set of buffers sized to its split count, about 1.2 MB per split for 37 tiles. Tiles without a **Shadow Shader** reference use the default shader of the package (`Runtime/Shaders/Resources/TerrainBatchedShadows.shader`), also in player builds; `LoogaWorldSetupUtility` and `TerrainRenderer.Configure` assign it explicitly. Terrain shadows use the TerrainData heights and holes. Clipping in a surface material does not reach the shadows.
+Terrain shadows come from one shadow BatchRendererGroup for all tiles. It draws the tiles as static shadow casters, so Looga Shadows caches them in its coarse levels. For each culling split it selects light-space patches on the GPU: a patch is split while its height error is larger than **Shadow Error Texels** times the texel size of the split. The selection does not depend on the camera. It works with Looga Shadows and with URP shadows, also for spot and point lights. Each shadow view uses a set of buffers sized to its split count, about 1.2 MB per split for 37 tiles. Tiles without a **Shadow Shader** reference use the default shader of the package (`Runtime/Shaders/Resources/TerrainBatchedShadows.shader`), also in player builds; `LoogaTerrainSetupUtility` and `TerrainRenderer.Configure` assign it explicitly. Terrain shadows use the TerrainData heights and holes. Clipping in a surface material does not reach the shadows.
 
 Use `SetProjectedQuality` to set the projected patch target used for native-parity comparisons. `RequestQualityMetrics` reports visible and shadow patch counts plus estimated triangle counts. Compare native and Looga with the same camera, render scale, shadow distance, material, and screen-space error before treating timing differences as renderer savings.
 
@@ -213,7 +213,7 @@ Native height and terrain-paint callbacks invalidate intersecting surface pages 
 
 Call **TerrainRenderer.RefreshSurface(Rect)** after a known regional source-texture edit that needs binding refresh. The rectangle uses normalized terrain coordinates. Call **TerrainVirtualTexture.Invalidate(Rect)** when the current bindings are valid and only cached pixels need refresh. These APIs do not edit terrain data.
 
-Unknown material changes, source-layout changes, history overflow and integration callbacks without bounds invalidate the whole affected tile. Use **TerrainVirtualTexture.Invalidate()** or **Refresh cached surfaces** for those changes. Coarse pages refill first, within the existing per-frame budget; missing pages retain the parent/direct fallback.
+Unknown material changes, source-layout changes, history overflow and integration callbacks without bounds invalidate the whole affected tile. Use **TerrainVirtualTexture.Invalidate()** or **Make All Pages Again** for those changes. Coarse pages refill first, within the existing per-frame budget; missing pages retain the parent/direct fallback.
 
 The isolated height and paint checks each invalidated 15 of 85 resident pages. The complete rendered image matched a full rebuild. A 32 by 32 metre refresh benchmark in the existing world required 64 page fills across 16 updates, versus 384 fills for whole-tile invalidation. Geometry metadata still rebuilds at tile scope after height changes; this optimization covers surface caches.
 
@@ -221,8 +221,8 @@ The isolated height and paint checks each invalidated 15 of 85 resident pages. T
 
 Select a synchronized MicroSplat terrain.
 Use **LoogaSoft > Terrain > Export Selected MicroSplat Virtual Surface**.
-Assign the generated surface material to **TerrainRenderer**.
-Assign its **PageProducer** material to **TerrainVirtualTexture**.
+Assign the generated surface material to the **Surface Material** of the **LoogaTerrainTile**.
+Assign its **PageProducer** material to the **Page Producer** of the tile.
 Keep **MicroSplatTerrainBridge** on the tile.
 
 The exporter supports the complete feature combination used by the current Kubera MicroSplat 3.9 material.

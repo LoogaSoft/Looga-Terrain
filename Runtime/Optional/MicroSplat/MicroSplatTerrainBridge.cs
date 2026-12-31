@@ -8,7 +8,7 @@ using UnityEngine.Rendering;
 namespace LoogaSoft.Terrain.Integrations
 {
     /// <summary>Synchronizes native MicroSplat inputs with an independent Looga surface.</summary>
-    [ExecuteAlways, DisallowMultipleComponent, RequireComponent(typeof(TerrainRenderer))]
+    [ExecuteAlways, DisallowMultipleComponent, RequireComponent(typeof(LoogaTerrainTile))]
     public sealed class MicroSplatTerrainBridge : MonoBehaviour
     {
         private static readonly int[] ControlProperties = CreateControlProperties();
@@ -57,7 +57,7 @@ namespace LoogaSoft.Terrain.Integrations
         #region Built-in
         private void OnEnable()
         {
-            _renderer = GetComponent<TerrainRenderer>();
+            _renderer = LoogaTerrainTile.GetOrAdd(gameObject).Renderer;
             _renderer.BindMaterialProperties += Bind;
             _renderer.BindDynamicMaterialProperties += BindDynamic;
             _renderer.ValidateIntegrations += ValidateSource;

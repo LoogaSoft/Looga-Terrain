@@ -48,6 +48,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         /// <summary>Changes after each settings change. Change tracking compares it.</summary>
         internal int Revision { get; private set; }
+        [System.NonSerialized] private int _serializedHash;
 
         public ClearShape Objects => _objects;
         public ClearShape Details => _details;
@@ -96,8 +97,10 @@ namespace LoogaSoft.Terrain.Stamps
             return Path ? Path.GetCullRect() : Rect.zero;
         }
 
+        // Unity also calls OnValidate after an undo of another object in the same hierarchy.
         private void OnValidate()
         {
+            if (!SerializedState.Changed(this, ref _serializedHash)) return;
             Revision++;
             LoogaStampWorld.RevisionChanges++;
         }

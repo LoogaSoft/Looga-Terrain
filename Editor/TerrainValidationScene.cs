@@ -118,7 +118,9 @@ namespace LoogaSoft.Terrain.Editor
             var terrain = terrainObject.GetComponent<UnityEngine.Terrain>();
             terrain.allowAutoConnect = false;
             terrain.drawInstanced = true;
-            terrainObject.AddComponent<TerrainRenderer>().Configure(selection, material, 32);
+            TerrainRenderer renderer = LoogaTerrainTile.GetOrAdd(terrainObject).Renderer;
+            renderer.Enabled = true;
+            renderer.Configure(selection, material, 32);
         }
 
         private static float Height(float x, float z)

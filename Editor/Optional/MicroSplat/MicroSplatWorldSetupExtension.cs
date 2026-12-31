@@ -10,10 +10,9 @@ using UnityEngine;
 namespace LoogaSoft.Terrain.Integrations.Editor
 {
     /// <summary>Exports and connects compatible MicroSplat terrain surfaces during world setup.</summary>
-    internal sealed class MicroSplatWorldSetupExtension : LoogaWorldSetupExtension
+    internal sealed class MicroSplatWorldSetupExtension : LoogaTerrainSetupExtension
     {
         private readonly Dictionary<string, Material> _surfaces = new(StringComparer.Ordinal);
-        private readonly Dictionary<UnityEngine.Terrain, Material> _producers = new();
 
         public override int Order => -100;
 
@@ -22,10 +21,11 @@ namespace LoogaSoft.Terrain.Integrations.Editor
             return terrain && terrain.GetComponent<MicroSplatTerrain>();
         }
 
-        public override bool TryCreateSurface(UnityEngine.Terrain terrain, LoogaWorldSetupContext context,
-            out Material surface, out string diagnostic)
+        public override bool TryCreateSurface(UnityEngine.Terrain terrain, LoogaTerrainSetupContext context,
+            out Material surface, out Material pageProducer, out string diagnostic)
         {
             surface = null;
+            pageProducer = null;
             diagnostic = null;
             MicroSplatTerrain source = terrain.GetComponent<MicroSplatTerrain>();
             if (!source || !source.matInstance || !source.keywordSO)
@@ -41,15 +41,15 @@ namespace LoogaSoft.Terrain.Integrations.Editor
                 string signature = Hash128.Compute(source.matInstance.shader.name + "|" + features).ToString().Substring(0, 8);
                 string stem = context.OutputFolder + "/Looga MicroSplat " +
                     (string.IsNullOrEmpty(shaderGuid) ? signature : shaderGuid.Substring(0, 8) + " " + signature);
-                if (context.Controller.UseTerrainVirtualTexturing)
+                if (context.World.UseVirtualTexture)
                 {
                     stem += " Virtual";
                 }
                 if (_surfaces.TryGetValue(stem, out surface) && surface)
                 {
-                    if (context.Controller.UseTerrainVirtualTexturing)
+                    if (context.World.UseVirtualTexture)
                     {
-                        _producers[terrain] = AssetDatabase.LoadAssetAtPath<Material>(stem + "PageProducer.mat");
+                        pageProducer = AssetDatabase.LoadAssetAtPath<Material>(stem + "PageProducer.mat");
                     }
                     return true;
                 }
@@ -59,19 +59,19 @@ namespace LoogaSoft.Terrain.Integrations.Editor
                 bool producerShaderExists = File.Exists(stem + "PageProducer.shader");
                 bool virtualOutputComplete = materialExists && shaderExists && producerMaterialExists && producerShaderExists;
                 bool partialVirtualOutput = materialExists || shaderExists || producerMaterialExists || producerShaderExists;
-                if ((!context.Controller.UseTerrainVirtualTexturing && materialExists != shaderExists) ||
-                    (context.Controller.UseTerrainVirtualTexturing && partialVirtualOutput && !virtualOutputComplete))
+                if ((!context.World.UseVirtualTexture && materialExists != shaderExists) ||
+                    (context.World.UseVirtualTexture && partialVirtualOutput && !virtualOutputComplete))
                 {
                     diagnostic = "A partial generated MicroSplat surface exists at " + stem + ". Remove or repair that pair.";
                     return false;
                 }
-                surface = context.Controller.UseTerrainVirtualTexturing
+                surface = context.World.UseVirtualTexture
                     ? MicroSplatVirtualTextureAdapter.Export(source, stem, virtualOutputComplete)
                     : MicroSplatShaderAdapter.Export(source, stem, materialExists && shaderExists);
                 _surfaces[stem] = surface;
-                if (context.Controller.UseTerrainVirtualTexturing)
+                if (context.World.UseVirtualTexture)
                 {
-                    _producers[terrain] = AssetDatabase.LoadAssetAtPath<Material>(stem + "PageProducer.mat");
+                    pageProducer = AssetDatabase.LoadAssetAtPath<Material>(stem + "PageProducer.mat");
                 }
                 return surface;
             }
@@ -82,70 +82,26 @@ namespace LoogaSoft.Terrain.Integrations.Editor
             }
         }
 
-        public override void ConfigureTerrain(UnityEngine.Terrain terrain, TerrainRenderer renderer,
-            LoogaWorldSetupContext context)
+        public override void ConfigureTerrain(LoogaTerrainTile tile, LoogaTerrainSetupContext context)
         {
-            if (!terrain.GetComponent<MicroSplatTerrain>()) return;
-            MicroSplatTerrainBridge bridge = context.GetOrAddOwned<MicroSplatTerrainBridge>(terrain.gameObject);
+            MicroSplatTerrainBridge bridge = LoogaTerrainSetupContext.GetOrAdd<MicroSplatTerrainBridge>(tile.gameObject);
             bridge.SynchronizeMaterial();
-            ReportBridge(terrain, bridge, context);
-            if (context.Controller.UseTerrainVirtualTexturing)
-            {
-                if (!_producers.TryGetValue(terrain, out Material producer) || !producer)
-                {
-                    context.AddWarning(terrain, "The generated MicroSplat page producer is unavailable.");
-                    return;
-                }
-                TerrainVirtualTexture cache = context.GetOrAddOwned<TerrainVirtualTexture>(terrain.gameObject);
-                if (context.IsOwned(cache))
-                {
-                    Undo.RecordObject(cache, "Configure MicroSplat Terrain Cache");
-                    cache.Configure(context.Controller.VirtualTextureSettings, producer);
-                    EditorUtility.SetDirty(cache);
-                }
-                else
-                {
-                    context.AddInfo(terrain, "Preserved the existing terrain virtual-texture settings.");
-                }
-            }
-        }
-
-        public override void ValidateWorld(LoogaWorldSetupContext context)
-        {
-            foreach (UnityEngine.Terrain terrain in FindTerrains(context.Controller.gameObject.scene))
-            {
-                if (!terrain.GetComponent<MicroSplatTerrain>()) continue;
-                MicroSplatTerrainBridge bridge = terrain.GetComponent<MicroSplatTerrainBridge>();
-                if (!bridge)
-                {
-                    context.AddWarning(terrain, "The MicroSplat bridge is absent.");
-                }
-                else
-                {
-                    ReportBridge(terrain, bridge, context);
-                }
-            }
+            ReportBridge(tile, bridge, context);
         }
 
         // Native rendering for unverified features is the intended fallback, so it is information, not a warning.
-        private static void ReportBridge(UnityEngine.Terrain terrain, MicroSplatTerrainBridge bridge,
-            LoogaWorldSetupContext context)
+        private static void ReportBridge(LoogaTerrainTile tile, MicroSplatTerrainBridge bridge,
+            LoogaTerrainSetupContext context)
         {
             if (!string.IsNullOrEmpty(bridge.UnverifiedFeatures))
             {
-                context.AddInfo(terrain, "Uses native rendering. Unverified MicroSplat features: " +
+                context.AddInfo(tile, "Uses native rendering. Unverified MicroSplat features: " +
                     bridge.UnverifiedFeatures + ".");
             }
             else if (!string.IsNullOrEmpty(bridge.Diagnostic))
             {
-                context.AddWarning(terrain, bridge.Diagnostic);
+                context.AddWarning(tile, bridge.Diagnostic);
             }
-        }
-
-        private static UnityEngine.Terrain[] FindTerrains(UnityEngine.SceneManagement.Scene scene)
-        {
-            return scene.GetRootGameObjects().SelectMany(root =>
-                root.GetComponentsInChildren<UnityEngine.Terrain>(true)).ToArray();
         }
     }
 }

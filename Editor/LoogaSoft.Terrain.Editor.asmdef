@@ -5,6 +5,7 @@
     "LoogaSoft.Terrain.Runtime",
     "LoogaSoft.Terrain.Instances",
     "LoogaSoft.Terrain.Stamps",
+        "LoogaSoft.Terrain.Stamps.Editor",
     "LoogaSoft.Terrain.Water",
     "LoogaSoft.Terrain.ImageDecoding.Editor",
     "LoogaSoft.Instancing.Runtime",

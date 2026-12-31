@@ -15,13 +15,13 @@ namespace LoogaSoft.Terrain.Editor
                     "Reflections of the scene in water."),
                 new LoogaSetupItem(LoogaSetupSection.Scene, 70, "Terrain",
                     "Draw the terrains of the scene, their trees and their grass with Looga Terrain", CheckTerrain,
-                    _ => LoogaWorldControllerEditor.CreateAndConfigure())
+                    _ => LoogaTerrainSetupUtility.CreateAndConfigure())
             };
         }
 
         private static LoogaSetupStatus CheckTerrain(LoogaSetupTarget target)
         {
-            if (target.Find<LoogaWorldController>()) return LoogaSetupStatus.Done("The scene has a Looga world.");
+            if (target.Find<LoogaTerrain>()) return LoogaSetupStatus.Done("The scene has a Looga Terrain.");
 
             int count = target.FindAll<UnityEngine.Terrain>().Count();
             return count == 0

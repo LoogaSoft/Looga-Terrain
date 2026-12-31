@@ -7,13 +7,14 @@ namespace LoogaSoft.Terrain.Surface
     /// Draws a native Unity terrain with a Looga terrain surface. All terrains share the surface material. The
     /// per-tile control maps go through the terrain splat property block. When the terrain has a Looga
     /// <see cref="TerrainRenderer"/>, the renderer draws the terrain with the patch target of the surface and the native
-    /// draw is the fallback. Disable the component to restore the terrain material and base map distance.
+    /// draw is the fallback. A disabled binding restores the terrain material and base map distance.
     /// </summary>
-    [ExecuteAlways, DisallowMultipleComponent, RequireComponent(typeof(UnityEngine.Terrain))]
-    [AddComponentMenu("Looga Terrain/Terrain Surface Binding")]
-    public sealed class LoogaTerrainSurfaceBinding : MonoBehaviour
+    public sealed class LoogaTerrainSurfaceBinding : LoogaTerrainPart
     {
         private const int MaxControls = LoogaTerrainSurface.MaxLayers / 4;
+        // Unity draws its own base map beyond this distance. The surface shades every distance itself, so the binding
+        // moves the base map out of view, also for large terrains such as a backdrop.
+        private const float BasemapDistance = 100000f;
         private static readonly int[] ControlIds = CreateControlIds();
         private static readonly int ControlCountId = Shader.PropertyToID("_LoogaControlCount");
         private static readonly int SurfaceFieldsId = Shader.PropertyToID("_LoogaSurfaceFields");
@@ -23,44 +24,40 @@ namespace LoogaSoft.Terrain.Surface
         private static readonly int ControlIndexId = Shader.PropertyToID("_LoogaControlIndex");
         private static readonly int ControlWeightId = Shader.PropertyToID("_LoogaControlWeight");
 
-        [SerializeField] private LoogaTerrainSurface _surface;
-        [Tooltip("Unity draws its own base map beyond this distance. The surface shades every distance itself, " +
-                 "so the binding moves the base map out of view. Large terrains, such as a backdrop, need a distance " +
-                 "beyond their size.")]
-        [SerializeField] private float _basemapDistance = 100000f;
-        // Base map distance before the binding changed it. A negative value means that nothing is changed.
-        [SerializeField, HideInInspector] private float _restoreBasemapDistance = -1f;
-        [Tooltip("Draw through the Looga TerrainRenderer of this terrain when it has one. Off: the native terrain draw.")]
-        [SerializeField] private bool _useTerrainRenderer = true;
-        [Tooltip("Read packed control maps: the 4 strongest layers of each texel, in a quarter of the memory of the " +
-                 "control maps. A player build then ships only the packed maps. Off: the surface reads the control " +
-                 "maps.")]
-        [SerializeField] private bool _packControls = true;
-        // Packed control maps of a player build (LoogaPackedControlsPlayerBuild). The build also gives the terrain
-        // data small control maps, so a player reads only these. Null in the editor: it packs the control maps itself.
-        [SerializeField, HideInInspector] private Texture2D _shippedControls;
-        [Tooltip("Packed storage: the terrain keeps its texture layers in this asset and only small alphamaps in its " +
-                 "terrain data. A stamp world writes it. Empty: the terrain data alphamaps hold the layers.")]
-        [SerializeField] private LoogaControlMaps _controlMaps;
+        // Its data holds the packed control maps and the native base map distance.
+        private readonly LoogaTerrainTile _tile;
+        private readonly TerrainRenderer _tileRenderer;
+        private readonly TerrainVirtualTexture _cache;
+        private LoogaTerrainSurface _surface;
+        private bool _useTerrainRenderer = true;
+        private bool _packControls = true;
 
-        // Runtime state. A script reload keeps private fields, but it drops the queued editor call and the event
-        // subscription, so this state must start empty after a reload.
-        [System.NonSerialized] private UnityEngine.Terrain _terrain;
-        [System.NonSerialized] private LoogaTerrainSurface _subscribedSurface;
-        [System.NonSerialized] private MaterialPropertyBlock _block;
-        [System.NonSerialized] private MaterialPropertyBlock _probe;
-        [System.NonSerialized] private Material _appliedMaterial;
-        [System.NonSerialized] private readonly Texture2D[] _boundControls = new Texture2D[MaxControls];
-        [System.NonSerialized] private bool _applyQueued;
-        [System.NonSerialized] private TerrainRenderer _renderer;
-        [System.NonSerialized] private TerrainLayer[] _appliedLayers;
-        [System.NonSerialized] private LoogaPackedControls _packed;
+        private UnityEngine.Terrain _terrain;
+        private LoogaTerrainSurface _subscribedSurface;
+        private MaterialPropertyBlock _block;
+        private MaterialPropertyBlock _probe;
+        private Material _appliedMaterial;
+        private readonly Texture2D[] _boundControls = new Texture2D[MaxControls];
+        private bool _applyQueued;
+        // The renderer that draws with the surface now, or null.
+        private TerrainRenderer _renderer;
+        private TerrainLayer[] _appliedLayers;
+        private LoogaPackedControls _packed;
         // Control map references and update counts of the last pack. A different value packs again.
-        [System.NonSerialized] private ulong _packedRevision;
+        private ulong _packedRevision;
         // Packed storage: true after a write of new maps into the live maps, which then replace the stored maps until
         // the binding is applied again. ControlsUnsaved stays true until the editor stores them.
-        [System.NonSerialized] private bool _controlsLive;
-        [System.NonSerialized] private bool _controlsUnsaved;
+        private bool _controlsLive;
+        private bool _controlsUnsaved;
+
+        /// <summary>Makes the surface part of a terrain tile.</summary>
+        internal LoogaTerrainSurfaceBinding(LoogaTerrainTile tile, TerrainRenderer renderer, TerrainVirtualTexture cache)
+            : base(tile)
+        {
+            _tile = tile;
+            _tileRenderer = renderer;
+            _cache = cache;
+        }
 
         /// <summary>
         /// Editor only: copies the live packed maps of a binding into its <see cref="ControlMaps"/> asset and marks it
@@ -94,13 +91,13 @@ namespace LoogaSoft.Terrain.Surface
         /// </summary>
         public LoogaControlMaps ControlMaps
         {
-            get => _controlMaps;
+            get => _tile.Data.ControlMaps;
             set
             {
-                _controlMaps = value;
+                _tile.Data.ControlMaps = value;
                 _controlsLive = false;
                 _controlsUnsaved = false;
-                if (isActiveAndEnabled)
+                if (IsActive)
                 {
                     Apply();
                 }
@@ -108,7 +105,7 @@ namespace LoogaSoft.Terrain.Surface
         }
 
         /// <summary>True when the terrain keeps its texture layers in a <see cref="ControlMaps"/> asset.</summary>
-        public bool StoresPackedControls => _controlMaps;
+        public bool StoresPackedControls => _tile.Data.ControlMaps;
 
         /// <summary>
         /// The size of the texture layer maps of the terrain: the size of the stored packed maps in packed storage, else
@@ -118,8 +115,8 @@ namespace LoogaSoft.Terrain.Surface
         {
             get
             {
-                if (_controlMaps && _controlMaps.Index) return _controlMaps.Index.width;
-                UnityEngine.Terrain terrain = _terrain ? _terrain : GetComponent<UnityEngine.Terrain>();
+                if (_tile.Data.ControlMaps && _tile.Data.ControlMaps.Index) return _tile.Data.ControlMaps.Index.width;
+                UnityEngine.Terrain terrain = Source;
                 return terrain && terrain.terrainData ? terrain.terrainData.alphamapResolution : 0;
             }
         }
@@ -135,7 +132,7 @@ namespace LoogaSoft.Terrain.Surface
         /// </summary>
         public void WritePackedControls(Texture[] alphamaps)
         {
-            if (!_controlMaps || alphamaps == null || alphamaps.Length == 0 || !_terrain) return;
+            if (!_tile.Data.ControlMaps || alphamaps == null || alphamaps.Length == 0 || !_terrain) return;
 
             _packed ??= new LoogaPackedControls();
             bool changed = _packed.Pack(alphamaps);
@@ -153,10 +150,7 @@ namespace LoogaSoft.Terrain.Surface
             {
                 _renderer.RefreshSurface(new Rect(0f, 0f, 1f, 1f));
             }
-            if (TryGetComponent(out TerrainVirtualTexture cache))
-            {
-                cache.Invalidate();
-            }
+            _cache.Invalidate();
         }
 
         /// <summary>
@@ -180,15 +174,13 @@ namespace LoogaSoft.Terrain.Surface
             get => _packControls;
             set
             {
+                if (_packControls == value) return;
                 _packControls = value;
-                if (!isActiveAndEnabled) return;
+                if (!IsActive) return;
 
                 Apply();
                 // Cached pages hold the surface of the other read.
-                if (TryGetComponent(out TerrainVirtualTexture cache))
-                {
-                    cache.Invalidate();
-                }
+                _cache.Invalidate();
             }
         }
 
@@ -199,7 +191,7 @@ namespace LoogaSoft.Terrain.Surface
             set
             {
                 _useTerrainRenderer = value;
-                if (isActiveAndEnabled)
+                if (IsActive)
                 {
                     Apply();
                 }
@@ -207,24 +199,24 @@ namespace LoogaSoft.Terrain.Surface
         }
 
         #region Built-in
-        private void OnEnable()
+        protected override void OnStarted()
         {
             _applyQueued = false;
-            _terrain = GetComponent<UnityEngine.Terrain>();
+            _terrain = Source;
             TerrainCallbacks.textureChanged += OnTerrainTextureChanged;
             LoogaTerrainSurfaceFields.MapChanged += OnFieldMapChanged;
-            TerrainRenderer.Enabling += OnRendererEnabling;
+            _tileRenderer.Starting += OnRendererStarting;
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.update += CheckControls;
 #endif
             Apply();
         }
 
-        private void OnDisable()
+        protected override void OnStopped()
         {
             TerrainCallbacks.textureChanged -= OnTerrainTextureChanged;
             LoogaTerrainSurfaceFields.MapChanged -= OnFieldMapChanged;
-            TerrainRenderer.Enabling -= OnRendererEnabling;
+            _tileRenderer.Starting -= OnRendererStarting;
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.update -= CheckControls;
 #endif
@@ -232,18 +224,15 @@ namespace LoogaSoft.Terrain.Surface
             Subscribe(null);
             Remove();
         }
-
-        private void OnValidate()
-        {
-            QueueApply();
-        }
         #endregion
 
         /// <summary>Sets the surface and applies it to the terrain.</summary>
         public void SetSurface(LoogaTerrainSurface surface)
         {
+            if (_surface == surface) return;
+
             _surface = surface;
-            if (isActiveAndEnabled)
+            if (IsActive)
             {
                 Apply();
             }
@@ -300,13 +289,13 @@ namespace LoogaSoft.Terrain.Surface
             {
                 _terrain.materialTemplate = material;
             }
-            if (_restoreBasemapDistance < 0f)
+            if (_tile.Data.NativeBasemapDistance < 0f)
             {
-                _restoreBasemapDistance = _terrain.basemapDistance;
+                _tile.Data.NativeBasemapDistance = _terrain.basemapDistance;
             }
-            if (!Mathf.Approximately(_terrain.basemapDistance, _basemapDistance))
+            if (!Mathf.Approximately(_terrain.basemapDistance, BasemapDistance))
             {
-                _terrain.basemapDistance = _basemapDistance;
+                _terrain.basemapDistance = BasemapDistance;
             }
             _appliedMaterial = material;
             _appliedLayers = terrainLayers;
@@ -327,8 +316,8 @@ namespace LoogaSoft.Terrain.Surface
             var bindings = new List<LoogaTerrainSurfaceBinding>();
             foreach (UnityEngine.Terrain terrain in terrains)
             {
-                if (terrain && terrain.terrainData && terrain.TryGetComponent(out LoogaTerrainSurfaceBinding binding)
-                    && binding.isActiveAndEnabled && binding._surface)
+                if (terrain && terrain.terrainData && LoogaTerrainTile.TryGet(terrain, out LoogaTerrainSurfaceBinding binding)
+                    && binding.IsActive && binding._surface)
                 {
                     bindings.Add(binding);
                 }
@@ -347,12 +336,12 @@ namespace LoogaSoft.Terrain.Surface
             }
         }
 
-        // OnValidate runs during serialization. Changing the terrain material there is not safe, so the editor waits
-        // one update. The wait uses EditorApplication.update, not delayCall: a delayCall that is dropped (seen when the
+        // A surface can change during serialization (OnValidate). Changing the terrain material there is not safe, so the
+        // editor waits one update. The wait uses EditorApplication.update, not delayCall: a delayCall that is dropped (seen when the
         // change came from an editor tool command) left the flag set, so the binding ignored all later changes.
-        private void QueueApply()
+        internal void QueueApply()
         {
-            if (!isActiveAndEnabled || _applyQueued) return;
+            if (!IsActive || _applyQueued) return;
 #if UNITY_EDITOR
             _applyQueued = true;
             UnityEditor.EditorApplication.update += ApplyQueued;
@@ -364,7 +353,7 @@ namespace LoogaSoft.Terrain.Surface
         private void ApplyQueued()
         {
             CancelQueuedApply();
-            if (this && isActiveAndEnabled)
+            if (this && IsActive)
             {
                 Apply();
             }
@@ -382,7 +371,7 @@ namespace LoogaSoft.Terrain.Surface
         {
             if (Diagnostic != diagnostic)
             {
-                UnityEngine.Debug.LogWarning("Looga terrain surface is not applied to '" + name + "': " + diagnostic, this);
+                UnityEngine.Debug.LogWarning("Looga terrain surface is not applied to '" + Owner.name + "': " + diagnostic, Owner);
             }
             Diagnostic = diagnostic;
             Remove();
@@ -402,10 +391,10 @@ namespace LoogaSoft.Terrain.Surface
                         _terrain.materialTemplate = null;
                     }
                 }
-                if (_restoreBasemapDistance >= 0f)
+                if (_tile.Data.NativeBasemapDistance >= 0f)
                 {
-                    _terrain.basemapDistance = _restoreBasemapDistance;
-                    _restoreBasemapDistance = -1f;
+                    _terrain.basemapDistance = _tile.Data.NativeBasemapDistance;
+                    _tile.Data.NativeBasemapDistance = -1f;
                 }
             }
             bool wasApplied = _appliedMaterial;
@@ -467,7 +456,7 @@ namespace LoogaSoft.Terrain.Surface
         }
 
         // Packed storage has no other source of the layers, so it reads the packed maps whatever PackControls is.
-        private bool ReadsPacked => _packControls || _controlMaps || _shippedControls;
+        private bool ReadsPacked => _packControls || _tile.Data.ControlMaps || _tile.Data.ShippedControls;
 
         // Packs the control maps when they changed, or takes the shipped maps of a player build. A changed region packs
         // only that region. Returns true when the packed map objects changed.
@@ -481,14 +470,14 @@ namespace LoogaSoft.Terrain.Surface
                 return hadMaps;
             }
             _packed ??= new LoogaPackedControls();
-            if (_shippedControls) return _packed.UseCompact(_shippedControls);
+            if (_tile.Data.ShippedControls) return _packed.UseCompact(_tile.Data.ShippedControls);
 
-            if (_controlMaps)
+            if (_tile.Data.ControlMaps)
             {
                 // Written live maps stand until the binding applies again; else the stored maps. An asset without maps
                 // is new: the alphamaps still hold the layers until its maps are stored.
                 if (_controlsLive && _packed.IsValid && !_packed.IsShipped) return false;
-                if (_controlMaps.IsValid) return _packed.UseShipped(_controlMaps.Index, _controlMaps.Weight);
+                if (_tile.Data.ControlMaps.IsValid) return _packed.UseShipped(_tile.Data.ControlMaps.Index, _tile.Data.ControlMaps.Weight);
             }
             ulong revision = ControlRevision(controls);
             bool complete = revision != _packedRevision || !_packed.IsValid;
@@ -637,9 +626,8 @@ namespace LoogaSoft.Terrain.Surface
         // down. The native material stays assigned: it draws while the renderer is not ready.
         private void UpdateRenderer()
         {
-            TerrainRenderer renderer = null;
             Material patches = null;
-            if (_useTerrainRenderer && TryGetComponent(out renderer) && renderer.isActiveAndEnabled)
+            if (_useTerrainRenderer && _tileRenderer.IsActive)
             {
                 patches = _surface.PatchesMaterial;
             }
@@ -648,22 +636,20 @@ namespace LoogaSoft.Terrain.Surface
                 ReleaseRenderer();
                 return;
             }
-            if (_renderer != renderer)
+            if (_renderer == null)
             {
-                ReleaseRenderer();
-                _renderer = renderer;
+                _renderer = _tileRenderer;
                 _renderer.BindMaterialProperties += FillRendererValues;
             }
-            _renderer.SetSurfaceOverride(this, patches);
+            _renderer.SetSurfaceOverride(Owner, patches);
             // The renderer copies the surface values into its own material.
             _renderer.RefreshSurface();
         }
 
-        // A renderer that is enabled after this binding, for example one below it on the object, takes the surface now.
-        // Without this, the renderer drew the exported surface asset after each scene load.
-        private void OnRendererEnabling(TerrainRenderer renderer)
+        // The renderer starts after the surface and takes its material then.
+        private void OnRendererStarting()
         {
-            if (renderer.gameObject != gameObject || !_appliedMaterial) return;
+            if (!_appliedMaterial) return;
 
             UpdateRenderer();
         }
@@ -680,7 +666,7 @@ namespace LoogaSoft.Terrain.Surface
         {
             if (!_renderer) return;
             _renderer.BindMaterialProperties -= FillRendererValues;
-            _renderer.SetSurfaceOverride(this, null);
+            _renderer.SetSurfaceOverride(Owner, null);
             _renderer = null;
         }
         #endregion
@@ -706,10 +692,7 @@ namespace LoogaSoft.Terrain.Surface
             QueueApply();
             // Cached pages hold the surface with its old settings, for example the old blend mode. Without this the far
             // terrain kept the old look until another change invalidated the pages.
-            if (TryGetComponent(out TerrainVirtualTexture cache))
-            {
-                cache.Invalidate();
-            }
+            _cache.Invalidate();
         }
         #endregion
     }

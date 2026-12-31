@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Unity.Collections;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -188,7 +189,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 if (binding.StoresPackedControls) continue;
                 string error = ConvertToPacked(binding);
                 if (error == null) converted++;
-                else Debug.LogWarning("[Looga Terrain] " + binding.name + ": " + error, binding);
+                else Debug.LogWarning("[Looga Terrain] " + binding.Owner.name + ": " + error, binding.Owner);
             }
             Debug.Log("[Looga Terrain] Packed control map storage: " + converted + " terrains converted. Save the scene " +
                 "to keep the change.");
@@ -203,7 +204,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 if (!binding.StoresPackedControls) continue;
                 string error = ConvertToAlphamaps(binding);
                 if (error == null) restored++;
-                else Debug.LogWarning("[Looga Terrain] " + binding.name + ": " + error, binding);
+                else Debug.LogWarning("[Looga Terrain] " + binding.Owner.name + ": " + error, binding.Owner);
             }
             Debug.Log("[Looga Terrain] Alphamap storage: " + restored + " terrains restored. The control map assets stay " +
                 "on disk. Save the scene to keep the change.");
@@ -215,13 +216,13 @@ namespace LoogaSoft.Terrain.Surface.Editor
             var bindings = new List<LoogaTerrainSurfaceBinding>();
             foreach (GameObject selected in Selection.gameObjects)
             {
-                if (selected.TryGetComponent(out LoogaTerrainSurfaceBinding binding)) bindings.Add(binding);
+                if (LoogaTerrainTile.TryGet(selected.transform, out LoogaTerrainSurfaceBinding binding)) bindings.Add(binding);
             }
             if (bindings.Count == 0)
             {
-                bindings.AddRange(LoogaSoft.Instancing.UnityObjects.FindAll<LoogaTerrainSurfaceBinding>());
+                bindings.AddRange(LoogaTerrainTile.ActiveTiles.Select(tile => tile.Surface));
             }
-            bindings.RemoveAll(binding => !binding.isActiveAndEnabled || !binding.TryGetComponent(out UnityEngine.Terrain _));
+            bindings.RemoveAll(binding => !binding.IsActive || !binding.Source);
             return bindings;
         }
 
@@ -232,7 +233,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
         /// </summary>
         internal static string ConvertToPacked(LoogaTerrainSurfaceBinding binding)
         {
-            var terrain = binding.GetComponent<UnityEngine.Terrain>();
+            UnityEngine.Terrain terrain = binding.Source;
             TerrainData data = terrain.terrainData;
             if (!data || !EditorUtility.IsPersistent(data)) return "the terrain data is not an asset";
             LoogaPackedControls packed = binding.PackedControls;
@@ -248,13 +249,13 @@ namespace LoogaSoft.Terrain.Surface.Editor
             AssetDatabase.SaveAssetIfDirty(maps);
             Unload(maps);
 
-            Undo.RecordObject(binding, "Store control maps packed");
+            Undo.RecordObject(binding.Owner, "Store control maps packed");
             binding.ControlMaps = maps;
-            EditorUtility.SetDirty(binding);
+            EditorUtility.SetDirty(binding.Owner);
             // The binding reads the stored maps now, so the alphamaps can get small.
             data.alphamapResolution = SmallAlphamapResolution;
             EditorUtility.SetDirty(data);
-            EditorSceneManager.MarkSceneDirty(binding.gameObject.scene);
+            EditorSceneManager.MarkSceneDirty(binding.Owner.gameObject.scene);
             return null;
         }
 
@@ -264,7 +265,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
         /// </summary>
         internal static string ConvertToAlphamaps(LoogaTerrainSurfaceBinding binding)
         {
-            var terrain = binding.GetComponent<UnityEngine.Terrain>();
+            UnityEngine.Terrain terrain = binding.Source;
             TerrainData data = terrain.terrainData;
             LoogaControlMaps maps = binding.ControlMaps;
             if (!data || !maps || !maps.IsValid) return "the terrain has no stored control maps";
@@ -293,11 +294,11 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 }
                 data.SetAlphamaps(0, row, band);
             }
-            Undo.RecordObject(binding, "Store control maps in terrain data");
+            Undo.RecordObject(binding.Owner, "Store control maps in terrain data");
             binding.ControlMaps = null;
-            EditorUtility.SetDirty(binding);
+            EditorUtility.SetDirty(binding.Owner);
             EditorUtility.SetDirty(data);
-            EditorSceneManager.MarkSceneDirty(binding.gameObject.scene);
+            EditorSceneManager.MarkSceneDirty(binding.Owner.gameObject.scene);
             return null;
         }
 

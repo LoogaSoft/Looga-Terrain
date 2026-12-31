@@ -9,7 +9,6 @@
     "Unity.RenderPipelines.Universal.Runtime",
     "Unity.Collections",
     "LoogaSoft.Terrain.Instances",
-    "LoogaSoft.Terrain.GroundCache",
     "LoogaSoft.Instancing.Runtime",
     "LoogaSoft.Instancing.Universal",
     "LoogaSoft.Instancing.Editor",

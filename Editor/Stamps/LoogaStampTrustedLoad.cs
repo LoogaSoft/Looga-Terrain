@@ -313,7 +313,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         // The packed storage asset of a terrain, or null when its terrain data holds the texture layers.
         private static LoogaControlMaps ControlMapsOf(UnityEngine.Terrain terrain)
         {
-            return terrain.TryGetComponent(out LoogaTerrainSurfaceBinding binding) ? binding.ControlMaps : null;
+            return LoogaTerrainTile.TryGet(terrain, out LoogaTerrainSurfaceBinding binding) ? binding.ControlMaps : null;
         }
 
         // A terrain with unsaved changes: its terrain data, or the asset of its packed texture layers.

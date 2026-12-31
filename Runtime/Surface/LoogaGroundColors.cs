@@ -30,7 +30,7 @@ namespace LoogaSoft.Terrain.Surface
 
         private static LoogaGiColors.Ground Read(UnityEngine.Terrain terrain)
         {
-            if (!terrain.TryGetComponent(out LoogaTerrainSurfaceBinding binding) || !binding.Surface) return null;
+            if (!LoogaTerrainTile.TryGet(terrain, out LoogaTerrainSurfaceBinding binding) || !binding.Surface) return null;
 
             LoogaPackedControls controls = binding.PackedControls;
             if (controls == null) return null;

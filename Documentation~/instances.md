@@ -86,7 +86,7 @@ The imported vendor renderers are reference implementations, not measured compet
 
 ## Native terrain vegetation provider
 
-Add TerrainVegetationProvider to a native Terrain for opt-in Play mode rendering.
+Switch Plants on in the Looga Terrain component. Each terrain then has a TerrainVegetationProvider, `LoogaTerrainTile.Plants`.
 The provider supports accepted URP Lit/Unlit and Looga Vegetation Lit prototypes, including alpha cutout.
 The provider uses native TreeInstance transforms and ComputeDetailInstanceTransforms for detail placement.
 Unity defines that API as returning the same transforms used by native detail rendering:
@@ -104,7 +104,7 @@ Known BRG, Flora and FR2 components on the terrain block ownership. An already-d
 Other render owners must use SetIntegrationBlock or coordinate their ownership explicitly.
 
 Normal Editor authoring stays native. Explicit preview-scene tests can request ProcessChanges outside Play mode.
-The Inspector reports ownership, buffer allocation and fallback reasons. Refresh Source queues a complete rebuild.
+The inspector reports fallback reasons. Find Plants Again reads the plant types of the terrains again.
 Editor Undo/Redo also queues a complete rebuild. No terrain data or prototype material is modified by the provider.
 
 Source update contracts:
@@ -587,8 +587,8 @@ An unassigned map returns white. No biome or wind interpretation is imposed on t
 
 ## Optional cached ground receivers
 
-Add `TerrainGroundCacheBindings` from the optional GroundCache assembly when Looga terrain RVT is already configured.
-Assign up to sixteen TerrainVirtualTexture sources that use one shared VirtualTextureSettings asset.
+Switch Share With Plants on below Virtual Texturing in the Looga Terrain component.
+The sixteen terrains nearest to the camera share their pages. They use one VirtualTextureSettings asset.
 The receiver borrows the existing three physical page atlases. It owns one concatenated page-address buffer, not another surface cache.
 Table revisions update only changed tile ranges. Invalid or missing pages fall back to direct ground sampling.
 The receiver selects the finest resident page and checks coarser pages if necessary. It does not generate independent vegetation feedback.

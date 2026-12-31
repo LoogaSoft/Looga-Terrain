@@ -45,16 +45,18 @@ namespace LoogaSoft.Terrain.Tests
                 SceneManager.MoveGameObjectToScene(tile, scene);
                 tile.layer = 30;
                 tile.GetComponent<UnityEngine.Terrain>().allowAutoConnect = false;
-                var renderer = tile.AddComponent<TerrainRenderer>();
+                TerrainRenderer renderer = LoogaTerrainTile.GetOrAdd(tile).Renderer;
+                renderer.Enabled = true;
                 renderer.Configure(AssetDatabase.LoadAssetAtPath<ComputeShader>(
                     "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/TerrainSelection.compute"), material, 32);
                 Assert.IsTrue(renderer.IsReady, renderer.Diagnostic);
                 settings.Configure(Shader.Find("Hidden/Looga/Terrain/VirtualTextureFeedback"), 512, 32, 16, 1);
                 settings.ConfigureOptimizations(null, false, false);
-                var source = tile.AddComponent<TerrainVirtualTexture>();
+                TerrainVirtualTexture source = LoogaTerrainTile.GetOrAdd(tile).VirtualTexture;
+                source.Enabled = true;
                 source.Configure(settings, producer);
-                var bindings = tile.AddComponent<TerrainGroundCacheBindings>();
-                bindings.Configure(new[] { source });
+                var bindings = new TerrainGroundCache();
+                bindings.Start();
                 var cameraRoot = new GameObject("Ground cache qualification camera");
                 SceneManager.MoveGameObjectToScene(cameraRoot, scene);
                 var camera = cameraRoot.AddComponent<Camera>();
@@ -110,9 +112,9 @@ namespace LoogaSoft.Terrain.Tests
                 Assert.AreSame(identity, retained);
                 Assert.AreEqual(entries, retainedEntries);
                 Assert.AreNotEqual(revision, changed);
-                source.enabled = false;
+                source.Enabled = false;
                 Assert.Zero(Shader.GetGlobalInt("_LoogaGroundCacheCount"));
-                bindings.enabled = false;
+                bindings.Stop();
                 Assert.IsNull(Shader.GetGlobalTexture("_LoogaGroundCacheAlbedo"));
                 Assert.IsFalse(Shader.IsKeywordEnabled("LOOGA_GROUND_CACHE"));
             }

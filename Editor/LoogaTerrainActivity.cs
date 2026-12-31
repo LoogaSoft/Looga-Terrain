@@ -52,7 +52,7 @@ namespace LoogaSoft.Terrain.Editor
             foreach (UnityEngine.Terrain terrain in _terrains)
             {
                 if (!terrain) continue;
-                if (terrain.TryGetComponent(out TerrainRenderer renderer) && renderer.isActiveAndEnabled &&
+                if (LoogaTerrainTile.TryGet(terrain, out TerrainRenderer renderer) && renderer.IsActive &&
                     !renderer.IsReady)
                 {
                     if (string.IsNullOrEmpty(renderer.Diagnostic))
@@ -65,8 +65,8 @@ namespace LoogaSoft.Terrain.Editor
                         nativeReason ??= renderer.Diagnostic;
                     }
                 }
-                if (!terrain.TryGetComponent(out TerrainVegetationProvider provider) ||
-                    !provider.isActiveAndEnabled) continue;
+                if (!LoogaTerrainTile.TryGet(terrain, out TerrainVegetationProvider provider) ||
+                    !provider.IsActive) continue;
                 // Without the editor preview, native foliage in edit mode is the expected state.
                 bool expectsLooga = Application.isPlaying || provider.EditorPreviewActive;
                 if (!expectsLooga) continue;

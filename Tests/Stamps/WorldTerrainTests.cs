@@ -4,9 +4,11 @@ using System.Linq;
 using LoogaSoft.Instancing;
 using LoogaSoft.Terrain.Stamps.Editor;
 using NUnit.Framework;
+using Unity.Mathematics;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Splines;
 using UnityEngine.TestTools;
 
 namespace LoogaSoft.Terrain.Stamps.Tests
@@ -226,6 +228,126 @@ namespace LoogaSoft.Terrain.Stamps.Tests
                 if (x > tile * 100f + 0.1f && x < (tile + 1) * 100f - 0.1f && placement.Position.z < 100f) count++;
             }
             return count;
+        }
+
+        // The stamp world and LoogaTerrain are on one object. An undo of a terrain setting changes no stamp.
+        [UnityTest]
+        public IEnumerator UndoOfTerrainSettingDoesNotUpdateStamps()
+        {
+            _world.SetTerrains(_tiles);
+            LoogaTerrain settings = _world.gameObject.AddComponent<LoogaTerrain>();
+            var stamp = new GameObject("Stamp").AddComponent<LoogaHeightStamp>();
+            stamp.transform.SetParent(_world.transform, false);
+            stamp.transform.localScale = new Vector3(50f, 20f, 50f);
+            SplineContainer line = new GameObject("Outline").AddComponent<SplineContainer>();
+            line.transform.SetParent(_world.transform, false);
+            line.Spline = new Spline(new[] { new float3(10f, 0f, 10f), new float3(60f, 0f, 10f), new float3(30f, 0f, 60f) },
+                TangentMode.Linear, true);
+            LoogaSplineArea area = line.gameObject.AddComponent<LoogaSplineArea>();
+            area.Set(line, 64, 20f, false);
+            stamp.Falloff.SetShape(FalloffShape.SplineArea, Vector2.up, FalloffEasing.Smoothstep);
+            stamp.Falloff.SetSplineArea(area, 10f, 0f);
+            _world.RebuildHeights();
+            yield return Settle();
+            var changes = new List<string>();
+            System.Action<LoogaStampWorld, string> log = (_, change) => changes.Add(change);
+            LoogaStampWorldUpdater.ChangeCaptured += log;
+            try
+            {
+                // The first undo reads the settings that this test set by script.
+                for (int run = 0; run < 2; run++)
+                {
+                    changes.Clear();
+                    Undo.IncrementCurrentGroup();
+                    var serialized = new SerializedObject(settings);
+                    SerializedProperty field = serialized.FindProperty("_hideBehindHills");
+                    field.boolValue = !field.boolValue;
+                    serialized.ApplyModifiedProperties();
+                    yield return Settle();
+                    Undo.PerformUndo();
+                    yield return Settle();
+                }
+            }
+            finally
+            {
+                LoogaStampWorldUpdater.ChangeCaptured -= log;
+            }
+            Assert.That(changes, Is.Empty);
+        }
+
+        // The normal undo of Unity turns the object and all objects below it off and on again.
+        [Test]
+        public void HierarchySafeUndoKeepsObjectsBelowOn()
+        {
+            LoogaTerrain settings = _world.gameObject.AddComponent<LoogaTerrain>();
+            var child = new GameObject("Connection");
+            child.transform.SetParent(_world.transform, false);
+            child.AddComponent<LoogaSplineConnection>();
+            var serialized = new SerializedObject(settings);
+            SerializedProperty field = serialized.FindProperty("_hideBehindHills");
+            SerializedProperty cameras = serialized.FindProperty("_cameras");
+            bool before = field.boolValue;
+            Camera camera = new GameObject("Camera").AddComponent<Camera>();
+            int switches = 0;
+            System.Action<LoogaSplineConnection> count = _ => switches++;
+            LoogaSplineConnection.Changed += count;
+            try
+            {
+                Undo.IncrementCurrentGroup();
+                cameras.InsertArrayElementAtIndex(0);
+                cameras.GetArrayElementAtIndex(0).objectReferenceValue = camera;
+                HierarchySafeUndo.Apply(serialized);
+                Undo.IncrementCurrentGroup();
+                field.boolValue = !before;
+                HierarchySafeUndo.Apply(serialized);
+                Undo.IncrementCurrentGroup();
+
+                Undo.PerformUndo();
+                serialized.Update();
+                Assert.That(field.boolValue, Is.EqualTo(before));
+                Assert.That(cameras.GetArrayElementAtIndex(0).objectReferenceValue, Is.EqualTo(camera));
+                Undo.PerformUndo();
+                serialized.Update();
+                Assert.That(cameras.arraySize, Is.Zero);
+                Undo.PerformRedo();
+                Undo.PerformRedo();
+                serialized.Update();
+                Assert.That(field.boolValue, Is.EqualTo(!before));
+                Assert.That(cameras.GetArrayElementAtIndex(0).objectReferenceValue, Is.EqualTo(camera));
+                Assert.That(switches, Is.Zero);
+            }
+            finally
+            {
+                LoogaSplineConnection.Changed -= count;
+                Object.DestroyImmediate(camera.gameObject);
+            }
+        }
+
+        // A change through the inspector undo must reach the terrains, as a change in the inspector does.
+        [UnityTest]
+        public IEnumerator HierarchySafeUndoAppliesSettings()
+        {
+            _world.SetTerrains(_tiles);
+            foreach (UnityEngine.Terrain terrain in _tiles)
+            {
+                terrain.gameObject.AddComponent<LoogaTerrainTile>();
+            }
+            LoogaTerrain settings = _world.gameObject.AddComponent<LoogaTerrain>();
+            yield return Settle();
+            LoogaTerrainTile tile = _tiles[0].GetComponent<LoogaTerrainTile>();
+            bool before = tile.Plants.Enabled;
+            var serialized = new SerializedObject(settings);
+            SerializedProperty field = serialized.FindProperty("_renderPlants");
+            Undo.IncrementCurrentGroup();
+            field.boolValue = !field.boolValue;
+            HierarchySafeUndo.Apply(serialized);
+            Undo.IncrementCurrentGroup();
+            yield return Settle();
+            Assert.That(tile.Plants.Enabled, Is.EqualTo(!before));
+
+            Undo.PerformUndo();
+            yield return Settle();
+            Assert.That(tile.Plants.Enabled, Is.EqualTo(before));
         }
 
         private IEnumerator Settle()

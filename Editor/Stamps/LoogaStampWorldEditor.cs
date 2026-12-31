@@ -121,9 +121,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 "object. The stamps replace the heights, texture layers and details that " + (one ? "it has" : "they have") +
                 ". You cannot undo that.", MessageType.Warning);
             if (!GUILayout.Button(one ? "Add 1 Terrain" : "Add " + _newTerrains.Count + " Terrains")) return;
-            Undo.RecordObject(world, "Add terrains");
-            world.AddTerrains(_newTerrains);
-            Changed(world);
+            HierarchySafeUndo.Change(world, "Add terrains", () => world.AddTerrains(_newTerrains));
+            Recount();
         }
 
         private void DrawOutsideTerrains(LoogaStampWorld world)
@@ -143,17 +142,9 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             }
             if (GUILayout.Button("Forget"))
             {
-                Undo.RecordObject(world, "Forget terrains");
-                world.ForgetOutsideTerrains();
-                Changed(world);
+                HierarchySafeUndo.Change(world, "Forget terrains", world.ForgetOutsideTerrains);
+                Recount();
             }
-        }
-
-        private void Changed(LoogaStampWorld world)
-        {
-            EditorUtility.SetDirty(world);
-            PrefabUtility.RecordPrefabInstancePropertyModifications(world);
-            Recount();
         }
 
         private static void DrawUpdatesOff(LoogaStampWorld world)
@@ -161,9 +152,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             EditorGUILayout.HelpBox("A script turned the live updates of this world off. Changes of stamps do not show.",
                 MessageType.Warning);
             if (!GUILayout.Button("Turn Live Updates On")) return;
-            Undo.RecordObject(world, "Turn live updates on");
-            world.SetUpdateInEditor(true);
-            EditorUtility.SetDirty(world);
+            HierarchySafeUndo.Change(world, "Turn live updates on", () => world.SetUpdateInEditor(true));
         }
 
         // No undo record: a full copy of every heightmap costs too much memory. The stamps are the source data.

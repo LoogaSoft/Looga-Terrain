@@ -3,6 +3,8 @@
   "rootNamespace": "LoogaSoft.Terrain.Stamps.Tests",
   "references": [
     "LoogaSoft.Terrain.Stamps",
+    "LoogaSoft.Terrain.Runtime",
+        "LoogaSoft.Terrain.Instances",
     "LoogaSoft.Instancing.Runtime",
     "Unity.Mathematics",
     "Unity.Splines",

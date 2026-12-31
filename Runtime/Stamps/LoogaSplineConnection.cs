@@ -84,6 +84,8 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Raised when a connection is enabled, disabled or edited.</summary>
         public static event Action<LoogaSplineConnection> Changed;
 
+        [System.NonSerialized] private int _serializedHash;
+
         /// <summary>The enabled connections of the open scenes.</summary>
         public static IReadOnlyList<LoogaSplineConnection> All => Active;
 
@@ -131,8 +133,10 @@ namespace LoogaSoft.Terrain.Stamps
             Changed?.Invoke(this);
         }
 
+        // Unity also calls OnValidate after an undo of another object in the same hierarchy.
         private void OnValidate()
         {
+            if (!SerializedState.Changed(this, ref _serializedHash)) return;
             if (isActiveAndEnabled) Changed?.Invoke(this);
         }
 

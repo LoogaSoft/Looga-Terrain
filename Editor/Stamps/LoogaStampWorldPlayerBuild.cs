@@ -67,7 +67,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     {
                         if (!terrain) continue;
                         // Packed storage: the asset of the texture layers ships, so it must hold the last write.
-                        if (terrain.TryGetComponent(out LoogaTerrainSurfaceBinding binding) && binding.ControlMaps &&
+                        if (LoogaTerrainTile.TryGet(terrain, out LoogaTerrainSurfaceBinding binding) && binding.ControlMaps &&
                             EditorUtility.IsDirty(binding.ControlMaps))
                         {
                             AssetDatabase.SaveAssetIfDirty(binding.ControlMaps);

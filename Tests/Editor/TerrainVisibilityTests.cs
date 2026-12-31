@@ -62,7 +62,8 @@ namespace LoogaSoft.Terrain.Tests
                 GameObject tile = UnityEngine.Terrain.CreateTerrainGameObject(data);
                 tile.layer = 30;
                 SceneManager.MoveGameObjectToScene(tile, scene);
-                var renderer = tile.AddComponent<TerrainRenderer>();
+                TerrainRenderer renderer = LoogaTerrainTile.GetOrAdd(tile).Renderer;
+                renderer.Enabled = true;
                 renderer.Configure(AssetDatabase.LoadAssetAtPath<ComputeShader>(Package + "Shaders/TerrainSelection.compute"), material, 64);
                 renderer.SetLodQuality(0.25f);
                 renderer.SetSurfaceBatching(true, 2);
@@ -70,7 +71,8 @@ namespace LoogaSoft.Terrain.Tests
                 adjacent.layer = 30;
                 adjacent.transform.position = new Vector3(256, 0, 0);
                 SceneManager.MoveGameObjectToScene(adjacent, scene);
-                var second = adjacent.AddComponent<TerrainRenderer>();
+                TerrainRenderer second = LoogaTerrainTile.GetOrAdd(adjacent).Renderer;
+                second.Enabled = true;
                 second.Configure(AssetDatabase.LoadAssetAtPath<ComputeShader>(Package + "Shaders/TerrainSelection.compute"), material, 64);
                 second.SetLodQuality(0.25f);
                 second.SetSurfaceBatching(true, 2);

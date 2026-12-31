@@ -85,7 +85,7 @@ namespace LoogaSoft.Terrain.Instances
         private static void Refresh(UnityEngine.Terrain terrain)
         {
             Version++;
-            if (terrain && terrain.TryGetComponent(out TerrainVegetationProvider provider))
+            if (TerrainVegetationProvider.TryGet(terrain, out TerrainVegetationProvider provider))
             {
                 provider.InvalidateAll();
             }

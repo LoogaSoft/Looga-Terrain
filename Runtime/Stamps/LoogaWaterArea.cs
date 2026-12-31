@@ -25,6 +25,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         /// <summary>Changes after each settings change. Change tracking compares it.</summary>
         internal int Revision { get; private set; }
+        [System.NonSerialized] private int _serializedHash;
 
         public void Set(IEnumerable<LoogaWaterSource> sources, int resolution, float maxDistance)
         {
@@ -35,9 +36,11 @@ namespace LoogaSoft.Terrain.Stamps
             LoogaStampWorld.RevisionChanges++;
         }
 
+        // Unity also calls OnValidate after an undo of another object in the same hierarchy.
         private void OnValidate()
         {
             _resolution = Mathf.Clamp(_resolution, 16, 4096);
+            if (!SerializedState.Changed(this, ref _serializedHash)) return;
             Revision++;
             LoogaStampWorld.RevisionChanges++;
         }

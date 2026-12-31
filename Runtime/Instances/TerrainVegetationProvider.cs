@@ -6,31 +6,83 @@ using UnityEngine;
 namespace LoogaSoft.Terrain.Instances
 {
     /// <summary>Renders supported native terrain vegetation without changing TerrainData.</summary>
-    [ExecuteAlways, DisallowMultipleComponent, RequireComponent(typeof(UnityEngine.Terrain))]
-    public sealed class TerrainVegetationProvider : MonoBehaviour, IInstanceSourceAdapter, IAdaptiveQualityTarget
+    public sealed class TerrainVegetationProvider : LoogaTerrainPart, IInstanceSourceAdapter
     {
         private static readonly Dictionary<UnityEngine.Terrain, TerrainVegetationProvider> Owners = new();
+        private static readonly Dictionary<UnityEngine.Terrain, TerrainVegetationProvider> Running = new();
         // One warning for each script domain when providers take hidden native foliage without an owner.
         private static bool _orphanReported;
-        [SerializeField, Min(1)] private int _instanceLimit = 250000;
-        [SerializeField] private InstanceMaterialProfile _materialProfile;
-        [SerializeField] private string _worldSourceId = Guid.NewGuid().ToString("N");
-        [SerializeField] private InstanceQualitySettings _treeQuality = InstanceQualitySettings.Default;
-        [SerializeField] private InstanceQualitySettings _detailQuality = InstanceQualitySettings.Default;
-        [SerializeField] private InstanceVisibilityMode _visibilityMode;
-        [SerializeField] private VegetationSettings _vegetationSettings;
+        private readonly string _worldSourceId;
+        private TerrainPlantSettings _settings = TerrainPlantSettings.Default;
+        private InstanceQualitySettings _treeQuality = InstanceQualitySettings.Default;
+        private InstanceQualitySettings _detailQuality = InstanceQualitySettings.Default;
+        private VegetationSettings _vegetationSettings;
         private VegetationSettings _subscribedSettings;
         private float _adaptiveQualityScale = 1;
+
+        /// <param name="owner">The component on the terrain that owns this part.</param>
+        /// <param name="worldSourceId">Stable identity of the placements of this terrain.</param>
+        public TerrainVegetationProvider(MonoBehaviour owner, string worldSourceId) : base(owner)
+        {
+            _worldSourceId = worldSourceId;
+            _settings.Streaming = false;
+        }
+
+        /// <summary>Finds the running provider of a terrain.</summary>
+        public static bool TryGet(UnityEngine.Terrain terrain, out TerrainVegetationProvider provider)
+        {
+            provider = null;
+            return terrain && Running.TryGetValue(terrain, out provider);
+        }
+
+        /// <summary>Loading limits, streaming and shadow range.</summary>
+        public TerrainPlantSettings Settings => _settings;
+
+        /// <summary>
+        /// Assigns the loading limits and the observers of runtime streaming. Without an observer all plants stay loaded.
+        /// Values that did not change keep the loaded plants.
+        /// </summary>
+        public void Configure(TerrainPlantSettings settings, Transform[] observers)
+        {
+            settings = settings.Normalized();
+            observers ??= Array.Empty<Transform>();
+            settings.Streaming &= observers.Length > 0;
+            bool sameObservers = SameObservers(_observers, observers);
+            if (sameObservers && _settings.Equals(settings)) return;
+
+            if (_settings.MaterialProfile != settings.MaterialProfile)
+            {
+                Release();
+            }
+            _generatedPageSource = null;
+            _settings = settings;
+            if (!sameObservers)
+            {
+                _observers = (Transform[])observers.Clone();
+            }
+            InvalidateAll();
+        }
+
+        private static bool SameObservers(Transform[] first, Transform[] second)
+        {
+            bool same = first.Length == second.Length;
+            for (int i = 0; same && i < first.Length; i++)
+            {
+                same = first[i] == second[i];
+            }
+            return same;
+        }
+
 #if UNITY_EDITOR
         private Transform[] _editorObservers;
 
         /// <summary>True while an editor preview owns the temporary observer list.</summary>
-        public bool EditorPreviewActive => _editorObservers != null && !Application.IsPlaying(gameObject);
+        public bool EditorPreviewActive => _editorObservers != null && !Application.IsPlaying(Owner);
 
         /// <summary>Uses editor cameras for temporary streaming without changing the serialized runtime observers.</summary>
         public void BeginEditorPreview(Transform[] observers)
         {
-            if (Application.IsPlaying(gameObject))
+            if (Application.IsPlaying(Owner))
             {
                 throw new InvalidOperationException("Editor preview cannot replace runtime observers.");
             }
@@ -138,7 +190,7 @@ namespace LoogaSoft.Terrain.Instances
         public VegetationSettings VegetationSettings => _vegetationSettings;
         public InstanceQualitySettings LocalTreeQuality => _treeQuality;
         public InstanceQualitySettings LocalDetailQuality => _detailQuality;
-        public InstanceVisibilityMode VisibilityMode => _visibilityMode;
+        public InstanceVisibilityMode VisibilityMode => _settings.VisibilityMode;
 
         /// <summary>Get the authored policy for a prefab or detail texture.</summary>
         public InstanceQualitySettings GetEffectiveQuality(VegetationKind kind, UnityEngine.Object source)
@@ -188,7 +240,7 @@ namespace LoogaSoft.Terrain.Instances
             details.Validate(false);
             _treeQuality = trees;
             _detailQuality = details;
-            _visibilityMode = visibility;
+            _settings.VisibilityMode = visibility;
             ApplyQualityPolicy();
         }
 
@@ -209,10 +261,8 @@ namespace LoogaSoft.Terrain.Instances
             return counts.ToArray();
         }
 
-        [SerializeField, Min(0)] private float _shadowDistance = 1000;
         /// <summary>Maximum renderer shadow range before a source policy applies.</summary>
-        public float ShadowDistanceLimit => _shadowDistance;
-        [SerializeField, Range(0, 7)] private int _minimumShadowLod;
+        public float ShadowDistanceLimit => _settings.ShadowDistance;
         private readonly Dictionary<UnityEngine.Object, string> _blocks = new();
         private readonly List<Behaviour> _sourceComponents = new();
         private bool _externalOwner;
@@ -221,11 +271,7 @@ namespace LoogaSoft.Terrain.Instances
         private TerrainData _data;
         private Population _population;
         private TerrainVegetationStream _stream;
-        [SerializeField] private bool _streaming;
-        [SerializeField] private Transform[] _observers = Array.Empty<Transform>();
-        [SerializeField, Min(0)] private float _prefetchMargin = 32;
-        [SerializeField, Min(1)] private int _cellsPerUpdate = 4;
-        [SerializeField, Min(1)] private int _residentCellLimit = 256;
+        private Transform[] _observers = Array.Empty<Transform>();
         /// <summary>Currently resident native tree cells and detail patches.</summary>
         public int ResidentCells => _stream?.ResidentCells ?? 0;
         /// <summary>Cells loaded in the most recent streaming update.</summary>
@@ -275,9 +321,9 @@ namespace LoogaSoft.Terrain.Instances
             get
             {
                 int requested = _terrain && _terrain.terrainData && _terrain.isActiveAndEnabled ? 1 : 0;
-                int owned = requested > 0 && isActiveAndEnabled && IsRendering && !_terrain.drawTreesAndFoliage ? 1 : 0;
+                int owned = requested > 0 && IsActive && IsRendering && !_terrain.drawTreesAndFoliage ? 1 : 0;
                 int native = requested > owned && _terrain && _terrain.drawTreesAndFoliage ? 1 : 0;
-                bool waiting = requested > owned + native || _heightPending || (_streaming && _stream != null && !_stream.IsReady);
+                bool waiting = requested > owned + native || _heightPending || (_settings.Streaming && _stream != null && !_stream.IsReady);
                 return new InstanceSourceAdapterStatus(requested, owned, native, waiting, Diagnostic);
             }
         }
@@ -365,25 +411,21 @@ namespace LoogaSoft.Terrain.Instances
         /// <summary>CPU time used to rebuild world cells during the latest flush.</summary>
         public double LastWorldCellsMilliseconds => _stream?.WorldCellsMilliseconds ?? 0;
         private IVegetationPageSource _pageSource;
-        [SerializeField] private bool _generatedDetails;
-        [SerializeField] private DetailGenerationBackend _detailGenerationBackend = DetailGenerationBackend.Compute;
-        [SerializeField, Min(1)] private int _generatedDetailLimit = 262144;
         private GeneratedVegetationPageSource _generatedPageSource;
         private bool _streamGpuDetails;
-        [SerializeField] private VegetationStreamingBudget _streamingBudget = VegetationStreamingBudget.Default;
         /// <summary>Current source and view GPU storage.</summary>
         public long GpuBytes => (_population?.Trees.GpuBytes ?? 0) + (_population?.Details.GpuBytes ?? 0) + (_stream?.GpuBytes ?? 0);
         /// <summary>Reject larger populations before taking rendering ownership.</summary>
         public int InstanceLimit
         {
-            get => _instanceLimit;
+            get => _settings.InstanceLimit;
             set
             {
                 if (value < 1)
                 {
                     throw new ArgumentOutOfRangeException(nameof(value));
                 }
-                _instanceLimit = value;
+                _settings.InstanceLimit = value;
                 InvalidateAll();
             }
         }
@@ -394,9 +436,9 @@ namespace LoogaSoft.Terrain.Instances
         {
             if (maximumRecordsPerPage < 1) throw new ArgumentOutOfRangeException(nameof(maximumRecordsPerPage));
             Release();
-            _generatedDetails = enabled;
-            _detailGenerationBackend = backend;
-            _generatedDetailLimit = maximumRecordsPerPage;
+            _settings.GeneratedDetails = enabled;
+            _settings.DetailBackend = backend;
+            _settings.GeneratedDetailLimit = maximumRecordsPerPage;
             _generatedPageSource = null;
             InvalidateAll();
         }
@@ -409,9 +451,10 @@ namespace LoogaSoft.Terrain.Instances
         }
 
         #region Built-in
-        private void OnEnable()
+        protected override void OnStarted()
         {
-            _terrain = GetComponent<UnityEngine.Terrain>();
+            _terrain = Source;
+            Running[_terrain] = this;
             SubscribeToSettings();
             TerrainCallbacks.heightmapChanged += OnHeightChanged;
             TerrainCallbacks.textureChanged += OnTextureChanged;
@@ -419,8 +462,12 @@ namespace LoogaSoft.Terrain.Instances
             _prototypesMayChange = true;
         }
 
-        private void OnDisable()
+        protected override void OnStopped()
         {
+            if (_terrain is not null)
+            {
+                Running.Remove(_terrain);
+            }
 #if UNITY_EDITOR
             _editorObservers = null;
 #endif
@@ -431,21 +478,18 @@ namespace LoogaSoft.Terrain.Instances
             Release();
         }
 
-        private void OnValidate()
-        {
-            SubscribeToSettings();
-            InvalidateAll();
-        }
-
-        // The Terrain sends this message after TerrainData setters, for example a new prototype array.
-        private void OnTerrainChanged(TerrainChangedFlags flags)
+        /// <summary>The terrain data changed, for example it has a new prototype array. The tile gets this message.</summary>
+        public void OnTerrainChanged()
         {
             _prototypesMayChange = true;
         }
 
-        private void LateUpdate()
+        /// <summary>Loads and releases plants in play mode. The tile calls this each frame.</summary>
+        public void Update()
         {
-            if (!Application.IsPlaying(gameObject))
+            if (!IsActive) return;
+
+            if (!Application.IsPlaying(Owner))
             {
 #if UNITY_EDITOR
                 if (EditorPreviewActive) return;
@@ -472,10 +516,10 @@ namespace LoogaSoft.Terrain.Instances
             }
             Release();
             _observers = (Transform[])observers.Clone();
-            _cellsPerUpdate = cellsPerUpdate;
-            _prefetchMargin = prefetchMargin;
-            _residentCellLimit = residentCells;
-            _streaming = true;
+            _settings.CellsPerUpdate = cellsPerUpdate;
+            _settings.PrefetchMargin = prefetchMargin;
+            _settings.ResidentCellLimit = residentCells;
+            _settings.Streaming = true;
             InvalidateAll();
         }
 
@@ -494,7 +538,7 @@ namespace LoogaSoft.Terrain.Instances
         {
             budget = budget.Normalized();
             budget.Validate();
-            _streamingBudget = budget;
+            _settings.Budget = budget;
             InvalidateAll();
         }
 
@@ -502,7 +546,7 @@ namespace LoogaSoft.Terrain.Instances
         public void DisableStreaming()
         {
             Release();
-            _streaming = false;
+            _settings.Streaming = false;
             InvalidateAll();
         }
 
@@ -510,7 +554,7 @@ namespace LoogaSoft.Terrain.Instances
         public void SetMaterialProfile(InstanceMaterialProfile profile)
         {
             Release();
-            _materialProfile = profile;
+            _settings.MaterialProfile = profile;
             InvalidateAll();
         }
 
@@ -574,10 +618,10 @@ namespace LoogaSoft.Terrain.Instances
         /// <summary>Apply queued changes before camera rendering. Failure restores native rendering for the complete population.</summary>
         public bool ProcessChanges()
         {
-            if (!isActiveAndEnabled) return false;
+            if (!IsActive) return false;
 #if UNITY_EDITOR
-            if (!Application.IsPlaying(gameObject) && !EditorPreviewActive &&
-                !UnityEditor.SceneManagement.EditorSceneManager.IsPreviewScene(gameObject.scene))
+            if (!Application.IsPlaying(Owner) && !EditorPreviewActive &&
+                !UnityEditor.SceneManagement.EditorSceneManager.IsPreviewScene(Owner.gameObject.scene))
             {
                 Release();
                 Diagnostic = "Native terrain remains the authoring renderer. Enter Play mode to enable Looga vegetation.";
@@ -586,7 +630,7 @@ namespace LoogaSoft.Terrain.Instances
 #endif
             if (!_terrain)
             {
-                _terrain = GetComponent<UnityEngine.Terrain>();
+                _terrain = Source;
             }
             try
             {
@@ -620,7 +664,7 @@ namespace LoogaSoft.Terrain.Instances
                     Diagnostic = "Waiting for native terrain height synchronization.";
                     return false;
                 }
-                bool streaming = _streaming;
+                bool streaming = _settings.Streaming;
                 Transform[] observers = _observers;
 #if UNITY_EDITOR
                 if (EditorPreviewActive)
@@ -673,9 +717,9 @@ namespace LoogaSoft.Terrain.Instances
                             generated.RefreshSurface();
                         }
                         _streamGpuDetails = gpuDetails;
-                        _stream = new TerrainVegetationStream(_terrain, _materialProfile, _instanceLimit, _residentCellLimit,
+                        _stream = new TerrainVegetationStream(_terrain, _settings.MaterialProfile, _settings.InstanceLimit, _settings.ResidentCellLimit,
                             activePageSource, _worldSourceId, gpuDetails);
-                        _stream.ConfigureQuality(ResolveQuality, _visibilityMode);
+                        _stream.ConfigureQuality(ResolveQuality, _settings.VisibilityMode);
                         CapturePrototypeSources(data);
                         _fullRefresh = false;
                     }
@@ -698,7 +742,7 @@ namespace LoogaSoft.Terrain.Instances
                         TakeNativeState();
                         Owners[_terrain] = this;
                     }
-                    VegetationStreamingBudget updateBudget = _streamingBudget;
+                    VegetationStreamingBudget updateBudget = _settings.Budget;
 #if UNITY_EDITOR
                     if (EditorPreviewActive)
                     {
@@ -706,8 +750,8 @@ namespace LoogaSoft.Terrain.Instances
                         updateBudget.CpuMilliseconds = Math.Min(updateBudget.CpuMilliseconds, 3f);
                     }
 #endif
-                    bool ready = _stream.Update(observers, _prefetchMargin, _cellsPerUpdate,
-                        _shadowDistance, _minimumShadowLod, updateBudget);
+                    bool ready = _stream.Update(observers, _settings.PrefetchMargin, _settings.CellsPerUpdate,
+                        _settings.ShadowDistance, _settings.MinimumShadowLod, updateBudget);
                     if (_stream.IsRendering)
                     {
                         _hideNativeWhileLoading = false;
@@ -764,8 +808,8 @@ namespace LoogaSoft.Terrain.Instances
                 if (_population == null) return false;
                 _population.Trees.MaxDistance = _terrain.treeDistance;
                 _population.Details.MaxDistance = _terrain.detailObjectDistance;
-                _population.Trees.ShadowDistance = _population.Details.ShadowDistance = _shadowDistance;
-                _population.Trees.MinimumShadowLod = _population.Details.MinimumShadowLod = _minimumShadowLod;
+                _population.Trees.ShadowDistance = _population.Details.ShadowDistance = _settings.ShadowDistance;
+                _population.Trees.MinimumShadowLod = _population.Details.MinimumShadowLod = _settings.MinimumShadowLod;
                 if (_heightPending) return true;
                 _treeCount = data.treeInstanceCount;
                 _treesDirty = false;
@@ -833,11 +877,11 @@ namespace LoogaSoft.Terrain.Instances
 
         private IVegetationPageSource GetPageSource()
         {
-            if (_pageSource != null || !_generatedDetails) return _pageSource;
-            if (_generatedPageSource == null || _generatedPageSource.Backend != _detailGenerationBackend)
+            if (_pageSource != null || !_settings.GeneratedDetails) return _pageSource;
+            if (_generatedPageSource == null || _generatedPageSource.Backend != _settings.DetailBackend)
             {
                 _generatedPageSource = new GeneratedVegetationPageSource(_terrain,
-                    _detailGenerationBackend, _generatedDetailLimit);
+                    _settings.DetailBackend, _settings.GeneratedDetailLimit);
             }
             return _generatedPageSource;
         }
@@ -934,7 +978,7 @@ namespace LoogaSoft.Terrain.Instances
             if (_subscribedSettings == _vegetationSettings) return;
             if (_subscribedSettings) _subscribedSettings.Changed -= OnVegetationSettingsChanged;
             _subscribedSettings = null;
-            if (!isActiveAndEnabled || !_vegetationSettings) return;
+            if (!IsActive || !_vegetationSettings) return;
             _vegetationSettings.Changed += OnVegetationSettingsChanged;
             _subscribedSettings = _vegetationSettings;
         }
@@ -942,9 +986,9 @@ namespace LoogaSoft.Terrain.Instances
         private void ApplyQualityPolicy()
         {
             ValidateQualityPolicy();
-            if (_stream != null) _stream.ConfigureQuality(ResolveQuality, _visibilityMode);
+            if (_stream != null) _stream.ConfigureQuality(ResolveQuality, _settings.VisibilityMode);
             if (_population == null) return;
-            _population.Trees.VisibilityMode = _population.Details.VisibilityMode = _visibilityMode;
+            _population.Trees.VisibilityMode = _population.Details.VisibilityMode = _settings.VisibilityMode;
             for (int i = 0; i < Mathf.Min(_treeSources.Length, _population.TreeTypes.Length); i++)
                 _population.Trees.SetQuality(_population.TreeTypes[i], ResolveQuality(VegetationKind.Tree, _treeSources[i]));
             for (int i = 0; i < Mathf.Min(_detailSources.Length, _population.DetailTypes.Length); i++)
@@ -989,14 +1033,14 @@ namespace LoogaSoft.Terrain.Instances
                     {
                         throw new NotSupportedException("Tree bending needs a qualified wind shader. Native vegetation remains enabled.");
                     }
-                    next.TreeTypes[i] = next.Trees.Register(InstancePrototype.FromPrefab(trees[i].prefab, _materialProfile).WithLodCenter(Vector3.zero));
+                    next.TreeTypes[i] = next.Trees.Register(InstancePrototype.FromPrefab(trees[i].prefab, _settings.MaterialProfile).WithLodCenter(Vector3.zero));
                 }
                 for (int i = 0; i < details.Length; i++)
                 {
                     DetailPrototype detail = details[i];
-                    next.DetailTypes[i] = next.Details.Register(next.DetailResources.Capture(detail, _materialProfile));
+                    next.DetailTypes[i] = next.Details.Register(next.DetailResources.Capture(detail, _settings.MaterialProfile));
                 }
-                next.Trees.VisibilityMode = next.Details.VisibilityMode = _visibilityMode;
+                next.Trees.VisibilityMode = next.Details.VisibilityMode = _settings.VisibilityMode;
                 for (int i = 0; i < next.TreeTypes.Length; i++)
                     next.Trees.SetQuality(next.TreeTypes[i], ResolveQuality(VegetationKind.Tree, trees[i].prefab));
                 for (int i = 0; i < next.DetailTypes.Length; i++)
@@ -1104,7 +1148,7 @@ namespace LoogaSoft.Terrain.Instances
 
         private void CheckLimit(int count)
         {
-            if (count > _instanceLimit)
+            if (count > _settings.InstanceLimit)
             {
                 throw new NotSupportedException("The resident vegetation limit was exceeded. Native vegetation remains enabled.");
             }

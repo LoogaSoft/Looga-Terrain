@@ -8,31 +8,28 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering.Universal;
-using UnityEngine.SceneManagement;
 
 namespace LoogaSoft.Terrain.Editor
 {
-    [CustomEditor(typeof(LoogaWorldController))]
-    public sealed class LoogaWorldControllerEditor : UnityEditor.Editor
+    /// <summary>Shows all plants and placed objects of a world with their quality defaults and overrides.</summary>
+    internal sealed class PlantCatalogPanel
     {
+        private readonly LoogaTerrain _world;
+        private readonly Action _repaint;
         private List<VegetationCatalog.Entry> _catalog = new();
         private TerrainVegetationProvider[] _providers = Array.Empty<TerrainVegetationProvider>();
         private InstanceSet[] _sets = Array.Empty<InstanceSet>();
         private InstanceContainer[] _containers = Array.Empty<InstanceContainer>();
         private readonly Dictionary<UnityEngine.Object, Texture> _tilePreviews = new();
         private readonly HashSet<UnityEngine.Object> _pendingPreviews = new();
-        private readonly Dictionary<TerrainRendererSettings, UnityEditor.Editor> _settingsEditors = new();
-        private readonly HashSet<TerrainRendererSettings> _expandedSettings = new();
         private VegetationCatalog.Entry _selected;
         private string _error;
-        private bool _worldOptions;
         private bool _details = true;
         private bool _trees;
         private bool _objects;
         private bool _detailDefaults;
         private bool _treeDefaults;
         private bool _objectDefaults;
-        private bool _diagnostics;
         private bool _usage;
         private Camera _camera;
         private GUIStyle _tileLabelStyle;
@@ -42,35 +39,40 @@ namespace LoogaSoft.Terrain.Editor
         private const float TileSize = 88f;
         private const float TileGap = 5f;
 
-        private void OnEnable()
+        public PlantCatalogPanel(LoogaTerrain world, Action repaint)
+        {
+            _world = world;
+            _repaint = repaint;
+        }
+
+        /// <summary>Starts to follow the scene.</summary>
+        public void Open()
         {
             _inspectorEnabled = true;
             EditorApplication.hierarchyChanged += OnHierarchyChanged;
-            Refresh();
             Undo.undoRedoPerformed += OnUndo;
+            Refresh();
         }
 
-        private void OnDisable()
+        public void Close()
         {
             _inspectorEnabled = false;
             EditorApplication.hierarchyChanged -= OnHierarchyChanged;
             Undo.undoRedoPerformed -= OnUndo;
             StopPreviewLoading();
             _tilePreviews.Clear();
-            foreach (UnityEditor.Editor editor in _settingsEditors.Values)
-            {
-                DestroyImmediate(editor);
-            }
-            _settingsEditors.Clear();
         }
 
         private void OnUndo()
         {
-            if (!(target is LoogaWorldController controller) || !controller) return;
-            Try(() => controller.ApplyVegetationSettings());
-            if (controller.VegetationSettings) controller.VegetationSettings.NotifyChanged();
+            if (!_world) return;
+
+            if (_world.VegetationSettings)
+            {
+                _world.VegetationSettings.NotifyChanged();
+            }
             Refresh();
-            Repaint();
+            _repaint();
         }
 
         private void OnHierarchyChanged()
@@ -80,7 +82,7 @@ namespace LoogaSoft.Terrain.Editor
 
         private void Refresh()
         {
-            if (!(target is LoogaWorldController controller) || !controller)
+            if (!_world)
             {
                 StopPreviewLoading();
                 _providers = Array.Empty<TerrainVegetationProvider>();
@@ -92,9 +94,10 @@ namespace LoogaSoft.Terrain.Editor
                 return;
             }
             var previous = _selected;
-            _providers = controller.GetVegetationProviders();
-            _sets = controller.GetInstanceSets();
-            _containers = controller.GetInstanceContainers();
+            _providers = LoogaTerrainTile.ActiveTiles.Where(tile => tile.World == _world && tile.Plants.Enabled)
+                .Select(tile => tile.Plants).ToArray();
+            _sets = _world.FindInScene<InstanceSet>().ToArray();
+            _containers = _world.FindInScene<InstanceContainer>().ToArray();
             _providersDirty = false;
             _catalog = VegetationCatalog.Build(_providers, _sets, _containers);
             _selected = previous == null ? null : _catalog.Find(e => e.Kind == previous.Kind && e.Source == previous.Source);
@@ -103,151 +106,71 @@ namespace LoogaSoft.Terrain.Editor
             QueuePreviews();
         }
 
-        public override void OnInspectorGUI()
+        /// <summary>Draws the settings asset field, then the plants and objects with their overrides.</summary>
+        public void Draw()
         {
-            LoogaBanner.DrawFor(target.GetType());
-            var controller = (LoogaWorldController)target;
-            if (_providersDirty) Refresh();
-            serializedObject.Update();
-            _worldOptions = LoogaGUILayout.Foldout("World Setup", _worldOptions, () =>
+            if (_providersDirty)
             {
-                DrawPropertiesExcluding(serializedObject, "m_Script", "_vegetationSettings", "_previewVegetationInEditor",
-                    "_terrainSettings", "_terrainGroups");
-                serializedObject.ApplyModifiedProperties();
-                if (!string.IsNullOrEmpty(controller.LastReport)) EditorGUILayout.HelpBox(controller.LastReport, MessageType.Info);
-                if (GUILayout.Button("Configure World")) { LoogaWorldSetupUtility.Configure(controller); Refresh(); }
-                if (GUILayout.Button("Validate Setup")) LoogaWorldSetupUtility.Validate(controller);
-                if (GUILayout.Button("Restore Native Rendering")) LoogaWorldSetupUtility.RestoreNative(controller);
-            });
-            DrawTerrainSettings(controller);
-            EditorGUILayout.LabelField("Vegetation", EditorStyles.boldLabel);
-            TerrainVegetationPreview.DrawControls(controller);
-            var profile = controller.VegetationSettings;
+                Refresh();
+            }
+            VegetationSettings profile = _world.VegetationSettings;
             EditorGUI.BeginChangeCheck();
-            var next = (VegetationSettings)EditorGUILayout.ObjectField("Shared settings", profile, typeof(VegetationSettings), false);
+            var next = (VegetationSettings)EditorGUILayout.ObjectField(new GUIContent("Settings",
+                "Draw distances, shadows and detail of all plants. Worlds with the same asset share the values."),
+                profile, typeof(VegetationSettings), false);
             if (EditorGUI.EndChangeCheck())
             {
-                Assign(controller, next);
-                profile = controller.VegetationSettings;
+                Assign(next);
+                profile = _world.VegetationSettings;
             }
-            if (!profile)
+            if (!profile && GUILayout.Button("Create Plant Settings"))
             {
-                EditorGUILayout.HelpBox("Each terrain, InstanceSet and InstanceContainer uses its local settings. " +
-                    "Create or assign a shared profile to control the details, trees and objects of this world.", MessageType.Info);
-                if (GUILayout.Button("Create shared vegetation settings"))
-                {
-                    string path = EditorUtility.SaveFilePanelInProject("Create vegetation settings", "VegetationSettings", "asset", "Choose a shared profile location.");
-                    if (!string.IsNullOrEmpty(path))
-                    {
-                        var created = CreateInstance<VegetationSettings>();
-                        var provider = _providers.FirstOrDefault(item => item);
-                        if (provider)
-                        {
-                            created.SetDefaults(VegetationKind.Detail, provider.LocalDetailQuality);
-                            created.SetDefaults(VegetationKind.Tree, provider.LocalTreeQuality);
-                        }
-                        // The first set keeps its current look when the shared profile replaces its local quality.
-                        var set = _sets.FirstOrDefault(item => item);
-                        if (set)
-                        {
-                            created.SetDefaults(VegetationKind.Object, set.Quality);
-                        }
-                        AssetDatabase.CreateAsset(created, path);
-                        Assign(controller, created);
-                    }
-                }
+                CreateSettings();
+                profile = _world.VegetationSettings;
             }
-            else
-            {
-                EditorGUILayout.HelpBox("Edits update rendering and streaming policy. Terrain placement maps and source assets remain unchanged. A shared profile affects every world that uses it.", MessageType.Info);
-            }
-            EditorGUILayout.BeginHorizontal();
-            if (GUILayout.Button("Refresh sources")) Refresh();
-            if (GUILayout.Button("Count source data")) CountSources();
-            EditorGUILayout.EndHorizontal();
-            _details = LoogaGUILayout.Foldout(new GUIContent("Details (" + CountSources(VegetationKind.Detail) + ")"), _details,
-                () => DrawCategory(profile, VegetationKind.Detail));
+            _details = LoogaGUILayout.Foldout(new GUIContent("Grass And Small Plants (" + CountSources(VegetationKind.Detail) + ")"),
+                _details, () => DrawCategory(profile, VegetationKind.Detail));
             _trees = LoogaGUILayout.Foldout(new GUIContent("Trees (" + CountSources(VegetationKind.Tree) + ")"), _trees,
                 () => DrawCategory(profile, VegetationKind.Tree));
             _objects = LoogaGUILayout.Foldout(new GUIContent("Objects (" + CountSources(VegetationKind.Object) + ")"),
                 _objects, () => DrawCategory(profile, VegetationKind.Object));
-            _diagnostics = LoogaGUILayout.Foldout("Diagnostics", _diagnostics, () =>
+            EditorGUILayout.BeginHorizontal();
+            if (GUILayout.Button("Find Plants Again"))
             {
-                var pipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
-                if (pipeline) EditorGUILayout.LabelField("URP shadow cap", pipeline.shadowDistance.ToString("0.#") + " m");
-                EditorGUILayout.HelpBox("Detail counts are paint units, not generated blades. Loaded counts are resident placements. " +
-                    "Visible counts are on-demand camera samples and can stall the GPU. " +
-                    "Objects are the prefabs of InstanceSets and InstanceContainers. They are not terrain data.", MessageType.None);
-            });
-            foreach (var provider in _providers)
-            {
-                if (!provider) continue;
-                if (!string.IsNullOrEmpty(provider.Diagnostic))
-                {
-                    EditorGUILayout.HelpBox(provider.name + ": " + provider.Diagnostic, Application.isPlaying ? MessageType.Warning : MessageType.Info);
-                    break;
-                }
+                Refresh();
             }
-            if (!string.IsNullOrEmpty(_error)) EditorGUILayout.HelpBox(_error, MessageType.Error);
+            if (GUILayout.Button("Count Placements"))
+            {
+                CountSources();
+            }
+            EditorGUILayout.EndHorizontal();
+            if (!string.IsNullOrEmpty(_error))
+            {
+                EditorGUILayout.HelpBox(_error, MessageType.Error);
+            }
         }
 
-        // Shared renderer settings: the assignment rules, then the values of each settings asset in use.
-        private void DrawTerrainSettings(LoogaWorldController controller)
+        private void CreateSettings()
         {
-            EditorGUILayout.LabelField("Terrain Rendering", EditorStyles.boldLabel);
-            serializedObject.Update();
-            EditorGUI.BeginChangeCheck();
-            EditorGUILayout.PropertyField(serializedObject.FindProperty("_terrainSettings"));
-            EditorGUILayout.PropertyField(serializedObject.FindProperty("_terrainGroups"), true);
-            if (EditorGUI.EndChangeCheck())
+            string path = EditorUtility.SaveFilePanelInProject("Create plant settings", "Plant Settings", "asset",
+                "Choose a folder for the plant settings.");
+            if (string.IsNullOrEmpty(path)) return;
+
+            var created = ScriptableObject.CreateInstance<VegetationSettings>();
+            TerrainVegetationProvider provider = _providers.FirstOrDefault(item => item);
+            if (provider != null)
             {
-                serializedObject.ApplyModifiedProperties();
-                TerrainRenderer[] renderers = controller.GetTerrainRenderers();
-                Undo.RecordObjects(renderers, "Assign terrain renderer settings");
-                Try(() => controller.ApplyTerrainSettings());
-                foreach (TerrainRenderer renderer in renderers)
-                {
-                    EditorUtility.SetDirty(renderer);
-                }
+                created.SetDefaults(VegetationKind.Detail, provider.LocalDetailQuality);
+                created.SetDefaults(VegetationKind.Tree, provider.LocalTreeQuality);
             }
-            int local = 0;
-            var usage = new Dictionary<TerrainRendererSettings, int>();
-            foreach (TerrainRenderer renderer in controller.GetTerrainRenderers())
+            // The first set keeps its look when the shared settings replace its own quality.
+            InstanceSet set = _sets.FirstOrDefault(item => item);
+            if (set)
             {
-                if (!renderer.Settings)
-                {
-                    local++;
-                    continue;
-                }
-                usage.TryGetValue(renderer.Settings, out int count);
-                usage[renderer.Settings] = count + 1;
+                created.SetDefaults(VegetationKind.Object, set.Quality);
             }
-            foreach (KeyValuePair<TerrainRendererSettings, int> entry in usage)
-            {
-                bool expanded = _expandedSettings.Contains(entry.Key);
-                bool next = LoogaGUILayout.Foldout(new GUIContent(entry.Key.name + " (" + entry.Value + " terrains)"),
-                    expanded, () =>
-                    {
-                        if (!_settingsEditors.TryGetValue(entry.Key, out UnityEditor.Editor editor) || !editor)
-                        {
-                            editor = CreateEditor(entry.Key);
-                            _settingsEditors[entry.Key] = editor;
-                        }
-                        editor.OnInspectorGUI();
-                    });
-                if (next) _expandedSettings.Add(entry.Key);
-                else _expandedSettings.Remove(entry.Key);
-            }
-            if (local > 0)
-            {
-                EditorGUILayout.HelpBox(local + " terrains use the values of their TerrainRenderer component.",
-                    MessageType.None);
-            }
-            if (usage.Count > 0)
-            {
-                EditorGUILayout.HelpBox("Edits to a settings asset change every terrain that uses it.",
-                    MessageType.None);
-            }
+            AssetDatabase.CreateAsset(created, path);
+            Assign(created);
         }
 
         internal static void DrawDefaults(VegetationSettings profile, VegetationKind kind, ref string error)
@@ -260,22 +183,20 @@ namespace LoogaSoft.Terrain.Editor
             catch (Exception exception) { error = exception.Message; }
         }
 
-        private void Assign(LoogaWorldController controller, VegetationSettings settings)
+        private void Assign(VegetationSettings settings)
         {
             Try(() =>
             {
-                Undo.RecordObject(controller, "Assign vegetation settings");
-                var sources = new List<UnityEngine.Object>(controller.GetVegetationProviders());
-                sources.AddRange(controller.GetInstanceSets());
-                sources.AddRange(controller.GetInstanceContainers());
-                Undo.RecordObjects(sources.ToArray(), "Assign vegetation settings");
-                controller.SetVegetationSettings(settings);
-                EditorUtility.SetDirty(controller);
-                foreach (var source in sources)
+                var changed = new List<UnityEngine.Object> { _world };
+                changed.AddRange(_sets.Where(set => set));
+                changed.AddRange(_containers.Where(container => container));
+                Undo.RecordObjects(changed.ToArray(), "Assign plant settings");
+                _world.SetVegetationSettings(settings);
+                foreach (UnityEngine.Object item in changed)
                 {
-                    EditorUtility.SetDirty(source);
+                    EditorUtility.SetDirty(item);
                 }
-                EditorSceneManager.MarkSceneDirty(controller.gameObject.scene);
+                EditorSceneManager.MarkSceneDirty(_world.gameObject.scene);
                 Refresh();
             });
         }
@@ -333,7 +254,7 @@ namespace LoogaSoft.Terrain.Editor
                 _previewDeadline = EditorApplication.timeSinceStartup + 10;
                 EditorApplication.update += UpdatePreviews;
             }
-            Repaint();
+            _repaint();
         }
 
         private void UpdatePreviews()
@@ -355,7 +276,7 @@ namespace LoogaSoft.Terrain.Editor
             }
             if (_pendingPreviews.Count != 0) return;
             StopPreviewLoading();
-            Repaint();
+            _repaint();
         }
 
         private void StopPreviewLoading()
@@ -422,7 +343,7 @@ namespace LoogaSoft.Terrain.Editor
                     MessageType.Warning);
                 if (GUILayout.Button(profile ? "Use shared settings for all objects" : "Use local settings for all objects"))
                 {
-                    Assign((LoogaWorldController)target, profile);
+                    Assign(profile);
                     // The assignment rebuilds the catalog, so the rest of this layout pass is not valid.
                     GUIUtility.ExitGUI();
                 }
@@ -554,8 +475,8 @@ namespace LoogaSoft.Terrain.Editor
                 {
                     if (usage.Provider)
                     {
-                        EditorGUILayout.ObjectField("Slot " + usage.PrototypeIndex, usage.Provider,
-                            typeof(TerrainVegetationProvider), true);
+                        EditorGUILayout.ObjectField("Slot " + usage.PrototypeIndex, usage.Provider.Owner,
+                            typeof(LoogaTerrainTile), true);
                     }
                     else if (usage.Owner)
                     {
@@ -625,7 +546,7 @@ namespace LoogaSoft.Terrain.Editor
             float ownerShadow;
             if (usage.Provider)
             {
-                var terrain = usage.Provider.GetComponent<UnityEngine.Terrain>();
+                UnityEngine.Terrain terrain = usage.Provider.Source;
                 if (!terrain) return false;
                 view = quality.ViewDistance > 0 ? quality.ViewDistance :
                     kind == VegetationKind.Detail ? terrain.detailObjectDistance : terrain.treeDistance;
@@ -661,28 +582,6 @@ namespace LoogaSoft.Terrain.Editor
         {
             try { action(); _error = null; }
             catch (Exception exception) { _error = exception.Message; }
-        }
-
-        [MenuItem("GameObject/Looga/Create and Configure World", false, 10)]
-        internal static void CreateAndConfigure()
-        {
-            Scene scene = SceneManager.GetActiveScene();
-            LoogaWorldController controller = null;
-            foreach (GameObject root in scene.GetRootGameObjects())
-            {
-                controller = root.GetComponentInChildren<LoogaWorldController>(true);
-                if (controller) break;
-            }
-            if (!controller)
-            {
-                var owner = new GameObject("Looga World");
-                SceneManager.MoveGameObjectToScene(owner, scene);
-                Undo.RegisterCreatedObjectUndo(owner, "Create Looga World");
-                controller = Undo.AddComponent<LoogaWorldController>(owner);
-            }
-            Selection.activeObject = controller.gameObject;
-            LoogaWorldSetupUtility.Configure(controller);
-            EditorSceneManager.MarkSceneDirty(scene);
         }
     }
 }

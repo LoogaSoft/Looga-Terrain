@@ -40,7 +40,8 @@ namespace LoogaSoft.Terrain.Tests
             _source.terrain = tile.GetComponent<UnityEngine.Terrain>();
             _source.matInstance = _native;
             _source.keywordSO = _keywords;
-            _renderer = tile.AddComponent<TerrainRenderer>();
+            _renderer = LoogaTerrainTile.GetOrAdd(tile).Renderer;
+            _renderer.Enabled = true;
             _renderer.Configure(AssetDatabase.LoadAssetAtPath<ComputeShader>(
                 "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/TerrainSelection.compute"), _surface, 8);
             _bridge = tile.AddComponent<MicroSplatTerrainBridge>();

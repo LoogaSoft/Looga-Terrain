@@ -29,7 +29,7 @@ namespace LoogaSoft.Terrain
                     TerrainData data = renderer.Source.terrainData;
                     signature = unchecked(signature * 31 + (renderer.SupportsSurfaceBatching ? 1 : 0));
                     signature = unchecked(signature * 31 + renderer.ActiveSurfaceMaterial.GetEntityId().GetHashCode());
-                    signature = unchecked(signature * 31 + renderer.gameObject.layer);
+                    signature = unchecked(signature * 31 + renderer.Layer);
                     signature = unchecked(signature * 31 + data.heightmapResolution);
                     signature = unchecked(signature * 31 + data.holesResolution);
                     signature = unchecked(signature * 31 + renderer.MinimumSurfaceBatchTiles);
@@ -50,7 +50,7 @@ namespace LoogaSoft.Terrain
                         var cell = new Vector2Int(Mathf.FloorToInt(renderer._origin.x / (data.size.x * 4)),
                             Mathf.FloorToInt(renderer._origin.z / (data.size.z * 4)));
                         var key = (renderer.ActiveSurfaceMaterial, data.heightmapResolution, data.holesResolution,
-                            height.graphicsFormat, holes.graphicsFormat, renderer.gameObject.layer, cell);
+                            height.graphicsFormat, holes.graphicsFormat, renderer.Layer, cell);
                         if (!groups.TryGetValue(key, out List<int> group))
                         {
                             group = new List<int>();
@@ -119,7 +119,7 @@ namespace LoogaSoft.Terrain
                     _indices = indices;
                     TerrainRenderer firstRenderer = owner._members[indices[0]];
                     TerrainData first = firstRenderer.Source.terrainData;
-                    _layer = firstRenderer.gameObject.layer;
+                    _layer = firstRenderer.Layer;
                     foreach (int index in indices)
                     {
                         _minimumTiles = Mathf.Max(_minimumTiles, owner._members[index].MinimumSurfaceBatchTiles);
@@ -191,7 +191,7 @@ namespace LoogaSoft.Terrain
                         TerrainData data = renderer.Source.terrainData;
                         Texture height = data.heightmapTexture;
                         Texture holes = data.holesTexture;
-                        if (!renderer.SupportsSurfaceBatching || renderer.gameObject.layer != _layer
+                        if (!renderer.SupportsSurfaceBatching || renderer.Layer != _layer
                             || !height || !holes || height.width != _heights.width || holes.width != _holes.width
                             || height.graphicsFormat != _heights.graphicsFormat || holes.graphicsFormat != _holes.graphicsFormat)
                         {

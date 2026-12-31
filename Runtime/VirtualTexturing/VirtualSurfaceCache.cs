@@ -403,7 +403,7 @@ namespace LoogaSoft.Terrain
                     Invalidate(tile);
                     continue;
                 }
-                Vector3 origin = tile.Renderer.transform.position;
+                Vector3 origin = tile.Renderer.Source.transform.position;
                 Vector3 size = tile.Renderer.Source.terrainData.size;
                 Rect area = worldArea.Value;
                 Rect region = Rect.MinMaxRect((area.xMin - origin.x) / size.x, (area.yMin - origin.z) / size.z,

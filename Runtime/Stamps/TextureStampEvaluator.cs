@@ -561,7 +561,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>True when the terrain keeps its texture layers in packed storage (a LoogaControlMaps asset).</summary>
         internal static bool StoresPacked(UnityEngine.Terrain terrain, out LoogaTerrainSurfaceBinding binding)
         {
-            return terrain.TryGetComponent(out binding) && binding.StoresPackedControls;
+            return LoogaTerrainTile.TryGet(terrain, out binding) && binding.StoresPackedControls;
         }
 
         /// <summary>

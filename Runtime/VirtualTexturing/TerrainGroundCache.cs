@@ -4,20 +4,19 @@ using UnityEngine.Rendering;
 
 namespace LoogaSoft.Terrain
 {
-    /// <summary>Shares terrain RVT atlases with vegetation through one compact address buffer. Missing data uses direct ground sampling.</summary>
-    [ExecuteAlways, DisallowMultipleComponent]
-    public sealed class TerrainGroundCacheBindings : MonoBehaviour
+    /// <summary>
+    /// Shares the stored ground pages of the terrains with plants and rocks through one address table. It binds the sixteen
+    /// terrains nearest to the camera: the Scene view camera in edit mode and the main camera in play mode. Ground
+    /// without a page is calculated directly.
+    /// </summary>
+    public sealed class TerrainGroundCache
     {
+        /// <summary>The number of terrains that the shaders can read at the same time.</summary>
         public const int MaxBoundSources = 16;
 
-        [SerializeField] private TerrainVirtualTexture[] _sources = Array.Empty<TerrainVirtualTexture>();
-        [Tooltip("On: the sources are a pool of any size, and the sixteen terrains nearest to the anchor camera are " +
-            "bound. The anchor is the Scene view camera in edit mode and the main camera in play mode. " +
-            "Off: at most sixteen sources, all bound.")]
-        [SerializeField] private bool _followCamera;
-        private static TerrainGroundCacheBindings _owner;
-        // Bound sources by slot when following the camera. A source keeps its slot while it stays in the set, so only
-        // the slots of new sources rewrite their page table range.
+        private static TerrainGroundCache _owner;
+        // Bound sources by slot. A source keeps its slot while it stays in the set, so only the slots of new sources
+        // rewrite their page table range.
         private readonly TerrainVirtualTexture[] _active = new TerrainVirtualTexture[MaxBoundSources];
         private readonly float[] _distances = new float[MaxBoundSources];
         private readonly TerrainVirtualTexture[] _nearest = new TerrainVirtualTexture[MaxBoundSources];
@@ -26,16 +25,18 @@ namespace LoogaSoft.Terrain
         private readonly long[] _revisions = new long[16];
         private readonly TerrainVirtualTexture[] _bound = new TerrainVirtualTexture[16];
         private GraphicsBuffer _table;
-        // Copy of the table. A script reload makes a new one, so it must not save this one.
-        [NonSerialized] private uint[] _addresses;
+        private uint[] _addresses;
         private object _identity;
+
         /// <summary>Current configuration failure, or null.</summary>
         public string Diagnostic { get; private set; }
-        private void OnEnable()
+
+        /// <summary>Starts to share the pages. Only one instance can share at the same time.</summary>
+        public void Start()
         {
-            if (_owner && _owner != this)
+            if (_owner != null && _owner != this)
             {
-                Diagnostic = "Only one ground cache binding set can be active.";
+                Diagnostic = "Another world already shares its ground pages.";
                 return;
             }
             _owner = this;
@@ -43,7 +44,9 @@ namespace LoogaSoft.Terrain
             TerrainVirtualTexture.GroundCachesUpdated += Publish;
             TerrainVirtualTexture.GroundCacheInvalidated += Suspend;
         }
-        private void OnDisable()
+
+        /// <summary>Stops sharing and frees the table.</summary>
+        public void Stop()
         {
             RenderPipelineManager.beginCameraRendering -= BeforeCamera;
             TerrainVirtualTexture.GroundCachesUpdated -= Publish;
@@ -60,35 +63,16 @@ namespace LoogaSoft.Terrain
             _identity = null;
             _addresses = null;
         }
+
         private void Suspend()
         {
             Shader.DisableKeyword("LOOGA_GROUND_CACHE");
             Shader.SetGlobalInt("_LoogaGroundCacheCount", 0);
         }
-        /// <summary>Assign up to sixteen terrains from one shared cache. Other cache identities use direct ground fallback.</summary>
-        public void Configure(TerrainVirtualTexture[] sources) => Configure(sources, false);
-
-        /// <summary>
-        /// Assign the source terrains. With <paramref name="followCamera"/> the list is a pool of any size and the
-        /// sixteen terrains nearest to the anchor camera are bound; without it the list holds at most sixteen.
-        /// </summary>
-        public void Configure(TerrainVirtualTexture[] sources, bool followCamera)
-        {
-            if (sources == null || (!followCamera && sources.Length > MaxBoundSources))
-            {
-                throw new ArgumentException("Assign up to sixteen source terrains, or follow the camera.");
-            }
-            _sources = (TerrainVirtualTexture[])sources.Clone();
-            _followCamera = followCamera;
-            Array.Clear(_active, 0, _active.Length);
-            Array.Clear(_bound, 0, _bound.Length);
-        }
-
-        public bool FollowCamera => _followCamera;
 
         private void BeforeCamera(ScriptableRenderContext context, Camera camera)
         {
-            if (_followCamera && IsAnchor(camera)) SelectNearest(camera.transform.position);
+            if (IsAnchor(camera)) SelectNearest(camera.transform.position);
             Publish();
         }
 
@@ -105,9 +89,11 @@ namespace LoogaSoft.Terrain
         private void SelectNearest(Vector3 position)
         {
             int found = 0;
-            foreach (TerrainVirtualTexture source in _sources)
+            foreach (LoogaTerrainTile tile in LoogaTerrainTile.ActiveTiles)
             {
-                if (!source || !source.TryGetComponent(out UnityEngine.Terrain terrain) || !terrain.terrainData) continue;
+                TerrainVirtualTexture source = tile.VirtualTexture;
+                UnityEngine.Terrain terrain = source.Source;
+                if (!source.IsActive || !terrain || !terrain.terrainData) continue;
                 Vector3 origin = terrain.transform.position;
                 Vector3 size = terrain.terrainData.size;
                 float dx = Mathf.Max(0f, Mathf.Max(origin.x - position.x, position.x - (origin.x + size.x)));
@@ -146,14 +132,9 @@ namespace LoogaSoft.Terrain
             object identity = null;
             int stride = 0;
             TerrainVirtualTexture primary = null;
-            TerrainVirtualTexture[] sources = _followCamera ? _active : _sources;
-            if (sources == null || sources.Length > MaxBoundSources)
-            {
-                Diagnostic = "Assign zero to sixteen source terrains, or follow the camera.";
-                Suspend();
-                return;
-            }
-            int count = sources.Length;
+            TerrainVirtualTexture[] sources = _active;
+            // The shaders test each slot, so the count ends at the last used slot.
+            int count = Array.FindLastIndex(sources, source => source) + 1;
             for (int i = 0; i < count; i++)
             {
                 if (sources[i] && sources[i].TryGetGroundCache(out identity, out stride, out _))
@@ -167,7 +148,7 @@ namespace LoogaSoft.Terrain
                 Suspend();
                 return;
             }
-            int capacity = checked(stride * count);
+            int capacity = checked(stride * MaxBoundSources);
             if (_table == null || _table.count != capacity || !ReferenceEquals(identity, _identity))
             {
                 Suspend();
@@ -183,14 +164,14 @@ namespace LoogaSoft.Terrain
             for (int i = 0; i < count; i++)
             {
                 _slots[i] = Vector4.zero;
-                var source = sources[i];
+                TerrainVirtualTexture source = sources[i];
                 if (!source || !source.TryGetGroundCache(out object cache, out int entries, out long revision)) continue;
                 if (!ReferenceEquals(identity, cache) || entries != stride)
                 {
                     Diagnostic = "Sources from another cache use direct ground fallback. Share one settings asset for cached ground blending.";
                     continue;
                 }
-                var terrain = source.GetComponent<UnityEngine.Terrain>();
+                UnityEngine.Terrain terrain = source.Source;
                 if (!terrain || !terrain.terrainData) continue;
                 if (terrain.transform.rotation != Quaternion.identity || terrain.transform.lossyScale != Vector3.one)
                 {

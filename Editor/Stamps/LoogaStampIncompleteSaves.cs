@@ -46,7 +46,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             {
                 if (!terrain) continue;
                 if (terrain.terrainData) paths.Add(AssetDatabase.GetAssetPath(terrain.terrainData));
-                if (terrain.TryGetComponent(out LoogaTerrainSurfaceBinding binding) && binding.ControlMaps)
+                if (LoogaTerrainTile.TryGet(terrain, out LoogaTerrainSurfaceBinding binding) && binding.ControlMaps)
                 {
                     paths.Add(AssetDatabase.GetAssetPath(binding.ControlMaps));
                 }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using Unity.Collections;
 using UnityEditor;
@@ -354,7 +355,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 _world.TexturesUpdated += OnTexturesUpdated;
                 _world.PlacementsUpdated += OnPlacementsUpdated;
                 LoogaStampWorldUpdater.ChangeCaptured += OnChangeCaptured;
-                _providers = LoogaSoft.Instancing.UnityObjects.FindAll<TerrainVegetationProvider>();
+                _providers = LoogaTerrainTile.ActiveTiles.Select(tile => tile.Plants).ToArray();
                 _report.AppendLine(label);
                 StampSections.Enabled = true;
                 _report.AppendLine("Graphics memory at start: " +
@@ -514,7 +515,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 if (double.IsNaN(_placementsRealtime) || _grassReady >= 0.0) return;
                 foreach (TerrainVegetationProvider provider in _providers)
                 {
-                    if (!provider || !provider.isActiveAndEnabled) continue;
+                    if (!provider || !provider.IsActive) continue;
                     if (provider.LastStreamingUpdateTime <= _placementsRealtime || provider.LastMissingRequiredCells > 0)
                     {
                         return;

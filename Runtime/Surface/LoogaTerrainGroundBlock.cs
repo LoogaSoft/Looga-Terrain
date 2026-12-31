@@ -58,7 +58,7 @@ namespace LoogaSoft.Terrain.Surface
             TerrainData terrainData = terrain.terrainData;
             // With packed maps the ground reads them and not the control maps, so the control maps are not bound (a read
             // loads a released alphamap again).
-            bool packedMaps = terrain.TryGetComponent(out LoogaTerrainSurfaceBinding packing) && packing.isActiveAndEnabled
+            bool packedMaps = LoogaTerrainTile.TryGet(terrain, out LoogaTerrainSurfaceBinding packing) && packing.IsActive
                 && packing.PackedControls != null;
             Texture2D[] controls = packedMaps ? null : terrainData.alphamapTextures;
             int controlCount = packedMaps ? terrainData.alphamapTextureCount : controls.Length;
@@ -76,7 +76,7 @@ namespace LoogaSoft.Terrain.Surface
             block.SetTexture(GroundControlIndexId, Texture2D.blackTexture);
             block.SetTexture(GroundControlWeightId, Texture2D.blackTexture);
 
-            if (terrain.TryGetComponent(out LoogaTerrainSurfaceBinding binding) && binding.isActiveAndEnabled
+            if (LoogaTerrainTile.TryGet(terrain, out LoogaTerrainSurfaceBinding binding) && binding.IsActive
                 && binding.IsApplied && binding.Surface && binding.Surface.AlbedoArray && binding.Surface.NormalArray)
             {
                 LoogaTerrainSurface surface = binding.Surface;
@@ -113,8 +113,8 @@ namespace LoogaSoft.Terrain.Surface
         /// </summary>
         public static Material SurfaceMeshMaterial(UnityEngine.Terrain terrain)
         {
-            return terrain && terrain.TryGetComponent(out LoogaTerrainSurfaceBinding binding) &&
-                   binding.isActiveAndEnabled && binding.IsApplied && binding.Surface
+            return terrain && LoogaTerrainTile.TryGet(terrain, out LoogaTerrainSurfaceBinding binding) &&
+                   binding.IsActive && binding.IsApplied && binding.Surface
                 ? binding.Surface.MeshMaterial
                 : null;
         }

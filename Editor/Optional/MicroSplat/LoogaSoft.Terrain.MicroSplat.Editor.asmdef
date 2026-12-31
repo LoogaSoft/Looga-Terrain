@@ -3,6 +3,7 @@
   "rootNamespace": "LoogaSoft.Terrain.Integrations.Editor",
   "references": [
     "LoogaSoft.Terrain.Runtime",
+    "LoogaSoft.Terrain.Instances",
     "LoogaSoft.Terrain.Editor",
     "JBooth.MicroSplat.Core",
     "LoogaSoft.Terrain.MicroSplat",

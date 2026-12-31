@@ -1,0 +1,319 @@
+using System.Collections.Generic;
+using System.Linq;
+using LoogaSoft.Terrain.Instances;
+using LoogaSoft.Terrain.Stamps;
+using LoogaSoft.Terrain.Surface;
+using UnityEditor;
+using UnityEditor.Build;
+using UnityEditor.Build.Reporting;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace LoogaSoft.Terrain.Editor
+{
+    /// <summary>
+    /// Moves the components of an old scene (one renderer, surface, cache and plant component on each terrain and a world
+    /// controller) to one <see cref="LoogaTerrain"/> and one <see cref="LoogaTerrainTile"/> on each terrain. It runs when
+    /// a scene opens and after a script reload. The scene is changed but not saved.
+    /// </summary>
+    [InitializeOnLoad]
+    internal static class LoogaTerrainUpgrade
+    {
+        // The old components of one terrain.
+        private sealed class OldTerrain
+        {
+            public UnityEngine.Terrain Terrain;
+            public LegacyTerrainRenderer Renderer;
+            public LegacySurfaceBinding Surface;
+            public LegacyVirtualTexture Cache;
+            public LegacyVegetationProvider Plants;
+
+            public bool IsOld => Renderer || Surface || Cache || Plants;
+        }
+
+        static LoogaTerrainUpgrade()
+        {
+            // Both run before the next editor update, so no tool works with a terrain that is only half converted.
+            EditorSceneManager.sceneOpened += (scene, _) => UpgradeOpenScene(scene);
+            AssemblyReloadEvents.afterAssemblyReload += UpgradeOpenScenes;
+            // At its start, the editor opens the last scenes after the reload and without the sceneOpened event.
+            EditorApplication.update += UpgradeFirstScenes;
+        }
+
+        private static void UpgradeFirstScenes()
+        {
+            EditorApplication.update -= UpgradeFirstScenes;
+            UpgradeOpenScenes();
+        }
+
+        private static void UpgradeOpenScenes()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) return;
+
+            for (int index = 0; index < SceneManager.sceneCount; index++)
+            {
+                UpgradeOpenScene(SceneManager.GetSceneAt(index));
+            }
+        }
+
+        private static void UpgradeOpenScene(Scene scene)
+        {
+            if (!scene.isLoaded || !Upgrade(scene, out string report)) return;
+
+            EditorSceneManager.MarkSceneDirty(scene);
+            Debug.Log("[Looga Terrain] " + scene.name + ": " + report + " Save the scene to keep the change.");
+        }
+
+        /// <summary>Converts the old components of a scene. Returns false when it has none.</summary>
+        internal static bool Upgrade(Scene scene, out string report)
+        {
+            report = string.Empty;
+            GameObject[] roots = scene.GetRootGameObjects();
+            var controller = Find<LegacyWorldController>(roots).FirstOrDefault();
+            List<LegacyGroundCacheBindings> bindings = Find<LegacyGroundCacheBindings>(roots);
+            List<OldTerrain> terrains = Find<UnityEngine.Terrain>(roots).Select(Read).Where(terrain => terrain.IsOld).ToList();
+            if (!controller && bindings.Count == 0 && terrains.Count == 0) return false;
+
+            LoogaTerrain world = Find<LoogaTerrain>(roots).FirstOrDefault();
+            bool created = !world;
+            if (created)
+            {
+                world = CreateWorld(scene, roots, controller);
+                // The tiles must not take half of the settings.
+                world.enabled = false;
+                ReadSettings(world, controller, bindings, terrains);
+                ReadGroups(world, controller, terrains);
+            }
+            foreach (OldTerrain terrain in terrains)
+            {
+                Convert(terrain);
+            }
+            foreach (LegacyGroundCacheBindings binding in bindings)
+            {
+                Object.DestroyImmediate(binding);
+            }
+            if (controller)
+            {
+                Object.DestroyImmediate(controller);
+            }
+            if (created)
+            {
+                world.enabled = true;
+            }
+            report = "moved the settings of " + terrains.Count + " terrains to Looga Terrain on " + world.name + ".";
+            return true;
+        }
+
+        // The main control goes on the object with the stamps, which is the top object of the terrains.
+        private static LoogaTerrain CreateWorld(Scene scene, GameObject[] roots, LegacyWorldController controller)
+        {
+            LoogaStampWorld stamps = Find<LoogaStampWorld>(roots).FirstOrDefault();
+            GameObject owner = stamps ? stamps.gameObject : controller ? controller.gameObject : null;
+            if (!owner)
+            {
+                owner = new GameObject("Looga Terrain");
+                SceneManager.MoveGameObjectToScene(owner, scene);
+            }
+            return owner.AddComponent<LoogaTerrain>();
+        }
+
+        private static void ReadSettings(LoogaTerrain world, LegacyWorldController controller,
+            List<LegacyGroundCacheBindings> bindings, List<OldTerrain> terrains)
+        {
+            LoogaTerrainSetupUtility.AssignPackageAssets(world, null);
+            world.Surface = MostUsed(terrains.Where(item => item.Surface).Select(item => item.Surface._surface));
+            LegacySurfaceBinding surface = terrains.Select(item => item.Surface).FirstOrDefault(item => item);
+            if (surface)
+            {
+                world.PackControls = surface._packControls;
+            }
+
+            LegacyTerrainRenderer renderer = terrains.Select(item => item.Renderer).FirstOrDefault(item => item);
+            world.RenderTerrain = controller ? controller._renderTerrain : renderer;
+            if (renderer)
+            {
+                world.Detail = ReadDetail(renderer);
+            }
+
+            LegacyVirtualTexture cache = terrains.Select(item => item.Cache).FirstOrDefault(item => item && item.enabled);
+            world.UseVirtualTexture = cache;
+            world.VirtualTextureSettings = cache ? cache._settings : controller ? controller._virtualTextureSettings : null;
+            world.ShareGroundWithPlants = bindings.Any(item => item.enabled);
+
+            LegacyVegetationProvider plants = terrains.Select(item => item.Plants).FirstOrDefault(item => item && item.enabled);
+            world.RenderPlants = controller ? controller._renderVegetation : plants;
+            VegetationSettings shared = controller ? controller._vegetationSettings : null;
+            if (plants)
+            {
+                world.PlantSettings = ReadPlants(plants);
+                if (!shared)
+                {
+                    shared = plants._vegetationSettings;
+                }
+            }
+            if (shared)
+            {
+                world.SetVegetationSettings(shared);
+            }
+
+            if (controller)
+            {
+                world.PreviewPlantsInEditor = controller._previewVegetationInEditor;
+                world.HideBehindHills = controller._configureVisibility && controller._useHiZ;
+                world.WaterDepthForCameras = controller._configureWaterCameras;
+                world.RendererData = controller._rendererData;
+                world.Cameras = controller._cameras;
+                world.GeneratedAssetFolder = controller._generatedAssetFolder;
+            }
+            if (world.Cameras.Length == 0 && plants)
+            {
+                world.Cameras = plants._observers.Where(item => item).Select(item => item.GetComponent<Camera>())
+                    .Where(item => item).ToArray();
+            }
+        }
+
+        // One group for each root of the old controller, then one for the parent of the other terrains.
+        private static void ReadGroups(LoogaTerrain world, LegacyWorldController controller, List<OldTerrain> terrains)
+        {
+            var groups = new List<(Transform Root, List<OldTerrain> Members)>();
+            foreach (LegacyTerrainGroup group in controller ? controller._terrainGroups : System.Array.Empty<LegacyTerrainGroup>())
+            {
+                if (group._root)
+                {
+                    groups.Add((group._root, new List<OldTerrain>()));
+                }
+            }
+            foreach (OldTerrain terrain in terrains)
+            {
+                Transform transform = terrain.Terrain.transform;
+                int index = groups.FindIndex(group => transform.IsChildOf(group.Root));
+                if (index < 0)
+                {
+                    index = groups.Count;
+                    groups.Add((transform.parent ? transform.parent : transform, new List<OldTerrain>()));
+                }
+                groups[index].Members.Add(terrain);
+            }
+            foreach ((Transform root, List<OldTerrain> members) in groups)
+            {
+                if (members.Count == 0) continue;
+
+                LoogaTerrainSurface surface = MostUsed(members.Where(item => item.Surface).Select(item => item.Surface._surface));
+                world.Groups.Add(new LoogaTerrain.Group
+                {
+                    Root = root,
+                    Surface = surface == world.Surface ? null : surface,
+                    Plants = members.Any(item => item.Plants && item.Plants.enabled),
+                    VirtualTexture = members.Any(item => item.Cache && item.Cache.enabled),
+                    CastShadows = members.Any(item => item.Renderer && CastsShadows(item.Renderer)),
+                    Collider = members.Any(item => item.Terrain.TryGetComponent(out TerrainCollider collider) && collider.enabled)
+                });
+            }
+        }
+
+        private static void Convert(OldTerrain old)
+        {
+            var data = new LoogaTerrainTileData();
+            if (old.Surface)
+            {
+                data.ControlMaps = old.Surface._controlMaps;
+                data.NativeBasemapDistance = old.Surface._restoreBasemapDistance;
+            }
+            if (old.Renderer)
+            {
+                data.SurfaceMaterial = old.Renderer._surfaceMaterial;
+            }
+            if (old.Cache)
+            {
+                data.PageProducer = old.Cache._pageProducer;
+            }
+            if (old.Plants && !string.IsNullOrEmpty(old.Plants._worldSourceId))
+            {
+                data.WorldSourceId = old.Plants._worldSourceId;
+            }
+            LoogaTerrainTile.GetOrAdd(old.Terrain.gameObject).SetData(data);
+            foreach (MonoBehaviour component in new MonoBehaviour[] { old.Plants, old.Cache, old.Surface, old.Renderer })
+            {
+                if (component)
+                {
+                    Object.DestroyImmediate(component);
+                }
+            }
+        }
+
+        private static OldTerrain Read(UnityEngine.Terrain terrain)
+        {
+            return new OldTerrain
+            {
+                Terrain = terrain,
+                Renderer = terrain.GetComponent<LegacyTerrainRenderer>(),
+                Surface = terrain.GetComponent<LegacySurfaceBinding>(),
+                Cache = terrain.GetComponent<LegacyVirtualTexture>(),
+                Plants = terrain.GetComponent<LegacyVegetationProvider>()
+            };
+        }
+
+        private static TerrainDetailSettings ReadDetail(LegacyTerrainRenderer renderer)
+        {
+            TerrainRendererSettings shared = renderer._settings;
+            return new TerrainDetailSettings
+            {
+                ErrorPixels = shared ? shared.ErrorPixels : renderer._errorPixels,
+                PatchCount = shared ? shared.PatchCount : renderer._patchCount,
+                FrustumCulling = shared ? shared.FrustumCulling : renderer._frustumCulling,
+                ShadowErrorTexels = shared ? shared.ShadowErrorTexels : renderer._shadowErrorTexels,
+                BatchSurfaceDraws = shared ? shared.BatchSurfaceDraws : renderer._batchSurfaceDraws,
+                MinimumBatchTiles = shared ? shared.MinimumSurfaceBatchTiles : renderer._minimumSurfaceBatchTiles
+            };
+        }
+
+        private static bool CastsShadows(LegacyTerrainRenderer renderer)
+        {
+            return renderer._settings ? renderer._settings.CastShadows : renderer._castShadows;
+        }
+
+        private static TerrainPlantSettings ReadPlants(LegacyVegetationProvider plants)
+        {
+            return new TerrainPlantSettings
+            {
+                ShadowDistance = plants._shadowDistance,
+                MinimumShadowLod = plants._minimumShadowLod,
+                Streaming = plants._streaming,
+                PrefetchMargin = plants._prefetchMargin,
+                CellsPerUpdate = plants._cellsPerUpdate,
+                ResidentCellLimit = plants._residentCellLimit,
+                InstanceLimit = plants._instanceLimit,
+                Budget = plants._streamingBudget,
+                VisibilityMode = plants._visibilityMode,
+                MaterialProfile = plants._materialProfile,
+                GeneratedDetails = plants._generatedDetails,
+                DetailBackend = plants._detailGenerationBackend,
+                GeneratedDetailLimit = plants._generatedDetailLimit
+            };
+        }
+
+        private static T MostUsed<T>(IEnumerable<T> items) where T : Object
+        {
+            return items.Where(item => item).GroupBy(item => item).OrderByDescending(group => group.Count())
+                .Select(group => group.Key).FirstOrDefault();
+        }
+
+        private static List<T> Find<T>(GameObject[] roots) where T : Component
+        {
+            return roots.SelectMany(root => root.GetComponentsInChildren<T>(true)).ToList();
+        }
+
+        // Play mode and player builds also load scenes that nobody opened since the change.
+        private sealed class SceneUpgrade : IProcessSceneWithReport
+        {
+            // Before the other scene steps, which read the tiles.
+            public int callbackOrder => -1000;
+
+            public void OnProcessScene(Scene scene, BuildReport report)
+            {
+                Upgrade(scene, out _);
+            }
+        }
+    }
+}

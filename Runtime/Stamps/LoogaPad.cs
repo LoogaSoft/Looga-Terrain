@@ -16,6 +16,7 @@ namespace LoogaSoft.Terrain.Stamps
         [Tooltip("Distance outside the outline over which the ground goes back to its old height, in metres. " +
                  "0 = the fade of the pad stamp.")]
         [SerializeField, Min(0f)] private float _fade;
+        [System.NonSerialized] private int _serializedHash;
 
         /// <summary>True when the pad stamp makes the ground of this pad level.</summary>
         public bool LevelGround
@@ -39,8 +40,10 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
+        // Unity also calls OnValidate after an undo of another object in the same hierarchy.
         private void OnValidate()
         {
+            if (!SerializedState.Changed(this, ref _serializedHash)) return;
             LoogaStampWorld.RevisionChanges++;
         }
     }

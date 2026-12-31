@@ -1,5 +1,4 @@
 using LoogaSoft.Inspector.Editor;
-using LoogaSoft.Terrain.Instances;
 using UnityEditor;
 
 namespace LoogaSoft.Terrain.Editor
@@ -10,9 +9,8 @@ namespace LoogaSoft.Terrain.Editor
     {
         static LoogaTerrainBanners()
         {
-            LoogaBanner.Register(typeof(LoogaWorldController));
-            LoogaBanner.Register(typeof(TerrainRenderer));
-            LoogaBanner.Register(typeof(TerrainVegetationProvider));
+            LoogaBanner.Register(typeof(LoogaTerrain));
+            LoogaBanner.Register(typeof(LoogaTerrainTile));
         }
     }
 }

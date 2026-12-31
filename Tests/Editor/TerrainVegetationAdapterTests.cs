@@ -53,7 +53,8 @@ namespace LoogaSoft.Terrain.Tests
             SceneManager.MoveGameObjectToScene(tile, _scene);
             _terrain = tile.GetComponent<UnityEngine.Terrain>();
             _terrain.detailObjectDensity = 1;
-            _provider = tile.AddComponent<TerrainVegetationProvider>();
+            _provider = LoogaTerrainTile.GetOrAdd(tile).Plants;
+            _provider.Enabled = true;
         }
 
         [TearDown]
@@ -72,7 +73,7 @@ namespace LoogaSoft.Terrain.Tests
             Assert.AreEqual(1, _provider.SourceStatus.LoogaOwnedSources);
             Assert.GreaterOrEqual(_provider.InstanceCount, 2, "Tree and detail adapters must contribute to the complete population.");
             Assert.IsTrue(_provider.SourceStatus.HasCompleteCoverage);
-            _provider.enabled = false;
+            _provider.Enabled = false;
             Assert.IsTrue(_terrain.drawTreesAndFoliage);
             Assert.AreEqual(1, _provider.SourceStatus.NativeFallbackSources);
         }

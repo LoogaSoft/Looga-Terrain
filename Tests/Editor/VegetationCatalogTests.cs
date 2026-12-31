@@ -63,7 +63,7 @@ namespace LoogaSoft.Terrain.Tests
 
             int[,] changed = new int[16, 16];
             changed[0, 0] = 9;
-            provider.GetComponent<UnityEngine.Terrain>().terrainData.SetDetailLayer(0, 0, 0, changed);
+            provider.Source.terrainData.SetDetailLayer(0, 0, 0, changed);
             bool completed = VegetationCatalog.Recount(entries, progress => progress >= 0.5f);
 
             Assert.IsFalse(completed);
@@ -77,7 +77,7 @@ namespace LoogaSoft.Terrain.Tests
             Texture2D amber = CreateTexture("Amber");
             Texture2D blue = CreateTexture("Blue");
             TerrainVegetationProvider provider = CreateProvider("Terrain", new[] { amber, blue }, new[] { 1, 2 });
-            TerrainData data = provider.GetComponent<UnityEngine.Terrain>().terrainData;
+            TerrainData data = provider.Source.terrainData;
             List<VegetationCatalog.Entry> before = VegetationCatalog.Build(new[] { provider });
             Assert.AreSame(amber, before[0].Source);
             Assert.AreEqual(0, before[0].Usages[0].PrototypeIndex);
@@ -90,42 +90,37 @@ namespace LoogaSoft.Terrain.Tests
         }
 
         [Test]
-        public void ControllerRestoresEarlierProvidersWhenOneProfileAssignmentFails()
+        public void WorldRestoresEarlierSettingsWhenOneAssignmentFails()
         {
             Texture2D amber = CreateTexture("Amber");
             Texture2D blue = CreateTexture("Blue");
             TerrainVegetationProvider first = CreateProvider("First", new[] { amber }, new[] { 1 });
             TerrainVegetationProvider second = CreateProvider("Second", new[] { blue }, new[] { 1 });
-            var controllerObject = new GameObject("World controller");
-            SceneManager.MoveGameObjectToScene(controllerObject, _scene);
-            LoogaWorldController controller = controllerObject.AddComponent<LoogaWorldController>();
-            TerrainVegetationProvider[] providers = controller.GetVegetationProviders();
-            Assert.AreEqual(2, providers.Length);
-            Texture2D failingSource = providers[1] == first ? amber : blue;
+            LoogaTerrain world = CreateWorld(first, second);
 
             VegetationSettings previous = ScriptableObject.CreateInstance<VegetationSettings>();
             _assets.Add(previous);
-            controller.SetVegetationSettings(previous);
+            world.SetVegetationSettings(previous);
 
             VegetationSettings settings = ScriptableObject.CreateInstance<VegetationSettings>();
             _assets.Add(settings);
             InstanceQualitySettings quality = InstanceQualitySettings.Default;
             quality.ViewDistance = 250;
-            settings.SetOverride(VegetationKind.Detail, failingSource,
+            settings.SetOverride(VegetationKind.Detail, blue,
                 VegetationQualityFields.ViewDistance, quality);
             VegetationSettings.OverrideEntry entry = settings.Overrides[0];
             quality.ViewDistance = float.NaN;
             typeof(VegetationSettings.OverrideEntry).GetField("_quality",
                 BindingFlags.Instance | BindingFlags.NonPublic).SetValue(entry, quality);
 
-            Assert.Throws<ArgumentOutOfRangeException>(() => controller.SetVegetationSettings(settings));
-            Assert.AreSame(previous, controller.VegetationSettings);
+            Assert.Throws<ArgumentOutOfRangeException>(() => world.SetVegetationSettings(settings));
+            Assert.AreSame(previous, world.VegetationSettings);
             Assert.AreSame(previous, first.VegetationSettings);
             Assert.AreSame(previous, second.VegetationSettings);
         }
 
         [Test]
-        public void ControllerAssignsOnlyProvidersInItsScene()
+        public void WorldChangesOnlyItsOwnTerrains()
         {
             Texture2D grass = CreateTexture("Grass");
             TerrainVegetationProvider local = CreateProvider("Local", new[] { grass }, new[] { 1 });
@@ -133,13 +128,11 @@ namespace LoogaSoft.Terrain.Tests
             try
             {
                 TerrainVegetationProvider remote = CreateProvider("Other scene", new[] { grass }, new[] { 1 }, otherScene);
-                var controllerObject = new GameObject("World controller");
-                SceneManager.MoveGameObjectToScene(controllerObject, _scene);
-                LoogaWorldController controller = controllerObject.AddComponent<LoogaWorldController>();
+                LoogaTerrain world = CreateWorld(local);
                 VegetationSettings settings = ScriptableObject.CreateInstance<VegetationSettings>();
                 _assets.Add(settings);
 
-                controller.SetVegetationSettings(settings);
+                world.SetVegetationSettings(settings);
 
                 Assert.AreSame(settings, local.VegetationSettings);
                 Assert.IsNull(remote.VegetationSettings);
@@ -177,9 +170,24 @@ namespace LoogaSoft.Terrain.Tests
             owner.SetActive(false);
             SceneManager.MoveGameObjectToScene(owner, targetScene.IsValid() ? targetScene : _scene);
             owner.AddComponent<UnityEngine.Terrain>().terrainData = data;
-            TerrainVegetationProvider provider = owner.AddComponent<TerrainVegetationProvider>();
+            TerrainVegetationProvider provider = LoogaTerrainTile.GetOrAdd(owner).Plants;
+            provider.Enabled = true;
             owner.SetActive(true);
             return provider;
+        }
+
+        private LoogaTerrain CreateWorld(params TerrainVegetationProvider[] providers)
+        {
+            var owner = new GameObject("World");
+            SceneManager.MoveGameObjectToScene(owner, _scene);
+            var world = owner.AddComponent<LoogaTerrain>();
+            world.RenderTerrain = false;
+            foreach (TerrainVegetationProvider provider in providers)
+            {
+                provider.Source.transform.SetParent(owner.transform);
+            }
+            world.Apply();
+            return world;
         }
 
         private static DetailPrototype Detail(Texture2D source)

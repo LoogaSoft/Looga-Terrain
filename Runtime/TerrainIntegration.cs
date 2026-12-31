@@ -93,13 +93,12 @@ namespace LoogaSoft.Terrain
                 }
                 if (!external)
                 {
-                    RestoreCapturedVisibility();
+                    ShowNativeTerrain();
                 }
                 return;
             }
-            // A domain reload calls OnDisable while isActiveAndEnabled stays true. Another component's OnDisable can then
-            // call back into this renderer, and new GPU resources would never be released. Active holds enabled renderers.
-            if (!isActiveAndEnabled || !Active.Contains(this)) return;
+            // An integration can call back into this renderer while it stops. New GPU resources would never be released.
+            if (!IsActive) return;
             Initialize();
             if (IsReady)
             {
@@ -108,7 +107,7 @@ namespace LoogaSoft.Terrain
             }
             else
             {
-                RestoreCapturedVisibility();
+                ShowNativeTerrain();
             }
         }
 
@@ -134,7 +133,7 @@ namespace LoogaSoft.Terrain
             }
             Release();
             _initializationFailed = false;
-            if (isActiveAndEnabled)
+            if (IsActive)
             {
                 RefreshCompatibility();
             }

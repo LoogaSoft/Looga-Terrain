@@ -8,18 +8,16 @@ namespace LoogaSoft.Terrain
     /// <summary>
     /// Connects one terrain to a shared virtual surface cache.
     /// </summary>
-    [ExecuteAlways, DisallowMultipleComponent, RequireComponent(typeof(TerrainRenderer))]
-    public sealed class TerrainVirtualTexture : MonoBehaviour
+    public sealed class TerrainVirtualTexture : LoogaTerrainPart
     {
         /// <summary>Identifies matching generated surface and producer shaders.</summary>
         public const string SchemaTag = "LoogaVirtualSurfaceSchema";
 
-        [SerializeField] private VirtualTextureSettings _settings;
-        [SerializeField] private Material _pageProducer;
-        private TerrainRenderer _renderer;
+        private readonly TerrainRenderer _renderer;
+        private VirtualTextureSettings _settings;
+        private Material _pageProducer;
         private Material _registeredSurface;
         private VirtualSurfaceCache _cache;
-        private bool _configurationDirty;
         private bool _registrationFailed;
         private static GraphicsBuffer _fallbackTable;
         private static Texture2DArray _fallbackTexture;
@@ -67,39 +65,42 @@ namespace LoogaSoft.Terrain
         /// <summary>Gets statistics for this component's shared cache.</summary>
         public VirtualTextureStatistics Statistics => _cache?.Statistics ?? default;
 
+        /// <summary>Makes the cache connection of a terrain renderer. It runs while the renderer runs.</summary>
+        public TerrainVirtualTexture(TerrainRenderer renderer) : base(renderer.Owner)
+        {
+            _renderer = renderer;
+        }
+
         #region Built-in
-        private void OnEnable()
+        protected override void OnStarted()
         {
             _registrationFailed = false;
-            _renderer = GetComponent<TerrainRenderer>();
             _renderer.VirtualTexture = this;
             Register();
         }
 
-        private void OnDisable()
+        protected override void OnStopped()
         {
             Unregister();
-            if (_renderer && _renderer.VirtualTexture == this)
+            if (_renderer.VirtualTexture == this)
             {
                 _renderer.VirtualTexture = null;
             }
         }
-
-        private void OnValidate()
-        {
-            // Unity can validate assets outside the render thread.
-            _configurationDirty = true;
-        }
         #endregion
 
-        /// <summary>Assigns shared settings and a compatible page producer.</summary>
+        /// <summary>
+        /// Assigns shared settings and a compatible page producer. Null uses the page pass of the drawn surface.
+        /// </summary>
         public void Configure(VirtualTextureSettings settings, Material pageProducer)
         {
+            if (_settings == settings && _pageProducer == pageProducer) return;
+
             Unregister();
             _registrationFailed = false;
             _settings = settings;
             _pageProducer = pageProducer;
-            if (isActiveAndEnabled)
+            if (IsActive)
             {
                 Register();
             }
@@ -160,12 +161,6 @@ namespace LoogaSoft.Terrain
                 _registrationFailed = false;
                 _registeredSurface = _renderer.ActiveSurfaceMaterial;
             }
-            if (_configurationDirty)
-            {
-                Unregister();
-                _registrationFailed = false;
-                _configurationDirty = false;
-            }
             int capacity = _settings ? _settings.PagesForPixels(_poolPixels) : 0;
             int closeCapacity = CloseDetail ? CloseGroundPages.CapacityForPixels(_poolPixels) : 0;
             if (_cache != null && (!_settings || _cache.SettingsRevision != _settings.Revision || _cache.Capacity != capacity ||
@@ -206,7 +201,7 @@ namespace LoogaSoft.Terrain
                 }
                 _registrationFailed = true;
                 Diagnostic = exception.Message;
-                Debug.LogWarning("Looga virtual texture: " + Diagnostic, this);
+                Debug.LogWarning("Looga virtual texture: " + Diagnostic, Owner);
             }
         }
 
@@ -235,7 +230,7 @@ namespace LoogaSoft.Terrain
             identity = null;
             entries = 0;
             revision = 0;
-            if (!isActiveAndEnabled) return false;
+            if (!IsActive) return false;
             Register();
             if (_cache == null || Tile == null) return false;
             identity = _cache;
@@ -301,11 +296,11 @@ namespace LoogaSoft.Terrain
             {
                 if (Application.isPlaying)
                 {
-                    Destroy(_fallbackTexture);
+                    UnityEngine.Object.Destroy(_fallbackTexture);
                 }
                 else
                 {
-                    DestroyImmediate(_fallbackTexture);
+                    UnityEngine.Object.DestroyImmediate(_fallbackTexture);
                 }
             }
             _fallbackTexture = null;

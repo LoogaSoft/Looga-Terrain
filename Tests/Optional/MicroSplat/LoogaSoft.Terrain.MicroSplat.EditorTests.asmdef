@@ -4,6 +4,7 @@
   "references": [
     "LoogaSoft.Terrain.MicroSplat.Editor",
     "LoogaSoft.Terrain.Runtime",
+    "LoogaSoft.Terrain.Instances",
     "LoogaSoft.Terrain.MicroSplat",
     "JBooth.MicroSplat.Core",
     "LoogaSoft.Terrain.Stamps"

@@ -94,7 +94,7 @@ namespace LoogaSoft.Terrain.Editor
             foreach (TerrainVegetationProvider provider in providers)
             {
                 if (!provider || !seen.Add(provider)) continue;
-                var terrain = provider.GetComponent<UnityEngine.Terrain>();
+                UnityEngine.Terrain terrain = provider.Source;
                 if (!terrain || !terrain.terrainData) continue;
                 var data = terrain.terrainData;
                 var details = data.detailPrototypes;
@@ -156,7 +156,7 @@ namespace LoogaSoft.Terrain.Editor
                 {
                     Usage usage = entry.Usages[u];
                     if (!usage.Provider) continue;
-                    var terrain = usage.Provider.GetComponent<UnityEngine.Terrain>();
+                    UnityEngine.Terrain terrain = usage.Provider.Source;
                     if (!terrain || !terrain.terrainData) continue;
                     TerrainData data = terrain.terrainData;
                     int usageCount = Math.Max(1, entry.Usages.Count);

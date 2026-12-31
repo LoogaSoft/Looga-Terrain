@@ -155,7 +155,8 @@ namespace LoogaSoft.Terrain.Instances.Tests
             try
             {
                 gameObject.AddComponent<UnityEngine.Terrain>();
-                TerrainVegetationProvider provider = gameObject.AddComponent<TerrainVegetationProvider>();
+                // Any component can own the part. The tile component is in another assembly.
+                var provider = new TerrainVegetationProvider(gameObject.AddComponent<SceneInstanceProvider>(), string.Empty);
                 InstanceQualitySettings local = InstanceQualitySettings.Default;
                 local.ViewDistance = 100;
                 provider.ConfigureQuality(InstanceQualitySettings.Default, local, InstanceVisibilityMode.Direct);

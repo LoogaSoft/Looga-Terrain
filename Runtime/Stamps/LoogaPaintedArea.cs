@@ -28,6 +28,8 @@ namespace LoogaSoft.Terrain.Stamps
 
         private Texture2D _texture;
         private bool _textureChanged;
+        // The settings at the last OnValidate, and true when the component held the mask.
+        [NonSerialized] private (bool, int, SceneDataAsset, bool)? _validated;
 
         public bool LimitToBounds => _limitToBounds;
         public int Size => _size;
@@ -115,9 +117,15 @@ namespace LoogaSoft.Terrain.Stamps
             _mask = _sceneData.Data;
         }
 
-        // Unity does not allow object destruction during OnValidate. GetTexture rebuilds the texture later.
+        // Unity also calls OnValidate after an undo of another object in the same hierarchy. A mask in the component can
+        // come from an undo, so it always counts as changed. Unity does not allow object destruction during OnValidate.
+        // GetTexture rebuilds the texture later.
         private void OnValidate()
         {
+            bool stored = _storedMask != null && _storedMask.Length > 0;
+            (bool, int, SceneDataAsset, bool)? settings = (_limitToBounds, _size, _sceneData, stored);
+            if (!stored && settings.Equals(_validated)) return;
+            _validated = settings;
             _textureChanged = true;
             Revision++;
             LoogaStampWorld.RevisionChanges++;

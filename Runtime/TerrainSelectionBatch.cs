@@ -136,7 +136,7 @@ namespace LoogaSoft.Terrain
                 Array.Fill(_selectionVersions, -1);
                 try
                 {
-                    _compute = Instantiate(members[0]._selectionCompute);
+                    _compute = UnityEngine.Object.Instantiate(members[0]._selectionCompute);
                     _compute.hideFlags = HideFlags.HideAndDontSave;
                     _copyKernel = _compute.FindKernel("CopyBatchNodes");
                     _resetArgumentsKernel = _compute.FindKernel("ResetBatchArguments");

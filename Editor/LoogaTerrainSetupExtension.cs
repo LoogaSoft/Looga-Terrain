@@ -1,50 +1,37 @@
 using System.Collections.Generic;
 using System.Linq;
-using LoogaSoft.Terrain.Instances;
 using UnityEditor;
 using UnityEngine;
 
 namespace LoogaSoft.Terrain.Editor
 {
-    /// <summary>Lets optional packages join world setup without adding core dependencies.</summary>
-    public abstract class LoogaWorldSetupExtension
+    /// <summary>Lets an optional package supply the surface of terrains during the setup.</summary>
+    public abstract class LoogaTerrainSetupExtension
     {
         public virtual int Order => 0;
 
-        public virtual bool HandlesSurface(UnityEngine.Terrain terrain)
-        {
-            return false;
-        }
+        /// <summary>True when this package owns the surface of the terrain.</summary>
+        public abstract bool HandlesSurface(UnityEngine.Terrain terrain);
 
-        public virtual bool TryCreateSurface(UnityEngine.Terrain terrain, LoogaWorldSetupContext context,
-            out Material surface, out string diagnostic)
-        {
-            surface = null;
-            diagnostic = null;
-            return false;
-        }
+        /// <summary>
+        /// Makes the surface material and the material of its stored ground pages. Without a surface, Unity draws the
+        /// terrain.
+        /// </summary>
+        public abstract bool TryCreateSurface(UnityEngine.Terrain terrain, LoogaTerrainSetupContext context,
+            out Material surface, out Material pageProducer, out string diagnostic);
 
-        public virtual void ConfigureTerrain(UnityEngine.Terrain terrain, TerrainRenderer renderer,
-            LoogaWorldSetupContext context)
-        {
-        }
-
-        public virtual void ConfigureWorld(IReadOnlyList<TerrainRenderer> renderers,
-            IReadOnlyList<TerrainVegetationProvider> vegetation, LoogaWorldSetupContext context)
-        {
-        }
-
-        public virtual void ValidateWorld(LoogaWorldSetupContext context)
+        /// <summary>Runs after the tile has its surface material.</summary>
+        public virtual void ConfigureTerrain(LoogaTerrainTile tile, LoogaTerrainSetupContext context)
         {
         }
     }
 
-    /// <summary>Provides reversible setup operations and one combined report.</summary>
+    /// <summary>Collects the messages of one setup.</summary>
     /// <remarks>
     /// The report shows each message once. Messages with the same severity and text for several subjects, such as
     /// terrain tiles, become one line with the subject count and the first subject names.
     /// </remarks>
-    public sealed class LoogaWorldSetupContext
+    public sealed class LoogaTerrainSetupContext
     {
         private sealed class Message
         {
@@ -55,32 +42,22 @@ namespace LoogaSoft.Terrain.Editor
         }
 
         private const int ListedSubjects = 3;
-        private readonly List<Component> _owned;
         private readonly List<Message> _messages = new();
 
-        public LoogaWorldController Controller { get; }
-        public string OutputFolder => Controller.GeneratedAssetFolder;
+        public LoogaTerrain World { get; }
+        public string OutputFolder => World.GeneratedAssetFolder;
         /// <summary>Report lines with grouped subjects, in the order of their first message.</summary>
         public IReadOnlyList<string> Messages => _messages.Select(Format).ToList();
 
-        internal LoogaWorldSetupContext(LoogaWorldController controller, List<Component> owned)
+        internal LoogaTerrainSetupContext(LoogaTerrain world)
         {
-            Controller = controller;
-            _owned = owned;
+            World = world;
         }
 
-        public T GetOrAddOwned<T>(GameObject owner) where T : Component
+        /// <summary>Gets a component, or adds it with undo.</summary>
+        public static T GetOrAdd<T>(GameObject owner) where T : Component
         {
-            T component = owner.GetComponent<T>();
-            if (component) return component;
-            component = Undo.AddComponent<T>(owner);
-            _owned.Add(component);
-            return component;
-        }
-
-        public bool IsOwned(Component component)
-        {
-            return component && _owned.Contains(component);
+            return owner.TryGetComponent(out T component) ? component : Undo.AddComponent<T>(owner);
         }
 
         public void AddInfo(string message)

@@ -10,6 +10,7 @@ namespace LoogaSoft.Terrain.Stamps
     {
         /// <summary>Changes after each change of the surface. Change tracking and generators compare it.</summary>
         public int Revision { get; private set; }
+        [System.NonSerialized] private int _serializedHash;
 
         /// <summary>
         /// Marks the surface as changed, so the editor updater builds the water fields again. Call it after the mesh
@@ -21,8 +22,10 @@ namespace LoogaSoft.Terrain.Stamps
             LoogaStampWorld.RevisionChanges++;
         }
 
+        // Unity also calls OnValidate after an undo of another object in the same hierarchy.
         protected virtual void OnValidate()
         {
+            if (!SerializedState.Changed(this, ref _serializedHash)) return;
             Revision++;
             LoogaStampWorld.RevisionChanges++;
         }

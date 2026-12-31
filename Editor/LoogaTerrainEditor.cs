@@ -1,0 +1,539 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using LoogaSoft.Inspector.Editor;
+using LoogaSoft.Terrain.Stamps.Editor;
+using LoogaSoft.Terrain.Surface;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+
+namespace LoogaSoft.Terrain.Editor
+{
+    /// <summary>
+    /// The inspector of the main terrain control: one tab for each kind of feature, a switch on each feature, and a search
+    /// over all tabs.
+    /// </summary>
+    [CustomEditor(typeof(LoogaTerrain))]
+    internal sealed class LoogaTerrainEditor : UnityEditor.Editor
+    {
+        // One foldout in a tab. A section with a switch turns its feature on or off.
+        private sealed class Section
+        {
+            public string Tab;
+            public string Title;
+            public string Toggle;
+            public string Keywords = string.Empty;
+            public Action Draw;
+        }
+
+        private const string StateKey = "LoogaSoft.Terrain.LoogaTerrainEditor.";
+        internal const string TabKey = StateKey + "Tab";
+        private const float ToggleColumn = 58f;
+        private static readonly string[] Tabs = { "Overview", "Ground", "Plants", "Rendering" };
+        private static readonly string[] GroupToggles = { "Plants", "VirtualTexture", "CastShadows", "Collider" };
+        private static readonly GUIContent[] GroupHeaders =
+        {
+            new("Plants"), new("Stored", "Virtual texturing: the ground is stored in pages."), new("Shadows"), new("Collider")
+        };
+
+        private readonly Dictionary<UnityEngine.Object, UnityEditor.Editor> _editors = new();
+        private readonly Dictionary<UnityEngine.Object, SerializedObject> _serialized = new();
+        private List<Section> _sections;
+        private PlantCatalogPanel _plants;
+        private string _search = string.Empty;
+        private string _report;
+
+        private LoogaTerrain World => (LoogaTerrain)target;
+
+        internal string Search
+        {
+            set => _search = value;
+        }
+
+        #region Built-in
+        private void OnEnable()
+        {
+            _plants = new PlantCatalogPanel(World, Repaint);
+            _plants.Open();
+            _sections = new List<Section>
+            {
+                new() { Tab = "Ground", Title = "Surface", Draw = DrawSurface,
+                    Keywords = "layers steep slopes depth near camera far detail pack controls" },
+                new() { Tab = "Ground", Title = "Virtual Texturing", Toggle = "_useVirtualTexture", Draw = DrawVirtualTexture,
+                    Keywords = "share with plants pages resident compress cache" },
+                new() { Tab = "Plants", Title = "Plants", Toggle = "_renderPlants", Draw = DrawPlants,
+                    Keywords = "vegetation trees grass preview shadow distance streaming limits overrides" },
+                new() { Tab = "Rendering", Title = "Terrain Detail", Toggle = "_renderTerrain", Draw = DrawDetail,
+                    Keywords = "error pixels patch count batch" },
+                new() { Tab = "Rendering", Title = "Culling", Draw = DrawCulling, Keywords = "outside the view behind hills occlusion" },
+                new() { Tab = "Rendering", Title = "Shadows", Draw = DrawShadows, Keywords = "shadow error texels" },
+                new() { Tab = "Rendering", Title = "Cameras", Draw = DrawCameras, Keywords = "water depth for camera renderer" }
+            };
+        }
+
+        private void OnDisable()
+        {
+            _plants.Close();
+            foreach (UnityEditor.Editor editor in _editors.Values)
+            {
+                DestroyImmediate(editor);
+            }
+            _editors.Clear();
+            _serialized.Clear();
+        }
+
+        public override void OnInspectorGUI()
+        {
+            LoogaBanner.DrawFor(target.GetType());
+            serializedObject.Update();
+            _search = EditorGUILayout.TextField(_search, EditorStyles.toolbarSearchField);
+            int tab = SessionState.GetInt(TabKey, 0);
+            int next = LoogaGUILayout.Tabs(tab, Tabs, StateKey + "Tabs");
+            if (next != tab)
+            {
+                SessionState.SetInt(TabKey, next);
+                _search = string.Empty;
+                GUIUtility.keyboardControl = 0;
+            }
+
+            if (!string.IsNullOrWhiteSpace(_search))
+            {
+                DrawSearch(_search.Trim());
+            }
+            else if (next == 0)
+            {
+                DrawOverview();
+            }
+            else
+            {
+                foreach (Section section in _sections.Where(item => item.Tab == Tabs[next]))
+                {
+                    DrawSection(section);
+                }
+            }
+            // OnValidate applies the change to all terrains in the next editor update.
+            HierarchySafeUndo.Apply(serializedObject);
+        }
+        #endregion
+
+        #region Overview
+        private void DrawOverview()
+        {
+            DrawStatus();
+            SerializedProperty groups = serializedObject.FindProperty("_groups");
+            DrawFoldout("Terrains", true, () => DrawGroups(groups));
+            DrawFoldout("Features", true, DrawFeatures);
+            EditorGUILayout.BeginHorizontal();
+            if (GUILayout.Button(new GUIContent("Add Terrain", "Makes a new terrain beside the last one, with the same size.")))
+            {
+                Run(LoogaTerrainSetupUtility.AddTerrain);
+            }
+            if (GUILayout.Button(new GUIContent("Connect Scene", "Connects all terrains and cameras of the scene.")))
+            {
+                Run(LoogaTerrainSetupUtility.Configure);
+            }
+            if (GUILayout.Button(new GUIContent("Graphics Options", "Opens the quality settings of the players.")))
+            {
+                EditorApplication.ExecuteMenuItem("Window/LoogaSoft/Graphics Options");
+            }
+            EditorGUILayout.EndHorizontal();
+            if (!string.IsNullOrEmpty(_report))
+            {
+                EditorGUILayout.HelpBox(_report, MessageType.Info);
+            }
+        }
+
+        // The button changes the component itself, so the serialized copy must be saved before and read again after.
+        private void Run(Func<LoogaTerrain, string> action)
+        {
+            HierarchySafeUndo.Apply(serializedObject);
+            _report = action(World);
+            serializedObject.Update();
+            GUIUtility.ExitGUI();
+        }
+
+        private void DrawStatus()
+        {
+            int terrains = 0;
+            string problem = World.GroundCache?.Diagnostic;
+            foreach (LoogaTerrainTile tile in LoogaTerrainTile.ActiveTiles)
+            {
+                if (tile.World != World) continue;
+
+                terrains++;
+                problem = string.IsNullOrEmpty(problem) ? FindProblem(tile) : problem;
+            }
+            if (!World.isActiveAndEnabled)
+            {
+                EditorGUILayout.HelpBox("Looga Terrain is off. Unity draws the terrains.", MessageType.Warning);
+            }
+            else if (terrains == 0)
+            {
+                EditorGUILayout.HelpBox("No terrain uses these settings. Press Connect Scene.", MessageType.Info);
+            }
+            else if (!string.IsNullOrEmpty(problem))
+            {
+                EditorGUILayout.HelpBox(problem, MessageType.Warning);
+            }
+            else
+            {
+                EditorGUILayout.HelpBox(terrains + " terrains use these settings.", MessageType.None);
+            }
+        }
+
+        /// <summary>Gets the first message of a terrain part that cannot run, or null.</summary>
+        internal static string FindProblem(LoogaTerrainTile tile)
+        {
+            string problem = tile.Surface.Enabled ? tile.Surface.Diagnostic : null;
+            if (string.IsNullOrEmpty(problem) && tile.Renderer.Enabled) problem = tile.Renderer.Diagnostic;
+            if (string.IsNullOrEmpty(problem) && tile.VirtualTexture.Enabled) problem = tile.VirtualTexture.Diagnostic;
+            if (string.IsNullOrEmpty(problem) && tile.Plants.Enabled) problem = tile.Plants.Diagnostic;
+            return string.IsNullOrEmpty(problem) ? null : tile.name + ": " + problem;
+        }
+
+        private void DrawGroups(SerializedProperty groups)
+        {
+            Rect header = EditorGUILayout.GetControlRect();
+            for (int column = 0; column < GroupHeaders.Length; column++)
+            {
+                GUI.Label(ToggleRect(header, column), GroupHeaders[column], EditorStyles.centeredGreyMiniLabel);
+            }
+            int removed = -1;
+            for (int index = 0; index < groups.arraySize; index++)
+            {
+                SerializedProperty group = groups.GetArrayElementAtIndex(index);
+                Rect row = EditorGUILayout.GetControlRect();
+                float toggles = ToggleColumn * GroupToggles.Length + 22f;
+                EditorGUI.PropertyField(new Rect(row.x, row.y, row.width - toggles, row.height),
+                    group.FindPropertyRelative("Root"), GUIContent.none);
+                for (int column = 0; column < GroupToggles.Length; column++)
+                {
+                    SerializedProperty toggle = group.FindPropertyRelative(GroupToggles[column]);
+                    Rect cell = ToggleRect(row, column);
+                    cell.x += cell.width * 0.5f - 7f;
+                    cell.width = 16f;
+                    EditorGUI.BeginChangeCheck();
+                    bool enabled = EditorGUI.Toggle(cell, toggle.boolValue);
+                    if (!EditorGUI.EndChangeCheck()) continue;
+
+                    toggle.boolValue = enabled;
+                    if (enabled && GroupToggles[column] == "Collider")
+                    {
+                        AddColliders((Transform)group.FindPropertyRelative("Root").objectReferenceValue);
+                    }
+                }
+                if (GUI.Button(new Rect(row.xMax - 18f, row.y, 18f, row.height), new GUIContent("−",
+                        "Removes the group. The terrains stay."), EditorStyles.miniButton))
+                {
+                    removed = index;
+                }
+            }
+            if (removed >= 0)
+            {
+                groups.DeleteArrayElementAtIndex(removed);
+            }
+            if (GUILayout.Button(new GUIContent("Add Group", "A group sets the features of all terrains below one object.")))
+            {
+                groups.InsertArrayElementAtIndex(groups.arraySize);
+                SerializedProperty added = groups.GetArrayElementAtIndex(groups.arraySize - 1);
+                added.FindPropertyRelative("Root").objectReferenceValue = null;
+                added.FindPropertyRelative("Surface").objectReferenceValue = null;
+                foreach (string toggle in GroupToggles)
+                {
+                    added.FindPropertyRelative(toggle).boolValue = true;
+                }
+            }
+        }
+
+        private static Rect ToggleRect(Rect row, int column)
+        {
+            float start = row.xMax - 22f - ToggleColumn * (GroupToggles.Length - column);
+            return new Rect(start, row.y, ToggleColumn, row.height);
+        }
+
+        private static void AddColliders(Transform root)
+        {
+            if (!root) return;
+
+            foreach (UnityEngine.Terrain terrain in root.GetComponentsInChildren<UnityEngine.Terrain>(true))
+            {
+                if (terrain.TryGetComponent(out TerrainCollider _)) continue;
+
+                Undo.AddComponent<TerrainCollider>(terrain.gameObject).terrainData = terrain.terrainData;
+            }
+        }
+
+        private void DrawFeatures()
+        {
+            foreach (Section section in _sections)
+            {
+                if (section.Toggle == null) continue;
+
+                SerializedProperty toggle = serializedObject.FindProperty(section.Toggle);
+                EditorGUILayout.BeginHorizontal();
+                toggle.boolValue = EditorGUILayout.ToggleLeft(section.Title, toggle.boolValue);
+                if (GUILayout.Button(section.Tab, EditorStyles.linkLabel, GUILayout.ExpandWidth(false)))
+                {
+                    SessionState.SetInt(TabKey, Array.IndexOf(Tabs, section.Tab));
+                    SessionState.SetBool(StateKey + section.Title, true);
+                }
+                EditorGUILayout.EndHorizontal();
+            }
+        }
+        #endregion
+
+        #region Ground
+        private void DrawSurface()
+        {
+            SerializedProperty surface = serializedObject.FindProperty("_surface");
+            Draw("_surface", "Surface", "The layers and the look of the ground.");
+            DrawGroupSurfaces();
+            Draw("_packControls", "Pack Layer Maps", "Keep the 4 strongest layers of each point. It uses a quarter of the memory.");
+            if (surface.objectReferenceValue is not LoogaTerrainSurface asset) return;
+
+            SerializedObject serialized = GetSerialized(asset);
+            serialized.Update();
+            DrawAssetFeature(serialized, "_triplanar", "Steep Slopes");
+            DrawAssetFeature(serialized, "_parallax", "Depth Near Camera");
+            DrawAssetFeature(serialized, "_farDetail", "Far Detail");
+            serialized.ApplyModifiedProperties();
+            DrawFoldout("All Surface Settings", false, () => DrawAsset(asset));
+        }
+
+        private void DrawGroupSurfaces()
+        {
+            SerializedProperty groups = serializedObject.FindProperty("_groups");
+            for (int index = 0; index < groups.arraySize; index++)
+            {
+                SerializedProperty group = groups.GetArrayElementAtIndex(index);
+                UnityEngine.Object root = group.FindPropertyRelative("Root").objectReferenceValue;
+                if (!root) continue;
+
+                EditorGUI.indentLevel++;
+                EditorGUILayout.PropertyField(group.FindPropertyRelative("Surface"),
+                    new GUIContent(root.name, "Another surface for these terrains. Empty: the surface above."));
+                EditorGUI.indentLevel--;
+            }
+        }
+
+        // A part of the surface asset with its own switch.
+        private static void DrawAssetFeature(SerializedObject serialized, string path, string title)
+        {
+            SerializedProperty feature = serialized.FindProperty(path);
+            SerializedProperty toggle = feature.FindPropertyRelative("_enabled");
+            string key = StateKey + title;
+            bool expanded = SessionState.GetBool(key, false);
+            bool next = LoogaGUILayout.ToggleFoldout(title, toggle.boolValue, expanded, () =>
+            {
+                SerializedProperty child = feature.Copy();
+                SerializedProperty end = feature.GetEndProperty();
+                bool enter = true;
+                while (child.NextVisible(enter) && !SerializedProperty.EqualContents(child, end))
+                {
+                    enter = false;
+                    if (child.name != "_enabled")
+                    {
+                        EditorGUILayout.PropertyField(child, true);
+                    }
+                }
+            }, out bool enabled);
+            toggle.boolValue = enabled;
+            SaveState(key, expanded, next);
+        }
+
+        private void DrawVirtualTexture()
+        {
+            Draw("_virtualTextureSettings", "Settings", "Worlds with the same asset share its values.");
+            Draw("_shareGroundWithPlants", "Share With Plants", "Plants and rocks take the ground color from the stored ground.");
+            if (!World.VirtualTextureSettings)
+            {
+                EditorGUILayout.HelpBox("Press Connect Scene in the Overview tab to make the settings.", MessageType.Info);
+                return;
+            }
+
+            SerializedObject serialized = GetSerialized(World.VirtualTextureSettings);
+            serialized.Update();
+            EditorGUILayout.PropertyField(serialized.FindProperty("_residentPages"));
+            EditorGUILayout.PropertyField(serialized.FindProperty("_compressCache"));
+            serialized.ApplyModifiedProperties();
+            DrawFoldout("Virtual Texturing Advanced", false, () => DrawAsset(World.VirtualTextureSettings), "Advanced");
+            DrawFoldout("Virtual Texturing State", false, DrawVirtualTextureState, "State");
+        }
+
+        private void DrawVirtualTextureState()
+        {
+            LoogaTerrainTile tile = LoogaTerrainTile.ActiveTiles
+                .FirstOrDefault(item => item.World == World && item.VirtualTexture.IsActive);
+            if (!tile) return;
+
+            VirtualTextureStatistics statistics = tile.VirtualTexture.Statistics;
+            EditorGUILayout.LabelField("Pages In Use", statistics.ResidentPages + " of " + statistics.Capacity);
+            EditorGUILayout.LabelField("Pages Waiting", statistics.PendingPages.ToString());
+            EditorGUILayout.LabelField("Memory", (statistics.CacheBytes + statistics.StagingBytes) / 1048576 + " MB");
+            EditorGUILayout.LabelField("Pages Made And Removed", statistics.PageFills + " / " + statistics.Evictions);
+            if (!GUILayout.Button("Make All Pages Again")) return;
+
+            foreach (LoogaTerrainTile item in LoogaTerrainTile.ActiveTiles)
+            {
+                item.VirtualTexture.Invalidate();
+            }
+        }
+        #endregion
+
+        #region Plants
+        private void DrawPlants()
+        {
+            Draw("_previewPlantsInEditor", "Preview In Editor", "Draw the Looga plants in the Scene view while you edit.");
+            EditorGUILayout.LabelField(TerrainVegetationPreview.GetStatus(World), EditorStyles.wordWrappedMiniLabel);
+            Draw("_plantSettings.ShadowDistance", "Shadow Distance", "No plant casts a shadow beyond this distance, in meters.");
+            HierarchySafeUndo.Apply(serializedObject);
+            _plants.Draw();
+            serializedObject.Update();
+            DrawFoldout("Plants Advanced", false, () =>
+            {
+                SerializedProperty settings = serializedObject.FindProperty("_plantSettings");
+                SerializedProperty child = settings.Copy();
+                SerializedProperty end = settings.GetEndProperty();
+                bool enter = true;
+                while (child.NextVisible(enter) && !SerializedProperty.EqualContents(child, end))
+                {
+                    enter = false;
+                    if (child.name != "ShadowDistance")
+                    {
+                        EditorGUILayout.PropertyField(child, true);
+                    }
+                }
+            }, "Advanced");
+        }
+        #endregion
+
+        #region Rendering
+        private void DrawDetail()
+        {
+            Draw("_detail.ErrorPixels", "Error Pixels", "Largest visible height error, in pixels. Lower is sharper and costs more.");
+            Draw("_detail.PatchCount", "Patch Count", "Smallest number of patches along each terrain edge.");
+            Draw("_detail.BatchSurfaceDraws", "Draw Together", "Draw terrains with the same surface together.");
+            Draw("_detail.MinimumBatchTiles", "Smallest Batch", "Fewer terrains than this draw one by one.");
+        }
+
+        private void DrawCulling()
+        {
+            Draw("_detail.FrustumCulling", "Outside The View", "Do not draw terrain outside the camera view.");
+            DrawCameraOption("_hideBehindHills", "Behind Hills", "Do not draw terrain that other terrain hides.");
+        }
+
+        private void DrawShadows()
+        {
+            Draw("_detail.ShadowErrorTexels", "Shadow Error Texels",
+                "Largest height error in the shadow, in shadow texels. Larger values cost less.");
+            EditorGUILayout.LabelField("The Overview tab turns the shadows of each group on or off.", EditorStyles.wordWrappedMiniLabel);
+        }
+
+        private void DrawCameras()
+        {
+            Draw("_cameras", "Cameras", "The game cameras. Plants load around them. Empty: all base cameras of the scene.");
+            DrawCameraOption("_waterDepthForCameras", "Water Depth For Camera",
+                "The water needs the depth and the color behind it from the camera.");
+            Draw("_rendererData", "Renderer", "The URP renderer that makes the depth for Behind Hills.");
+        }
+
+        // The cameras get the component of an option when it turns on.
+        private void DrawCameraOption(string path, string label, string tooltip)
+        {
+            SerializedProperty property = serializedObject.FindProperty(path);
+            bool before = property.boolValue;
+            Draw(path, label, tooltip);
+            if (before || !property.boolValue) return;
+
+            HierarchySafeUndo.Apply(serializedObject);
+            LoogaTerrainSetupUtility.ConfigureCameras(World, new LoogaTerrainSetupContext(World));
+            serializedObject.Update();
+        }
+        #endregion
+
+        #region Layout
+        private void DrawSearch(string text)
+        {
+            bool found = false;
+            foreach (Section section in _sections)
+            {
+                if (!Matches(section, text)) continue;
+
+                found = true;
+                EditorGUILayout.LabelField(section.Tab, EditorStyles.miniLabel);
+                DrawSection(section);
+            }
+            if (!found)
+            {
+                EditorGUILayout.LabelField("No setting has this name.", EditorStyles.wordWrappedMiniLabel);
+            }
+        }
+
+        private static bool Matches(Section section, string text)
+        {
+            return section.Title.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                section.Keywords.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private void DrawSection(Section section)
+        {
+            if (section.Toggle == null)
+            {
+                DrawFoldout(section.Title, true, section.Draw);
+                return;
+            }
+            SerializedProperty toggle = serializedObject.FindProperty(section.Toggle);
+            string key = StateKey + section.Title;
+            bool expanded = SessionState.GetBool(key, true);
+            bool next = LoogaGUILayout.ToggleFoldout(section.Title, toggle.boolValue, expanded, section.Draw, out bool enabled);
+            toggle.boolValue = enabled;
+            // A feature that turns on again shows its settings as before.
+            if (enabled)
+            {
+                SaveState(key, expanded, next);
+            }
+        }
+
+        private static void DrawFoldout(string state, bool open, Action content, string title = null)
+        {
+            string key = StateKey + state;
+            bool expanded = SessionState.GetBool(key, open);
+            SaveState(key, expanded, LoogaGUILayout.Foldout(title ?? state, expanded, content));
+        }
+
+        private static void SaveState(string key, bool before, bool after)
+        {
+            if (before != after)
+            {
+                SessionState.SetBool(key, after);
+            }
+        }
+
+        private void Draw(string path, string label, string tooltip)
+        {
+            EditorGUILayout.PropertyField(serializedObject.FindProperty(path), new GUIContent(label, tooltip), true);
+        }
+
+        private void DrawAsset(UnityEngine.Object asset)
+        {
+            if (!_editors.TryGetValue(asset, out UnityEditor.Editor editor) || !editor)
+            {
+                editor = CreateEditor(asset);
+                _editors[asset] = editor;
+            }
+            editor.OnInspectorGUI();
+        }
+
+        private SerializedObject GetSerialized(UnityEngine.Object asset)
+        {
+            if (!_serialized.TryGetValue(asset, out SerializedObject serialized))
+            {
+                serialized = new SerializedObject(asset);
+                _serialized[asset] = serialized;
+            }
+            return serialized;
+        }
+        #endregion
+    }
+}

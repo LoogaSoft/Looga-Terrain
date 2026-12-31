@@ -95,7 +95,8 @@ namespace LoogaSoft.Terrain.Tests
                 target.Create();
                 camera.targetTexture = target;
                 material.SetColor("_BaseColor", new Color(0.3f, 0.6f, 0.1f));
-                TerrainRenderer renderer = tile.AddComponent<TerrainRenderer>();
+                TerrainRenderer renderer = LoogaTerrainTile.GetOrAdd(tile).Renderer;
+                renderer.Enabled = true;
                 renderer.Configure(AssetDatabase.LoadAssetAtPath<ComputeShader>(
                     "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/TerrainSelection.compute"), material, 32);
                 Draw(camera, target, 4);
@@ -109,7 +110,8 @@ namespace LoogaSoft.Terrain.Tests
                 {
                     settings.ConfigureFeedbackCompaction(AssetDatabase.LoadAssetAtPath<ComputeShader>("Packages/com.loogasoft.loogaterrain/Runtime/Shaders/VirtualTexturing/VirtualTextureCompact.compute"));
                 }
-                TerrainVirtualTexture virtualTexture = tile.AddComponent<TerrainVirtualTexture>();
+                TerrainVirtualTexture virtualTexture = LoogaTerrainTile.GetOrAdd(tile).VirtualTexture;
+                virtualTexture.Enabled = true;
                 var mismatchedProducer = new Material(material);
                 try
                 {
@@ -136,11 +138,11 @@ namespace LoogaSoft.Terrain.Tests
                 Assert.That(virtualTexture.Statistics.Evictions, Is.GreaterThan(0));
                 Assert.That(virtualTexture.Statistics.ResidentPages, Is.LessThanOrEqualTo(16));
                 Color movedCache = Read(target, image);
-                virtualTexture.enabled = false;
+                virtualTexture.Enabled = false;
                 Draw(camera, target, 4);
                 // Compare the same view. Reflections can change with camera position.
                 Match(Read(target, image), movedCache);
-                virtualTexture.enabled = true;
+                virtualTexture.Enabled = true;
                 Draw(camera, target, 12);
 
                 long fills = virtualTexture.Statistics.PageFills;
@@ -154,7 +156,7 @@ namespace LoogaSoft.Terrain.Tests
                 Assert.That(virtualTexture.Statistics.PageFills, Is.GreaterThan(fills));
                 Assert.That(renderer.GeometryRevision, Is.EqualTo(geometryRevision));
 
-                virtualTexture.enabled = false;
+                virtualTexture.Enabled = false;
                 Draw(camera, target, 4);
                 Match(changedDirect, Read(target, image));
                 int stableRevision = renderer.SurfaceRevision;
@@ -172,7 +174,7 @@ namespace LoogaSoft.Terrain.Tests
                 Assert.That(renderer.GeometryRevision, Is.EqualTo(geometryRevision));
                 renderer.BindDynamicMaterialProperties -= liveBinding;
                 renderer.RefreshSurface();
-                virtualTexture.enabled = true;
+                virtualTexture.Enabled = true;
                 settings.Configure(settings.FeedbackShader, 2048, 32, 4, 1);
                 Draw(camera, target, 16);
                 Assert.That(virtualTexture.Statistics.Capacity, Is.EqualTo(32));
@@ -216,9 +218,9 @@ namespace LoogaSoft.Terrain.Tests
                 AsyncGPUReadback.WaitAllRequests();
                 // A tight synchronous test loop must explicitly join workers between simulated frames.
                 const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
-                foreach (TerrainVirtualTexture component in Resources.FindObjectsOfTypeAll<TerrainVirtualTexture>())
+                foreach (LoogaTerrainTile tile in LoogaTerrainTile.ActiveTiles)
                 {
-                    object cache = typeof(TerrainVirtualTexture).GetField("_cache", flags).GetValue(component);
+                    object cache = typeof(TerrainVirtualTexture).GetField("_cache", flags).GetValue(tile.VirtualTexture);
                     if (cache == null) continue;
                     var feedback = (System.Collections.IDictionary)cache.GetType().GetField("_feedback", flags).GetValue(cache);
                     foreach (object state in feedback.Values)

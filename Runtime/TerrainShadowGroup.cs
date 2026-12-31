@@ -512,7 +512,7 @@ namespace LoogaSoft.Terrain
                     TerrainRenderer renderer = _members[index];
                     if (viewCull != null)
                     {
-                        if ((viewCull.RenderingCullingMask & (1u << renderer.gameObject.layer)) == 0) continue;
+                        if ((viewCull.RenderingCullingMask & (1u << renderer.Layer)) == 0) continue;
                         uint merged = (uint)_tileSplitMasks[index] & mergedViews;
                         if (merged != 0)
                         {
@@ -552,7 +552,7 @@ namespace LoogaSoft.Terrain
                     }
                     int count = output->indirectDrawCommandCount - begin;
                     if (count == 0) continue;
-                    AddDrawRange(output, begin, count, renderer.gameObject.layer, 0, renderer.Source.renderingLayerMask,
+                    AddDrawRange(output, begin, count, renderer.Layer, 0, renderer.Source.renderingLayerMask,
                         true);
                 }
             }

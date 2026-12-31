@@ -23,7 +23,7 @@ namespace LoogaSoft.Terrain.Integrations.Editor
             if (GUILayout.Button("Synchronize Material"))
             {
                 bridge.SynchronizeMaterial();
-                bridge.GetComponent<TerrainRenderer>().RefreshCompatibility();
+                LoogaTerrainTile.GetOrAdd(bridge.gameObject).Renderer.RefreshCompatibility();
             }
             if (GUILayout.Button("Inspect Source Compatibility"))
             {
@@ -54,8 +54,7 @@ namespace LoogaSoft.Terrain.Integrations.Editor
             {
                 status = "Unsupported generator layout. MicroSplat 3.9 URP is required.\n" + status;
             }
-            var renderer = source.GetComponent<TerrainRenderer>();
-            string mode = renderer && renderer.IsReady ? "Looga renderer active" : "Native or external renderer";
+            string mode = LoogaTerrainTile.TryGet(source, out TerrainRenderer renderer) && renderer.IsReady ? "Looga renderer active" : "Native or external renderer";
             EditorUtility.DisplayDialog("Looga Terrain Compatibility",
                 mode + "\n" + status + "\n\nGraphics API: " + SystemInfo.graphicsDeviceType
                 + "\nD3D12 is tested. D3D11 has an unresolved indirect-buffer issue."

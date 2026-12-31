@@ -153,9 +153,8 @@ namespace LoogaSoft.Terrain.Tests
             }
         }
 
-        [TestCase(true)]
-        [TestCase(false)]
-        public void DisableRestoresVisibilityAndPreservesCollider(bool originalVisibility)
+        [Test]
+        public void DisableGivesTheTerrainBackAndPreservesCollider()
         {
             var data = new TerrainData { heightmapResolution = 33 };
             GameObject tile = UnityEngine.Terrain.CreateTerrainGameObject(data);
@@ -165,20 +164,20 @@ namespace LoogaSoft.Terrain.Tests
             {
                 var terrain = tile.GetComponent<UnityEngine.Terrain>();
                 TerrainCollider collider = tile.GetComponent<TerrainCollider>();
-                terrain.drawHeightmap = originalVisibility;
-                TerrainRenderer renderer = tile.AddComponent<TerrainRenderer>();
+                TerrainRenderer renderer = LoogaTerrainTile.GetOrAdd(tile).Renderer;
+                renderer.Enabled = true;
                 renderer.Configure(AssetDatabase.LoadAssetAtPath<ComputeShader>(PackagePath + "/Runtime/Shaders/TerrainSelection.compute"), material, 32);
                 Assert.That(renderer.IsReady, Is.True, renderer.Diagnostic);
                 Assert.That(terrain.drawHeightmap, Is.False);
                 Assert.That(collider.enabled, Is.True);
                 Assert.That(collider.terrainData, Is.SameAs(data));
-                renderer.enabled = false;
-                Assert.That(terrain.drawHeightmap, Is.EqualTo(originalVisibility));
+                renderer.Enabled = false;
+                Assert.That(terrain.drawHeightmap, Is.True);
                 Assert.That(renderer.IsReady, Is.False);
-                renderer.enabled = true;
+                renderer.Enabled = true;
                 Assert.That(renderer.IsReady, Is.True);
-                renderer.enabled = false;
-                Assert.That(terrain.drawHeightmap, Is.EqualTo(originalVisibility));
+                renderer.Enabled = false;
+                Assert.That(terrain.drawHeightmap, Is.True);
             }
             finally
             {

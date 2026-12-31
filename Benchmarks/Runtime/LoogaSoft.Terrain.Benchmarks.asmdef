@@ -3,6 +3,7 @@
   "rootNamespace": "LoogaSoft.Terrain.Benchmarks",
   "references": [
     "LoogaSoft.Terrain.Runtime",
+    "LoogaSoft.Terrain.Instances",
     "Unity.RenderPipelines.Core.Runtime",
     "Unity.RenderPipelines.Universal.Runtime"
   ],
