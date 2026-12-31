@@ -268,7 +268,7 @@ namespace LoogaSoft.Terrain.Geology
                     path.Tangents[extension + index] = ((Vector3)world.EvaluateTangent(t)).normalized;
                 }
             }
-            FillMissingTangents(path.Centers, path.Tangents, extension, extension + segments);
+            SplineTangents.FillMissing(path.Centers, path.Tangents, extension, extension + segments);
             // The feet go on straight past the spline ends, into the ground.
             Vector3 startTangent = path.Tangents[extension];
             Vector3 endTangent = path.Tangents[extension + segments];
@@ -298,16 +298,6 @@ namespace LoogaSoft.Terrain.Geology
                 path.Ups[index] = Vector3.Cross(path.Tangents[index], path.Sides[index]).normalized;
             }
             return path;
-        }
-
-        // The spline has no tangent at a knot without handles. Such a sample gets the direction between its neighbours.
-        internal static void FillMissingTangents(Vector3[] points, Vector3[] tangents, int first, int last)
-        {
-            for (int index = first; index <= last; index++)
-            {
-                if (tangents[index].sqrMagnitude > 0.5f) continue;
-                tangents[index] = (points[Mathf.Min(index + 1, last)] - points[Mathf.Max(index - 1, first)]).normalized;
-            }
         }
 
         // Size of the cross section along the arch: full at the feet, the crown scale at the middle.

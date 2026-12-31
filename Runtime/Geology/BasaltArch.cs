@@ -1064,7 +1064,7 @@ namespace LoogaSoft.Terrain.Geology
                 }
             }
 
-            RockArchBuilder.FillMissingTangents(centers, tangents, 0, segmentCount);
+            SplineTangents.FillMissing(centers, tangents, 0, segmentCount);
 
             Vector3[] sides = new Vector3[ringCount];
             Vector3[] ups = new Vector3[ringCount];

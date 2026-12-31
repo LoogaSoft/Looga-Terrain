@@ -133,7 +133,8 @@ namespace LoogaSoft.Terrain.Geology
                 GetRange(splineLength, whole, out float start, out float end);
                 // The generator interpolates between samples, so samples finer than the smallest pillar suffice.
                 float sampleSpacing = Mathf.Max(0.25f, _layout.RadiusMinimum * _layout.EdgeRadiusScale * 0.5f);
-                List<BasaltSplineSample> samples = SampleSpline(splineLength, start, end, sampleSpacing);
+                List<BasaltSplineSample> samples = SampleSpline(_spline, splineLength, start, end,
+                    sampleSpacing);
                 List<BasaltColumnPlacement> placements = BasaltColumnLayoutGenerator.Generate(samples,
                     _layout, _clampBasesToTerrain ? SampleTerrainHeight : null);
                 BasaltEscarpmentOpening[] openings =
@@ -286,21 +287,22 @@ namespace LoogaSoft.Terrain.Geology
             }
         }
 
-        private List<BasaltSplineSample> SampleSpline(float splineLength, float start,
-            float end, float spacing)
+        internal static List<BasaltSplineSample> SampleSpline(SplineContainer spline, float splineLength,
+            float start, float end, float spacing)
         {
             float rangeLength = Mathf.Max(0.01f, (end - start) * splineLength);
             int count = Mathf.Max(2, Mathf.CeilToInt(rangeLength / spacing) + 1);
-            List<BasaltSplineSample> result = new(count);
-            using NativeSpline worldSpline = new(_spline.Spline,
-                (float4x4)_spline.transform.localToWorldMatrix, Allocator.Temp);
+            var positions = new Vector3[count];
+            var tangents = new Vector3[count];
+            var distances = new float[count];
+            using NativeSpline worldSpline = new(spline.Spline,
+                (float4x4)spline.transform.localToWorldMatrix, Allocator.Temp);
             float accumulated = 0f;
             float t = start;
             Vector3 previous = (Vector3)worldSpline.EvaluatePosition(t);
             float stepDistance = rangeLength / (count - 1);
             for (int index = 0; index < count; index++)
             {
-                float local = index / (float)(count - 1);
                 Vector3 position;
                 if (index == 0)
                 {
@@ -311,9 +313,18 @@ namespace LoogaSoft.Terrain.Geology
                     position = (Vector3)worldSpline.GetPointAtLinearDistance(t, stepDistance, out t);
                     accumulated += Vector3.Distance(previous, position);
                 }
-                Vector3 tangent = (Vector3)worldSpline.EvaluateTangent(t);
-                result.Add(new BasaltSplineSample(position, tangent, accumulated, local));
+                positions[index] = position;
+                tangents[index] = (Vector3)worldSpline.EvaluateTangent(t);
+                distances[index] = accumulated;
                 previous = position;
+            }
+            SplineTangents.FillMissing(positions, tangents, 0, count - 1);
+
+            List<BasaltSplineSample> result = new(count);
+            for (int index = 0; index < count; index++)
+            {
+                result.Add(new BasaltSplineSample(positions[index], tangents[index], distances[index],
+                    index / (float)(count - 1)));
             }
             return result;
         }

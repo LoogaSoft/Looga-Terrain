@@ -181,6 +181,21 @@ namespace LoogaSoft.Terrain.Geology
         }
 
         #region Face Frame
+        // Points and tangents of the spline at equal distances from the start distance.
+        internal static void SampleSpline(SplineContainer spline, float start, float spacing, float length, int count,
+            out Vector3[] points, out Vector3[] tangents)
+        {
+            points = new Vector3[count];
+            tangents = new Vector3[count];
+            for (int index = 0; index < count; index++)
+            {
+                float t = Mathf.Clamp01((start + index * spacing) / length);
+                points[index] = spline.EvaluatePosition(t);
+                tangents[index] = spline.EvaluateTangent(t);
+            }
+            SplineTangents.FillMissing(points, tangents, 0, count - 1);
+        }
+
         // Samples the spline in columns and finds the terrain face in front of each column.
         private Column[] BuildFrame(out float start)
         {
@@ -202,11 +217,11 @@ namespace LoogaSoft.Terrain.Geology
             int steps = Mathf.CeilToInt((_searchDistance + SearchInward) / ProfileStep) + 1;
             var profile = new float[steps];
             float minimumSlope = Mathf.Tan(_faceAngle * Mathf.Deg2Rad) * ProfileStep;
+            SampleSpline(_spline, start, ColumnSpacing, length, count, out Vector3[] origins, out Vector3[] tangents);
             for (int index = 0; index < count; index++)
             {
-                float t = Mathf.Clamp01((start + index * ColumnSpacing) / length);
-                Vector3 origin = _spline.EvaluatePosition(t);
-                Vector3 tangent = _spline.EvaluateTangent(t);
+                Vector3 origin = origins[index];
+                Vector3 tangent = tangents[index];
                 tangent.y = 0f;
                 tangent = tangent.sqrMagnitude > 1e-6f ? tangent.normalized : Vector3.forward;
                 Vector3 outward = new Vector3(tangent.z, 0f, -tangent.x) * DropSign(terrain, origin, tangent);
