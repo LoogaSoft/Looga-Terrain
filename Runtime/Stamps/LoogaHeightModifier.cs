@@ -108,7 +108,7 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private float _offset;
         [SerializeField, Range(-0.5f, 0.5f)] private float _balance;
 
-        public StampNoiseType Type => _type;
+        public StampNoiseType Type => StampNoise.TypeOf(_type);
         public float Frequency => _frequency;
         public float Amplitude => _amplitude;
         public float Offset => _offset;

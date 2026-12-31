@@ -59,7 +59,7 @@ float FieldFilterWeight(float2 tileUv, float2 noiseUv)
         float4 settings = _FieldFilterSettings[i];
         if (settings.x < 0.5) continue;
         float value = TerrainFieldValue((int)settings.y, tileUv);
-        if (IsFbmNoise((int)settings.w))
+        if ((int)settings.w == LOOGA_NOISE_FBM)
         {
             value += TypedNoiseValue((int)settings.w, noiseUv, _FieldFilterNoise[i]);
         }

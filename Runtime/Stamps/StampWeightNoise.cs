@@ -41,7 +41,7 @@ namespace LoogaSoft.Terrain.Stamps
         [Tooltip("Second weight noise only: how the noise combines with the first weight noise.")]
         [SerializeField] private StampNoiseOperation _operation = StampNoiseOperation.Add;
 
-        public StampNoiseType Type => _type;
+        public StampNoiseType Type => StampNoise.TypeOf(_type);
         public StampNoiseSpace Space => _space;
         public float Frequency => _frequency;
         public float Amplitude => _amplitude;

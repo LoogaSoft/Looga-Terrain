@@ -4,7 +4,6 @@ using System.Text;
 using LoogaSoft.Terrain.Stamps;
 using UnityEditor;
 using UnityEngine;
-using UnityEngine.Splines;
 using Object = UnityEngine.Object;
 
 namespace LoogaSoft.Terrain.Roads.Editor
@@ -18,7 +17,6 @@ namespace LoogaSoft.Terrain.Roads.Editor
         // Edge width of the tree, detail and object clears along a road, in meters.
         private const float ClearSmoothness = 3f;
         // The clear of a road is a child named after the road with this suffix.
-        private const string RoadClearSuffix = " - clear";
 
         /// <summary>
         /// Sets the widths of the road stamps of the network from their road class. The width points (pad flares and
@@ -47,17 +45,12 @@ namespace LoogaSoft.Terrain.Roads.Editor
         // it and no bare ground shows between them.
         private static void SetWidths(LoogaRoad road, LoogaRoadClass roadClass)
         {
-            SplineContainer container = road.Container;
             LoogaSplinePath path = road.Path;
             // A road with its own mesh needs no painted surface.
             var surface = road.GetComponent<LoogaPathTexture>();
             var pathClear = road.GetComponent<LoogaPathClear>();
-            Transform clearObject = road.transform.Find(road.name + RoadClearSuffix);
-            var area = clearObject ? clearObject.GetComponent<LoogaSplineArea>() : null;
-            var clear = clearObject ? clearObject.GetComponent<LoogaClearStamp>() : null;
             Undo.RecordObjects(new Object[] { path, pathClear }
-                .Concat(surface ? new Object[] { surface } : new Object[0])
-                .Concat(area ? new Object[] { area, clear } : new Object[0]).ToArray(), "Set road widths");
+                .Concat(surface ? new Object[] { surface } : new Object[0]).ToArray(), "Set road widths");
 
             path.SetHeight(HeightCombineMode.Override, roadClass.HalfWidth, roadClass.Embankment, 0f, null,
                 FalloffEasing.Smoothstep);
@@ -68,13 +61,6 @@ namespace LoogaSoft.Terrain.Roads.Editor
             EditorUtility.SetDirty(path);
             if (surface) EditorUtility.SetDirty(surface);
             EditorUtility.SetDirty(pathClear);
-            if (!area) return;
-            area.Set(container, 2048, roadClass.HalfWidth + roadClass.FlareWidth + 8f, true);
-            // The range value is the default. The spline area shape does not use it.
-            clear.Falloff.SetShape(FalloffShape.SplineArea, new Vector2(0.8f, 1f), FalloffEasing.Linear);
-            clear.Falloff.SetSplineArea(area, 3f, roadClass.HalfWidth + 2f);
-            EditorUtility.SetDirty(area);
-            EditorUtility.SetDirty(clear);
         }
 
         // The distance search reaches the widest effect of the path plus the widest flare plus 3 m, and the bounds

@@ -32,6 +32,8 @@ namespace LoogaSoft.Terrain.Stamps
         // Agrees with LOOGA_HEIGHT_STEPS in LoogaPlacementRaster.shader.
         private const float HeightSteps = 1024f;
         private const int TextureFilterLayers = 32;
+        // Raises even the thin end of a soft edge to the full weight.
+        private const float WholeEdgeFactor = 1000f;
         private const int DensityByWeightFlag = 1;
         private const int DisabledFlag = 2;
         private const int LayFlag = 4;
@@ -560,7 +562,7 @@ namespace LoogaSoft.Terrain.Stamps
                 if (modifiers[i] is not LoogaClearStamp clear) continue;
                 if (!(details ? clear.ClearDetails : clear.ClearObjects)) continue;
                 if (!clear.Touches(tileRect)) continue;
-                SetClear(tile, clear, layers);
+                SetClear(tile, clear, details, layers);
                 RenderTexture next = CreateClearMap(size);
                 // Blit binds its source only for shaders with a Properties block, and this shader has none.
                 _material.SetTexture(MainTexId, map ? map : Texture2D.blackTexture);
@@ -604,9 +606,12 @@ namespace LoogaSoft.Terrain.Stamps
             return map;
         }
 
-        private void SetClear(in StampTile tile, LoogaClearStamp clear, TextureStampEvaluator.TileLayers layers)
+        private void SetClear(in StampTile tile, LoogaClearStamp clear, bool details,
+            TextureStampEvaluator.TileLayers layers)
         {
-            StampFilterBinding.SetStamp(_material, tile, clear.transform, clear.Weight, clear.ClampFalloffTexture);
+            // An object goes where the clear map reaches 1. The shader limits the weight of each clear to 1.
+            float weight = !details && clear.ObjectsOnWholeEdge ? clear.Weight * WholeEdgeFactor : clear.Weight;
+            StampFilterBinding.SetStamp(_material, tile, clear.transform, weight, clear.ClampFalloffTexture);
             HeightStampEvaluator.SetFalloff(_target, tile, clear.Falloff, _distanceFields, _waterFields,
                 LoogaStampTextureSource.FalloffTextureOf(clear, clear.Falloff));
             SetNoise(WeightNoiseIds, clear.WeightNoise,
@@ -615,7 +620,7 @@ namespace LoogaSoft.Terrain.Stamps
                 LoogaStampTextureSource.WeightNoiseTextureOf(clear, clear.Weight2Noise, true));
             _material.SetInteger(Weight2NoiseOperationId, (int)clear.Weight2Noise.Operation);
             StampFilterBinding.SetHeightFilter(_material, tile, clear.HeightFilter, true);
-            StampFilterBinding.SetSlopeFilter(_material, clear.SlopeFilter, _hasSteepness, clear.SlopeReach);
+            StampFilterBinding.SetSlopeFilter(_material, clear.SlopeFilter, _hasSteepness, details ? 0f : clear.SlopeReach);
             HeightStampEvaluator.SetWaterFilter(_target, tile, clear.WaterFilter, _waterFields);
             TerrainFieldMaps.SetFilters(_material, clear.FieldFilter, clear.FieldFilter2, _tileFields, _placementFields);
             clear.GetTextureFilterWeights(tile.Terrain.terrainData.terrainLayers, _textureWeights);

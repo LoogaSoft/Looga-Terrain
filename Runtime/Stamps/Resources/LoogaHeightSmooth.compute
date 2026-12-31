@@ -199,7 +199,7 @@ void ApplySmooth(uint3 id : SV_DispatchThreadID)
         return;
     }
     float result = _BlurredIn[apron];
-    if (IsFbmNoise(_HeightNoiseType))
+    if (_HeightNoiseType == LOOGA_NOISE_FBM)
     {
         result += TypedNoiseValue(_HeightNoiseType, input.worldNoiseUv, _HeightNoiseParams) / _RealHeight;
     }

@@ -20,6 +20,9 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private bool _clearDetails = true;
         [Tooltip("Multiplies the clear weight.")]
         [SerializeField, Min(0f)] private float _weight = 1f;
+        [Tooltip("Objects go from the whole soft edge of the clear, so they keep a margin while the details only get thinner " +
+                 "there. Off: objects go only where the clears reach their full weight.")]
+        [SerializeField] private bool _objectsOnWholeEdge;
 
         [Header("Falloff")]
         [SerializeField] private StampFalloff _falloff = new StampFalloff();
@@ -33,8 +36,8 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private StampWeightNoise _weight2Noise = new StampWeightNoise();
         [Tooltip("Slope of the ground in degrees: 0 = level, 90 = vertical.")]
         [SerializeField] private StampRangeFilter _slopeFilter = new StampRangeFilter();
-        [Tooltip("Distance in metres. The slope filter reads the steepest ground within it, so it also " +
-                 "takes the ground next to a steep face.")]
+        [Tooltip("Distance in metres, for objects only. The slope filter reads the steepest ground within it, so objects also " +
+                 "go from the ground next to a steep face. The details stay there, because they need no room for a trunk.")]
         [SerializeField, Min(0f)] private float _slopeReach;
         [Tooltip("Terrain height in metres above the terrain position.")]
         [SerializeField] private StampRangeFilter _heightFilter = new StampRangeFilter();
@@ -61,12 +64,16 @@ namespace LoogaSoft.Terrain.Stamps
         public bool ClearObjects => _clearObjects;
         public bool ClearDetails => _clearDetails;
         public float Weight => _weight;
+        /// <summary>True when objects go from the whole soft edge. One stamp then clears objects a little wider than details.
+        /// </summary>
+        public bool ObjectsOnWholeEdge => _objectsOnWholeEdge;
         /// <summary>The area of the stamp: the area of its biome (<see cref="LoogaBiome"/>) when it is under one.</summary>
         public StampFalloff Falloff => LoogaBiome.Of(this) is { } biome ? biome.Area : _falloff;
         public bool ClampFalloffTexture => _clampFalloffTexture;
         public StampWeightNoise WeightNoise => _weightNoise;
         public StampWeightNoise Weight2Noise => _weight2Noise;
         public StampRangeFilter SlopeFilter => _slopeFilter;
+        /// <summary>Distance in metres within which the slope filter reads the steepest ground, for objects only.</summary>
         public float SlopeReach => _slopeReach;
         public StampRangeFilter HeightFilter => _heightFilter;
         public StampWaterFilter WaterFilter => _waterFilter;
@@ -87,8 +94,16 @@ namespace LoogaSoft.Terrain.Stamps
             MarkChanged();
         }
 
+        /// <summary>Sets if objects go from the whole soft edge of the clear.</summary>
+        public void SetObjectsOnWholeEdge(bool wholeEdge)
+        {
+            _objectsOnWholeEdge = wholeEdge;
+            MarkChanged();
+        }
+
         /// <summary>
-        /// Sets the distance in metres within which the slope filter reads the steepest ground. 0 reads only the point.
+        /// Sets the distance in metres within which the slope filter reads the steepest ground, for objects only. 0 reads
+        /// only the point.
         /// </summary>
         public void SetSlopeReach(float reach)
         {

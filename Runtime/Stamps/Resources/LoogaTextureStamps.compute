@@ -53,7 +53,7 @@ void CopyEdge(uint3 id : SV_DispatchThreadID)
     _TileWeights[target] = _NeighborWeights[source];
 }
 
-// Alphamap output. Weights are divided by their sum. A texel without weight gets layer 0 at 0.25, like MicroVerse.
+// Alphamap output. Weights are divided by their sum. A texel without weight gets layer 0.
 Texture2D<float4> _LayerMap;
 Texture2D<float4> _WeightMap;
 RWTexture2D<float4> _Alphamap0;
@@ -77,7 +77,7 @@ void LayerChannels(uint2 texel, out float channels[MAXIMUM_ALPHAMAPS * 4])
     float total = weights.x + weights.y + weights.z + weights.w;
     if (total <= 0)
     {
-        weights = float4(0.25, 0, 0, 0);
+        weights = float4(1, 0, 0, 0);
     }
     else
     {

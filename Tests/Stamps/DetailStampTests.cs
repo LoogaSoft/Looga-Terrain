@@ -174,6 +174,43 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(kept[3, 5], Is.EqualTo(9), "Other layer");
         }
 
+        // The whole edge of a clear has no effect on the details.
+        [Test]
+        public void WholeEdgeOfAClearKeepsTheDetails()
+        {
+            AddDetailStamp(0, 1f);
+            LoogaClearStamp clear = AddClear(0.5f, true);
+            Assert.That(_world.EvaluatePlacements().TryGetDetailLayer(_terrain, 0, out byte[] expected), Is.True);
+            clear.SetObjectsOnWholeEdge(true);
+            Assert.That(_world.EvaluatePlacements().TryGetDetailLayer(_terrain, 0, out byte[] actual), Is.True);
+            Assert.That(actual, Is.EqualTo(expected));
+        }
+
+        // The slope reach of a clear takes objects next to a steep face, but it keeps the details there.
+        [Test]
+        public void SlopeReachOfAClearKeepsTheDetails()
+        {
+            const int resolution = 33;
+            float slope = Mathf.Tan(10f * Mathf.Deg2Rad) * 1000f / _data.size.y;
+            var heights = new float[resolution, resolution];
+            for (int z = 0; z < resolution; z++)
+            {
+                for (int x = 0; x < resolution; x++)
+                {
+                    heights[z, x] = slope * Mathf.Max(0f, (float)x / (resolution - 1) - 0.5f);
+                }
+            }
+            _data.SetHeights(0, 0, heights);
+            AddDetailStamp(0, 1f);
+            LoogaClearStamp clear = AddClear(1f, true);
+            clear.SlopeFilter.Set(true, new Vector2(7f, 90f), Vector2.zero, 1f);
+            Assert.That(_world.EvaluatePlacements().TryGetDetailLayer(_terrain, 0, out byte[] expected), Is.True);
+            Assert.That(expected, Has.Some.EqualTo(0).And.Some.EqualTo(255), "The clear takes only the slope");
+            clear.SetSlopeReach(100f);
+            Assert.That(_world.EvaluatePlacements().TryGetDetailLayer(_terrain, 0, out byte[] actual), Is.True);
+            Assert.That(actual, Is.EqualTo(expected));
+        }
+
         private DetailPrototype CreatePrototype()
         {
             return new DetailPrototype
@@ -194,13 +231,14 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             return stamp;
         }
 
-        private void AddClear(float weight, bool clearDetails)
+        private LoogaClearStamp AddClear(float weight, bool clearDetails)
         {
             var clear = new GameObject("Clear").AddComponent<LoogaClearStamp>();
             clear.transform.SetParent(_world.transform, false);
             clear.transform.localScale = new Vector3(1000f, 100f, 1000f);
             clear.Falloff.SetShape(FalloffShape.Global, Vector2.one, FalloffEasing.Linear);
             clear.SetClear(true, clearDetails, weight, false);
+            return clear;
         }
 
         private void AssertLayer(StampPlacements placements, int layer, int expected)

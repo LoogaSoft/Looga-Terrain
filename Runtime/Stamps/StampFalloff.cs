@@ -33,13 +33,19 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Cell noise. Only placement weight noise supports it.</summary>
         Worley = 3,
         /// <summary>Fractal sine-wave noise. Only placement weight noise supports it.</summary>
-        WormFbm = 4,
-        /// <summary>
-        /// Fbm with an exact integer hash. Use it for high frequencies far from the world origin, where Fbm shows
-        /// stripes and blocks. Placement weight noise, smooth stamp height noise, path embankment noise, water filter
-        /// noise and terrain field filter noise support it. Falloff noise does not.
-        /// </summary>
-        PreciseFbm = 5
+        WormFbm = 4
+    }
+
+    internal static class StampNoise
+    {
+        // Older versions saved a second Fbm type with this value.
+        private const StampNoiseType OldPreciseFbm = (StampNoiseType)5;
+
+        /// <summary>The noise type of a saved value.</summary>
+        internal static StampNoiseType TypeOf(StampNoiseType saved)
+        {
+            return saved == OldPreciseFbm ? StampNoiseType.Fbm : saved;
+        }
     }
 
     public enum StampNoiseSpace
@@ -136,7 +142,7 @@ namespace LoogaSoft.Terrain.Stamps
         public float WaterAreaRange => _waterAreaRange;
         public float WaterAreaBoost => _waterAreaBoost;
         public LoogaPaintedArea PaintedArea => _paintedArea;
-        public StampNoiseType NoiseType => _noiseType;
+        public StampNoiseType NoiseType => StampNoise.TypeOf(_noiseType);
         public StampNoiseSpace NoiseSpace => _noiseSpace;
         public float NoiseFrequency => _noiseFrequency;
         public float NoiseAmplitude => _noiseAmplitude;

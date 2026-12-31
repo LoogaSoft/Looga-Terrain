@@ -386,6 +386,18 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(_world.EvaluatePlacements().Get(stamp, 0).Count, Is.EqualTo(expected));
         }
 
+        // An object goes only where the clear weight reaches 1, or with the whole edge where the clear has any weight.
+        [TestCase(0.5f, false, false)]
+        [TestCase(0.5f, true, true)]
+        [TestCase(0f, true, false)]
+        public void WholeEdgeClearsObjectsAtAPartOfTheWeight(float weight, bool wholeEdge, bool cleared)
+        {
+            LoogaObjectStamp stamp = AddObjectStamp(1f, false);
+            LoogaClearStamp clear = AddClear(weight);
+            clear.SetObjectsOnWholeEdge(wholeEdge);
+            Assert.That(_world.EvaluatePlacements().Get(stamp, 0).Count, Is.EqualTo(cleared ? 0 : Candidates));
+        }
+
         // The west half of the tile is flat, the east half is a 10 deg ramp from x = 500 m. A clear with a steepness
         // filter from 7 deg removes the ramp candidates. With a reach of 100 m it also removes the flat candidates
         // within about 100 m of the ramp. The heightmap texel is 31 m and the candidate grid is 44 m, so the limits

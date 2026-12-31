@@ -35,7 +35,7 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private List<SplineWidths> _splineWidths = new List<SplineWidths>();
         [Tooltip("Shape between two width points.")]
         [SerializeField] private FalloffEasing _widthEasing = FalloffEasing.Linear;
-        [Tooltip("Noise added to the width. Input is the world position in units of 100 m.")]
+        [Tooltip("Noise added to the width. Input is the world position in units of 1000 m.")]
         [SerializeField] private StampNoiseSettings _widthNoise = new StampNoiseSettings();
 
         [Header("Height")]

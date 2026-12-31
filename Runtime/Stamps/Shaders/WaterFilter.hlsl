@@ -25,7 +25,7 @@ float WaterBand(int band, float value, float2 noiseUv)
 {
     float4 settings = _WaterBandSettings[band];
     int noiseType = (int)round(settings.z);
-    if (IsFbmNoise(noiseType))
+    if (noiseType == LOOGA_NOISE_FBM)
     {
         value += TypedNoiseValue(noiseType, noiseUv, _WaterBandNoises[band]);
     }

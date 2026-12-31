@@ -292,7 +292,7 @@ Shader "Hidden/Looga/SplineDistance"
                 float width = WidthAt(knot);
                 if (_WidthNoiseType != 0)
                 {
-                    width += abs(NoiseValue(position * 0.01, _WidthNoiseParams));
+                    width += abs(NoiseValue(position / 1000.0, _WidthNoiseParams));
                 }
                 float outside = max(0, sqrt(bestSquared) - width);
                 float signedDistance = parity ? -outside : outside;

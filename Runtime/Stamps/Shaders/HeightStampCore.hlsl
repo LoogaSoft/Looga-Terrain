@@ -167,7 +167,7 @@ float WaterBedHeight(float oldHeight, FalloffInput input)
         {
             float fraction = 1 - exp(distance * _WaterBedParams.y);
             float depth = maxDepth * fraction;
-            if (IsFbmNoise(_WaterBedNoiseType))
+            if (_WaterBedNoiseType == LOOGA_NOISE_FBM)
             {
                 depth += TypedNoiseValue(_WaterBedNoiseType, NoiseUv(tileUv), _WaterBedNoiseParams) * fraction;
             }
@@ -175,7 +175,7 @@ float WaterBedHeight(float oldHeight, FalloffInput input)
             {
                 // A smooth step from the drop-off start, so the slope has no crease at either end.
                 float start = _WaterBedDrop.y;
-                if (IsFbmNoise(_WaterBedDropNoiseType))
+                if (_WaterBedDropNoiseType == LOOGA_NOISE_FBM)
                 {
                     start += TypedNoiseValue(_WaterBedDropNoiseType, NoiseUv(tileUv), _WaterBedDropNoiseParams);
                 }
@@ -259,7 +259,7 @@ float PathHeight(float oldHeight, float2 tileUv)
     float edge = width + _PathSmoothness;
     float weight = 1 - saturate((distance - width) / max(0.001, edge - width));
     weight = EasePath(weight);
-    if (IsFbmNoise(_PathNoiseType))
+    if (_PathNoiseType == LOOGA_NOISE_FBM)
     {
         // The noise lowers the embankment most at weight 0.5 and not at all at weight 0 or 1.
         float strength = 1.0 - abs(weight - 0.5) * 2;

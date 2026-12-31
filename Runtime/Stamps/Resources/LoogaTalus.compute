@@ -247,7 +247,7 @@ void ApplyTalus(uint3 id : SV_DispatchThreadID)
         _Target[id.xy] = height;
         return;
     }
-    if (IsFbmNoise(_HeightNoiseType))
+    if (_HeightNoiseType == LOOGA_NOISE_FBM)
     {
         float noise = TypedNoiseValue(_HeightNoiseType, input.worldNoiseUv, _HeightNoiseParams) / _RealHeight;
         raise = max(0.0, raise + noise * saturate(raise / max(_ApronHeight, 1e-6)));

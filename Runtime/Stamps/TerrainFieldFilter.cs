@@ -125,8 +125,8 @@ namespace LoogaSoft.Terrain.Stamps
         [Tooltip("Width of the smooth edge below and above the range, in the unit of the field.")]
         [SerializeField] private Vector2 _smoothness;
         [SerializeField, Range(0f, 1f)] private float _weight = 1f;
-        [Tooltip("Noise added to the field value, in the unit of the field. It breaks up the edge of the range. Fbm and " +
-                 "Precise Fbm work here. Use Precise Fbm above about 10 cycles for each 1000 m.")]
+        [Tooltip("Noise added to the field value, in the unit of the field. It breaks up the edge of the range. Only Fbm " +
+                 "works here.")]
         [SerializeField] private StampNoiseSettings _noise = new StampNoiseSettings();
 
         public bool Enabled => _enabled;

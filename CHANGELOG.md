@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Changed: one noise for all stamps. Its hash is exact, so it has no stripes far from the world origin and is the same on each graphics card. Fbm
+  replaces Precise Fbm, which had the exact hash before. Noise edges and patches move once in old scenes.
+- Changed: the width noise of a spline path uses units of 1000 m like all other noises, not 100 m. Multiply an old frequency by 10.
+- Fixed: ground without any texture stamp gets the full weight of the first layer, not a quarter of it.
+- Removed: `LoogaRoadWidths` no longer looks for a clear stamp below a road. The path clear of the road does this work.
+- Changed: Slope Reach of the clear stamp works for objects only. The grass now stays up to the edge of steep ground.
+- Added: Objects On Whole Edge of the clear stamp. One stamp can clear objects a little wider than grass, for example on steep ground or along water, in
+  place of one clear for each.
 - Added: Other Areas of the spline area. An area also uses the outlines of other areas, so one stamp works in all of them, for example a plant
   that grows in two biomes. An edit of one outline updates only the ground near it.
 - Added: More Detail Layers of the detail stamp. One stamp paints any number of detail layers with the same coverage, in place of one stamp for each

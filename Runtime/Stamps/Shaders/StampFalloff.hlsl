@@ -132,7 +132,7 @@ float2 FalloffTextureUv(float2 stampUv)
 // copy of one step is the second copy of the step before it, so the mix has no edges.
 float4 SampleFalloffWithoutRepeat(float2 uv, float2 uvDx, float2 uvDy)
 {
-    float position = FractalNoise(uv * 0.5, true) * 8;
+    float position = FractalNoise(uv * 0.5) * 8;
     float index = floor(position);
     float4 first = _FalloffTexture.SampleGrad(looga_linear_repeat_sampler, uv + sin(float2(3, 7) * index), uvDx, uvDy);
     float4 second = _FalloffTexture.SampleGrad(looga_linear_repeat_sampler, uv + sin(float2(3, 7) * (index + 1)), uvDx,
@@ -265,14 +265,14 @@ float StampFalloff(FalloffInput input)
 }
 
 // Falloff of the Sink apply mode of height stamps. The edge noise is in metres. It moves the edge everywhere, in both
-// directions and once, so a radial edge moves by the noise value. The FBM and the precise FBM are supported.
+// directions and once, so a radial edge moves by the noise value.
 float SinkFalloff(FalloffInput input)
 {
     float falloff = 1;
     if (_FalloffShape != LOOGA_FALLOFF_GLOBAL)
     {
         float noise = 0;
-        if (IsFbmNoise(_NoiseType))
+        if (_NoiseType == LOOGA_NOISE_FBM)
         {
             float2 noiseUv = _NoiseSpace == LOOGA_NOISE_SPACE_STAMP ? input.stampUv : input.worldNoiseUv;
             noise = TypedNoiseValue(_NoiseType, noiseUv, _NoiseParams);
