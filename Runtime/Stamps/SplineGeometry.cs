@@ -48,6 +48,15 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
+        /// <summary>The rectangle around two rectangles. Null counts as nothing.</summary>
+        internal static Rect Union(Rect? a, Rect b)
+        {
+            if (!a.HasValue) return b;
+            Rect first = a.Value;
+            return Rect.MinMaxRect(Mathf.Min(first.xMin, b.xMin), Mathf.Min(first.yMin, b.yMin),
+                Mathf.Max(first.xMax, b.xMax), Mathf.Max(first.yMax, b.yMax));
+        }
+
         /// <summary>World XZ rectangle around all splines of a container, with the padding on each side.</summary>
         internal static Rect CullRect(SplineContainer container, float padding)
         {

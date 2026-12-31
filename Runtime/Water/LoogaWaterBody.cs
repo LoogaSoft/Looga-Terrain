@@ -1507,6 +1507,12 @@ namespace LoogaSoft.Terrain.Water
                 RebuildShore();
                 return;
             }
+            if (!_shore.HasSurface)
+            {
+                // The shore of the last script domain. Only a build gives it surface data again.
+                if (_mesh && VertexCount > 0 && _shore.CanChange(region, HighestWater())) RebuildShore();
+                return;
+            }
             float start = Time.realtimeSinceStartup;
             // Most settled areas, for example after a texture edit, do not change the ground under the water. The
             // currents, the shore waves and the flow of the joined rivers then stay. For the sea they took about 7 s.
@@ -1518,6 +1524,14 @@ namespace LoogaSoft.Terrain.Water
             ShoreMilliseconds = (Time.realtimeSinceStartup - start) * 1000f;
             ApplyShore();
             NewOutput();
+        }
+
+        private float HighestWater()
+        {
+            Bounds bounds = _mesh.bounds;
+            Matrix4x4 matrix = transform.localToWorldMatrix;
+            return matrix.MultiplyPoint3x4(bounds.center).y + Mathf.Abs(matrix.m10) * bounds.extents.x +
+                Mathf.Abs(matrix.m11) * bounds.extents.y + Mathf.Abs(matrix.m12) * bounds.extents.z;
         }
 
         /// <summary>

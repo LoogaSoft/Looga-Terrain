@@ -20,6 +20,8 @@ namespace LoogaSoft.Terrain.Roads.Editor
         {
             var pad = (LoogaRoadPad)target;
             serializedObject.Update();
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("_levelGround"), new GUIContent("Level Ground"));
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("_fade"), new GUIContent("Fade"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_easeKnots"), new GUIContent("Ease Knots"));
             serializedObject.ApplyModifiedProperties();
 

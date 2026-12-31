@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Added: Pad Stamp. One stamp makes level ground for any number of pads, for example building sites. Each child object with a closed spline is one
+  pad: the ground inside gets the height of the object and goes back to the old ground over the fade. Move, turn or reshape a pad through its
+  object, and duplicate it for a new pad. The Pad component (or a Road Pad) gives a pad its own fade, or keeps its ground as it is.
+  GameObject > Looga > Pads makes one object that shapes, paints and clears all of its pads.
+- Changed: a height edit takes less time. Only the objects whose placements changed are written again, and the new heights show before the
+  textures, which wait while a stamp is dragged. The water flow of the textures no longer stops the editor, and the pruning
+  of the objects takes much less time. Single height samples that two evaluations round differently no longer update a large area with
+  its roads, rocks and caves. Water far from the edit does no work.
+- Added: Child Outlines of the spline area. The area uses the splines of all child objects, so one texture, clear, object or height stamp works at
+  any number of places. A change of one outline updates only the ground near it.
+- Changed: the road tools find pads at any depth under the pad root and accept pads of a pad stamp. The road pad is a pad with road links.
 - Added: Rim settings of the water bed stamp (height, width, blend). They make level ground around each water body of its area, so one water bed
   shapes any number of terraced pools at different levels.
 - Changed: all stamps use one mapping, the exact position on the tile. Heights, texture layers, objects, details, clears, paths and distance fields

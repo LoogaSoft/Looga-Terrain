@@ -22,6 +22,8 @@ namespace LoogaSoft.Terrain.Stamps
         PlacementUnpack,
         DetailReadbackWait,
         InstanceSetWrite,
+        ObjectPruning,
+        PlacementHash,
         DetailConversion,
         DetailWrite
     }
@@ -40,7 +42,8 @@ namespace LoogaSoft.Terrain.Stamps
             "Height evaluation", "Field build", "Height compare (GPU wait)", "Height copy", "Height CPU sync",
             "Texture evaluation", "Alphamap write",
             "Placement tile", "Placement texture layers", "Placement readback wait", "Placement unpack",
-            "Detail readback wait", "Instance set write", "Detail conversion", "Detail SetDetailLayer"
+            "Detail readback wait", "Instance set write", "Object pruning", "Placement hash",
+            "Detail conversion", "Detail SetDetailLayer"
         };
 
         private static readonly ProfilerMarker[] Markers = CreateMarkers();

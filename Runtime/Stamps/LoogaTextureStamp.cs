@@ -95,6 +95,8 @@ namespace LoogaSoft.Terrain.Stamps
             return true;
         }
 
+        internal override bool ReachesRegion(Rect region) => Falloff.ReachesRegion(region);
+
         internal override Rect GetCullRect()
         {
             // A spline area limits the stamp to the area, a global stamp limits it

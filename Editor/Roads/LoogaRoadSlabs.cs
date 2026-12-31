@@ -562,13 +562,13 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 ? _network.PadRoot
                 : throw new MissingReferenceException("Pad root of the road network " + _network.name + ".");
             var pads = new List<Pad>();
-            foreach (Transform transform in group)
+            foreach (Transform transform in LoogaRoadPads.FindPads(group))
             {
                 if (!transform.gameObject.activeInHierarchy) continue;
                 var container = transform.GetComponent<SplineContainer>();
-                bool paved = transform.GetComponentsInChildren<LoogaTextureStamp>()
-                    .Any(stamp => _network.IsPavedLayer(stamp.Layer));
-                if (!container || !paved) continue;
+                bool paved = LoogaRoadPads.SurfaceStamps(transform)
+                    .Any(stamp => stamp.isActiveAndEnabled && _network.IsPavedLayer(stamp.Layer));
+                if (!paved) continue;
                 // The outline follows the rounded corners of the spline. The center is the mean of the knots, so the
                 // corner points do not move it.
                 Vector2[] points = LoogaRoadPads.SampleOutline(container);
@@ -2191,7 +2191,7 @@ namespace LoogaSoft.Terrain.Roads.Editor
         // CreatePad gave every pad stamp boost 11, range 11 and noise 3.3.
         private static void EndPadPavement(Pad pad)
         {
-            foreach (LoogaTextureStamp stamp in pad.Transform.GetComponentsInChildren<LoogaTextureStamp>(true))
+            foreach (LoogaTextureStamp stamp in LoogaRoadPads.SurfaceStamps(pad.Transform))
             {
                 Undo.RecordObject(stamp, "End pad pavement at the outline");
                 StampFalloff falloff = stamp.Falloff;

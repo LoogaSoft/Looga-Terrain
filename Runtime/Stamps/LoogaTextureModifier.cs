@@ -43,5 +43,17 @@ namespace LoogaSoft.Terrain.Stamps
 
         /// <summary>World XZ rectangle that decides which tiles get the modifier.</summary>
         internal abstract Rect GetCullRect();
+
+        /// <summary>
+        /// False when nothing of the modifier reaches a world XZ rectangle inside its culling rectangle, for example
+        /// between two outlines of its spline area.
+        /// </summary>
+        internal virtual bool ReachesRegion(Rect region) => true;
+
+        /// <summary>True when the modifier can change something in a world XZ rectangle.</summary>
+        internal bool Touches(Rect region)
+        {
+            return StampMapping.Touches(GetCullRect(), region) && ReachesRegion(region);
+        }
     }
 }

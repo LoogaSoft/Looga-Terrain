@@ -86,6 +86,8 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly Vector4[] WaterBandNoises = new Vector4[3];
         private static readonly int SnapshotId = Shader.PropertyToID("_Snapshot");
         private static readonly int SnapshotOffsetId = Shader.PropertyToID("_SnapshotOffset");
+        private static readonly int PadFieldId = Shader.PropertyToID("_PadField");
+        private static readonly int PadNoiseParamsId = Shader.PropertyToID("_PadNoiseParams");
         private static readonly int WaterBedFieldId = Shader.PropertyToID("_WaterBedField");
         private static readonly int WaterBedParamsId = Shader.PropertyToID("_WaterBedParams");
         private static readonly int WaterBedRimId = Shader.PropertyToID("_WaterBedRim");
@@ -166,6 +168,7 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly int _copySeamKernel;
         private readonly int _snapshotKernel;
         private readonly int _waterBedKernel;
+        private readonly int _padsKernel;
         private readonly ComputeTarget _computeTarget;
         private readonly SplineDistanceField _distanceField = new();
         private readonly WaterDistanceField _waterFields = new();
@@ -213,6 +216,7 @@ namespace LoogaSoft.Terrain.Stamps
             _changesKernel = _compute.FindKernel("CountChanges");
             _snapshotKernel = _compute.FindKernel("ApplySnapshotLimit");
             _waterBedKernel = _compute.FindKernel("ApplyWaterBed");
+            _padsKernel = _compute.FindKernel("ApplyPads");
             _computeTarget = new ComputeTarget(_compute);
         }
 
@@ -272,12 +276,12 @@ namespace LoogaSoft.Terrain.Stamps
         {
             var check = new ChangeCheck(tiles.Count);
             if (tiles.Count == 0) return check;
-            // For each tile: count, x min, y min, x max, y max of the changed samples. See CountChanges.
-            var values = new uint[tiles.Count * 5];
+            // For each tile: count, x min, y min, x max, y max of the changed samples, dense groups. See CountChanges.
+            var values = new uint[tiles.Count * ChangeCheck.Values];
             for (int i = 0; i < tiles.Count; i++)
             {
-                values[i * 5 + 1] = uint.MaxValue;
-                values[i * 5 + 2] = uint.MaxValue;
+                values[i * ChangeCheck.Values + 1] = uint.MaxValue;
+                values[i * ChangeCheck.Values + 2] = uint.MaxValue;
             }
             check.Buffer = new ComputeBuffer(values.Length, sizeof(uint));
             check.Buffer.SetData(values);
@@ -304,6 +308,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>A comparison of tile outputs with the terrain heightmaps that runs on the GPU.</summary>
         internal sealed class ChangeCheck : IDisposable
         {
+            internal const int Values = 6;
             internal ComputeBuffer Buffer;
             // The full tile for a tile with another heightmap size, else empty.
             internal readonly RectInt[] Resized;
@@ -336,7 +341,11 @@ namespace LoogaSoft.Terrain.Stamps
                 if (!IsDone) _request.WaitForCompletion();
             }
 
-            internal RectInt[] Read()
+            /// <param name="ignoreScattered">
+            /// True leaves out a tile that has only single changed samples. Two evaluations of the same stamps can round
+            /// some samples of a tile differently, for example between two parts of a spline that are equally near.
+            /// </param>
+            internal RectInt[] Read(bool ignoreScattered = false)
             {
                 var areas = new RectInt[Resized.Length];
                 if (Buffer != null && _values == null)
@@ -346,13 +355,13 @@ namespace LoogaSoft.Terrain.Stamps
                 uint[] values = _values;
                 for (int i = 0; i < areas.Length; i++)
                 {
-                    int first = i * 5;
+                    int first = i * Values;
                     if (Resized[i].width > 0)
                     {
                         areas[i] = Resized[i];
                         continue;
                     }
-                    if (values[first] == 0) continue;
+                    if (values[first] == 0 || ignoreScattered && values[first + 5] == 0) continue;
                     areas[i] = new RectInt((int)values[first + 1], (int)values[first + 2],
                         (int)(values[first + 3] - values[first + 1]) + 1, (int)(values[first + 4] - values[first + 2]) + 1);
                 }
@@ -671,7 +680,7 @@ namespace LoogaSoft.Terrain.Stamps
                     CopySnapshot(snapshot, heights);
                     continue;
                 }
-                if (!StampMapping.Touches(AreaOf(modifier), tileRect)) continue;
+                if (!StampMapping.Touches(AreaOf(modifier), tileRect) || !modifier.ReachesRegion(tileRect)) continue;
                 if (modifier is LoogaHeightStamp stamp)
                 {
                     Matrix4x4 tileToStamp = StampMapping.TileToStamp(tile, stamp.transform);
@@ -715,6 +724,17 @@ namespace LoogaSoft.Terrain.Stamps
                     _compute.SetInts(RectSizeId, size, size);
                     SetWaterBedParameters(_computeTarget, tile, bed);
                     Dispatch(_waterBedKernel, size, size);
+                }
+                else if (modifier is LoogaPadStamp pads && pads.Area)
+                {
+                    _computeTarget.Kernel = _padsKernel;
+                    _compute.SetTexture(_padsKernel, HeightsId, heights);
+                    _compute.SetInts(RectOffsetId, 0, 0);
+                    _compute.SetInts(RectSizeId, size, size);
+                    _computeTarget.SetTexture(PadFieldId, _distanceField.GetPads(tile, pads));
+                    _computeTarget.SetVector(PadNoiseParamsId, pads.NoiseParameters);
+                    _computeTarget.SetInt(FalloffEasingId, (int)pads.Easing);
+                    Dispatch(_padsKernel, size, size);
                 }
                 else
                 {

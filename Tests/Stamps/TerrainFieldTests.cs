@@ -1,5 +1,8 @@
+using System;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.Rendering;
+using Object = UnityEngine.Object;
 
 namespace LoogaSoft.Terrain.Stamps.Tests
 {
@@ -55,6 +58,61 @@ namespace LoogaSoft.Terrain.Stamps.Tests
 
             Assert.That(Read(fields.Relief, Middle), Is.EqualTo(bankHeight).Within(0.3f));
             Assert.That(Read(fields.Relief, Middle + 30), Is.EqualTo(0f).Within(0.01f));
+        }
+
+        // The flow map that is measured over several ticks is the same as the direct one. A height change drops it.
+        [Test]
+        public void FlowWithoutWaitEqualsTheDirectFlow()
+        {
+            var heights = new float[Size + 1, Size + 1];
+            for (int z = 0; z <= Size; z++)
+            {
+                for (int x = 0; x <= Size; x++)
+                {
+                    heights[z, x] = (20f + z * 0.1f + Mathf.Abs(x - Size / 2) * 0.5f) / TileHeight;
+                }
+            }
+            _data.SetHeights(0, 0, heights);
+            var tile = new StampTile(_tile.GetComponent<UnityEngine.Terrain>());
+            Func<UnityEngine.Terrain, RenderTexture> source = terrain => terrain.terrainData.heightmapTexture;
+
+            Assert.That(_maps.StartFlow(new[] { tile }, source), Is.False, "Missing map");
+            FinishFlow();
+            Assert.That(_maps.StartFlow(new[] { tile }, source), Is.True, "Stored map");
+            float[] stepped = ReadRow(_maps.Get(tile, source, true).Water);
+            _maps.ClearFlow();
+            Assert.That(ReadRow(_maps.Get(tile, source, true).Water), Is.EqualTo(stepped));
+            Assert.That(Mathf.Max(stepped), Is.GreaterThan(Mathf.Min(stepped) + 0.5f), "Water collects in the valley");
+
+            _maps.ClearFlow();
+            _maps.StartFlow(new[] { tile }, source);
+            _maps.InvalidateFlow(tile.WorldRect);
+            FinishFlow();
+            Assert.That(_maps.StartFlow(new[] { tile }, source), Is.False, "A map of the old ground is not stored");
+        }
+
+        private void FinishFlow()
+        {
+            AsyncGPUReadback.WaitAllRequests();
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            while (!_maps.StepFlow())
+            {
+                Assert.That(timer.Elapsed.TotalSeconds, Is.LessThan(10.0), "The flow job ends");
+            }
+        }
+
+        private static float[] ReadRow(Texture map)
+        {
+            RenderTexture copy = RenderTexture.GetTemporary(map.width, map.height, 0, RenderTextureFormat.ARGBFloat,
+                RenderTextureReadWrite.Linear);
+            Graphics.Blit(map, copy);
+            var row = new float[map.width];
+            for (int x = 0; x < row.Length; x++)
+            {
+                row[x] = Read(copy, x);
+            }
+            RenderTexture.ReleaseTemporary(copy);
+            return row;
         }
 
         private static float Read(RenderTexture map, int x)

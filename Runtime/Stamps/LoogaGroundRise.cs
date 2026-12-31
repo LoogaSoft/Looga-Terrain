@@ -121,6 +121,9 @@ namespace LoogaSoft.Terrain.Stamps
 
         public override bool IsReady => _ready;
 
+        /// <summary>Grows with each change of the rise.</summary>
+        internal int MapVersion { get; private set; }
+
         /// <summary>The rise at a world XZ point in metres. Zero before the first build.</summary>
         internal float RiseAt(float x, float z) => _ready ? _map.Sample(x, z) : 0f;
 
@@ -647,7 +650,9 @@ namespace LoogaSoft.Terrain.Stamps
             // The sources changed while the worker ran. The next build has all of them.
             if (_queued) return;
             bool first = !_ready;
+            int riseBefore = _world ? _world.RiseVersion() : 0;
             _map.Take(task.Result);
+            MapVersion++;
             Upload(task.Result);
             bool grown = GrowArea();
             _ready = true;
@@ -656,7 +661,7 @@ namespace LoogaSoft.Terrain.Stamps
             Rect? changed = NoteApplied();
             if (_missed.HasValue) changed = changed.HasValue ? Union(changed.Value, _missed.Value) : _missed;
             _missed = null;
-            if (_world && task.Result.Region.HasValue) _world.RewritePlacements();
+            if (_world && task.Result.Region.HasValue) _world.RewritePlacements(task.Result.Region.Value, riseBefore);
             // A new area updates as a whole. The stamp becomes active with its first build.
             if (!changed.HasValue || grown) return;
             if (!first)

@@ -1228,7 +1228,9 @@ namespace LoogaSoft.Terrain.Stamps
                 RectInt[] areas;
                 try
                 {
-                    areas = pending.Check.Read();
+                    // The area of the edit is already copied. Scattered samples far from it are rounding, and their bounds
+                    // covered most of a tile, so roads, rocks and caves there were built again for no change.
+                    areas = pending.Check.Read(true);
                 }
                 finally
                 {
@@ -2044,6 +2046,43 @@ namespace LoogaSoft.Terrain.Stamps
         {
             if (StoredPlacements != null) WritePlacements(StoredPlacements);
         }
+
+        /// <summary>
+        /// Writes the stored placements in a region again after the ground under them rose there. The entries of the other
+        /// stamps stay.
+        /// </summary>
+        /// <param name="riseBefore">The <see cref="RiseVersion"/> before the change.</param>
+        internal void RewritePlacements(Rect region, int riseBefore)
+        {
+            if (StoredPlacements == null) return;
+            if (_writtenRise != riseBefore)
+            {
+                WritePlacements(StoredPlacements);
+                return;
+            }
+            foreach (LoogaObjectStamp stamp in StoredPlacements.Stamps)
+            {
+                if (stamp && StoredPlacements.HasPlacementIn(stamp, region)) _writtenPlacements.Remove(stamp);
+            }
+            _writtenRise = RiseVersion();
+            WritePlacements(StoredPlacements);
+        }
+
+        /// <summary>A number that changes when the ground rise of any stamp changes.</summary>
+        internal int RiseVersion()
+        {
+            var version = new HashCode();
+#if UNITY_EDITOR
+            GetComponentsInChildren(false, _rises);
+            foreach (LoogaGroundRise rise in _rises)
+            {
+                if (!rise.isActiveAndEnabled || !rise.IsReady) continue;
+                version.Add(RuntimeHelpers.GetHashCode(rise));
+                version.Add(rise.MapVersion);
+            }
+#endif
+            return version.ToHashCode();
+        }
         #endregion
 
         // A neighbourhood stamp reads the heights of the neighbour tiles, so it splits the stack into segments. After a
@@ -2505,7 +2544,7 @@ namespace LoogaSoft.Terrain.Stamps
             foreach (LoogaTextureModifier modifier in modifiers)
             {
                 needed |= modifier is LoogaTextureStamp { ReadsPlacementFields: true } &&
-                    StampMapping.Touches(modifier.GetCullRect(), tile.WorldRect);
+                    modifier.Touches(tile.WorldRect);
             }
             if (!needed) return null;
             sources ??= CreateFieldSources(new List<StampTile>());
@@ -2621,15 +2660,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             var relayered = new List<UnityEngine.Terrain>();
             SyncTerrainLayers(relayered);
-            float margin = 0f;
-            foreach (UnityEngine.Terrain terrain in OwnedTerrains)
-            {
-                if (!terrain || !terrain.terrainData) continue;
-                margin = Mathf.Max(margin,
-                    2f * terrain.terrainData.size.x / TextureStampEvaluator.ControlResolution(terrain));
-            }
-            Rect region = Rect.MinMaxRect(worldRegion.xMin - margin, worldRegion.yMin - margin,
-                worldRegion.xMax + margin, worldRegion.yMax + margin);
+            Rect region = GrowByTexels(worldRegion);
             if (relayered.Exists(terrain => !Covers(region, terrain)) || !HasTextureLayers(region))
             {
                 RebuildTextures();
@@ -2649,6 +2680,37 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>
+        /// Measures the water flow that <see cref="UpdateTextureRegion"/> needs without a wait for the GPU or the flow jobs.
+        /// Call it in each editor tick until it returns true, then update the region.
+        /// </summary>
+        public bool PrepareTextureRegion(Rect worldRegion)
+        {
+            CreateTextureEvaluator();
+            if (!_fieldMaps.StepFlow()) return false;
+            var modifiers = new List<LoogaTextureModifier>();
+            GetTextureModifiers(modifiers);
+            List<StampTile> tiles = GetTiles(GrowByTexels(worldRegion))
+                .FindAll(tile => TextureStampEvaluator.ReadsFlow(tile, modifiers));
+            if (tiles.Count == 0) return true;
+            using HeightSampling heights = CreateHeightSampling(tiles);
+            return _fieldMaps.StartFlow(tiles, heights.Get);
+        }
+
+        // The region with a border of two texels of the widest control map.
+        private Rect GrowByTexels(Rect worldRegion)
+        {
+            float margin = 0f;
+            foreach (UnityEngine.Terrain terrain in OwnedTerrains)
+            {
+                if (!terrain || !terrain.terrainData) continue;
+                margin = Mathf.Max(margin,
+                    2f * terrain.terrainData.size.x / TextureStampEvaluator.ControlResolution(terrain));
+            }
+            return Rect.MinMaxRect(worldRegion.xMin - margin, worldRegion.yMin - margin, worldRegion.xMax + margin,
+                worldRegion.yMax + margin);
+        }
+
+        /// <summary>
         /// True when a texture modifier that reads heights (slope or height filter) covers a terrain that the world XZ
         /// rectangle touches. Height changes there must update the textures too.
         /// </summary>
@@ -2660,10 +2722,9 @@ namespace LoogaSoft.Terrain.Stamps
             foreach (LoogaTextureModifier modifier in modifiers)
             {
                 if (modifier is not LoogaTextureStamp { NeedsHeights: true }) continue;
-                Rect cull = modifier.GetCullRect();
                 foreach (StampTile tile in tiles)
                 {
-                    if (StampMapping.Touches(cull, tile.WorldRect)) return true;
+                    if (modifier.Touches(tile.WorldRect)) return true;
                 }
             }
             return false;
@@ -3577,10 +3638,10 @@ namespace LoogaSoft.Terrain.Stamps
                 needsLayers |= modifier is LoogaObjectStamp { TextureFilterEnabled: true } or
                     LoogaDetailStamp { TextureFilterEnabled: true } or LoogaClearStamp { TextureFilterEnabled: true };
                 needsPlacementFields |= fieldSources != null && ReadsPlacementFields(modifier) &&
-                    StampMapping.Touches(modifier.GetCullRect(), tile.WorldRect);
+                    modifier.Touches(tile.WorldRect);
                 float reach = TerrainFieldReachOf(modifier);
                 bool readsSlope = ReadsSlope(modifier);
-                if (reach <= 0f && !readsSlope || !StampMapping.Touches(modifier.GetCullRect(), tile.WorldRect)) continue;
+                if (reach <= 0f && !readsSlope || !modifier.Touches(tile.WorldRect)) continue;
                 needsSteepness |= readsSlope;
                 if (reach <= 0f) continue;
                 needsFields = true;
@@ -3654,18 +3715,28 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         // Writes the entries of some stamps of the placements. Entries of owners that the placements do not contain are
-        // removed.
+        // removed. An entry stays when its placements and everything else that it depends on are the same as at its last
+        // write: a conversion of all placements took 1.9 s for each edit (565,000 objects).
         private void WritePlacementEntries(StampPlacements placements, IEnumerable<LoogaObjectStamp> stamps)
         {
             using StampSections.Scope section = StampSections.Measure(StampSection.InstanceSetWrite);
             InstanceSet set = AcquirePlacementSet();
             Matrix4x4 worldToSet = set.transform.worldToLocalMatrix;
-            GetComponentsInChildren(false, _rises);
+            int rise = RiseVersion();
+            if (_writtenSet != set || set.Revision != _writtenSetRevision || !worldToSet.Equals(_writtenMatrix) ||
+                rise != _writtenRise)
+            {
+                _writtenPlacements.Clear();
+            }
+            // An exception in the write leaves no valid state.
+            _writtenSet = null;
             // The lists are reused for each stamp: SetEntry copies the placements, and the other calls only read them.
             Dictionary<GameObject, List<InstanceSet.Placement>> byPrefab = _placementsByPrefab;
             foreach (LoogaObjectStamp stamp in stamps)
             {
                 if (!stamp || !placements.Contains(stamp)) continue;
+                Dictionary<GameObject, ulong> hashes = HashPlacements(placements, stamp);
+                _writtenPlacements.TryGetValue(stamp, out Dictionary<GameObject, ulong> writtenHashes);
                 byPrefab.Clear();
                 int usedLists = 0;
                 for (int p = 0; p < stamp.Prototypes.Count; p++)
@@ -3675,6 +3746,8 @@ namespace LoogaSoft.Terrain.Stamps
                     if (!placements.Any(stamp, p)) continue;
                     GameObject prefab = stamp.Prototypes[p].Prefab;
                     if (!prefab) continue;
+                    if (writtenHashes != null && writtenHashes.TryGetValue(prefab, out ulong hash) &&
+                        hash == hashes[prefab]) continue;
                     if (!byPrefab.TryGetValue(prefab, out List<InstanceSet.Placement> list))
                     {
                         if (usedLists == _placementLists.Count) _placementLists.Add(new List<InstanceSet.Placement>());
@@ -3695,10 +3768,11 @@ namespace LoogaSoft.Terrain.Stamps
                     }
                     WriteEffectors(set, stamp, pair.Key, pair.Value);
                 }
-                set.RemoveOtherPrototypes(stamp, byPrefab.Keys);
+                set.RemoveOtherPrototypes(stamp, hashes.Keys);
+                _writtenPlacements[stamp] = hashes;
             }
             byPrefab.Clear();
-            List<UnityEngine.Object> owners = _placementOwners;
+            HashSet<UnityEngine.Object> owners = _placementOwners;
             owners.Clear();
             foreach (LoogaObjectStamp stamp in placements.Stamps)
             {
@@ -3708,7 +3782,31 @@ namespace LoogaSoft.Terrain.Stamps
                 }
             }
             set.RemoveOtherOwners(owners);
+            foreach (LoogaObjectStamp stamp in new List<LoogaObjectStamp>(_writtenPlacements.Keys))
+            {
+                if (!owners.Contains(stamp)) _writtenPlacements.Remove(stamp);
+            }
             owners.Clear();
+            _writtenSet = set;
+            _writtenSetRevision = set.Revision;
+            _writtenMatrix = worldToSet;
+            _writtenRise = rise;
+        }
+
+        // For each prefab of a stamp, a hash of its placements and of the stamp settings.
+        private static Dictionary<GameObject, ulong> HashPlacements(StampPlacements placements, LoogaObjectStamp stamp)
+        {
+            using StampSections.Scope section = StampSections.Measure(StampSection.PlacementHash);
+            var hashes = new Dictionary<GameObject, ulong>();
+            for (int p = 0; p < stamp.Prototypes.Count; p++)
+            {
+                if (!placements.Any(stamp, p)) continue;
+                GameObject prefab = stamp.Prototypes[p].Prefab;
+                if (!prefab) continue;
+                if (!hashes.TryGetValue(prefab, out ulong hash)) hash = (uint)stamp.Revision;
+                hashes[prefab] = hash + placements.Hash(stamp, p);
+            }
+            return hashes;
         }
 
         /// <summary>
@@ -3719,6 +3817,8 @@ namespace LoogaSoft.Terrain.Stamps
         {
             if (!stamp || StoredPlacements == null || !StoredPlacements.Contains(stamp)) return;
 
+            // The effector is no part of the hashes.
+            _writtenPlacements.Remove(stamp);
             _rewriteStamps[0] = stamp;
             WritePlacementEntries(StoredPlacements, _rewriteStamps);
             _rewriteStamps[0] = null;
@@ -3748,7 +3848,14 @@ namespace LoogaSoft.Terrain.Stamps
         // Reused by WritePlacementEntries, so a placement write makes no new lists after the first.
         private readonly Dictionary<GameObject, List<InstanceSet.Placement>> _placementsByPrefab = new();
         private readonly List<List<InstanceSet.Placement>> _placementLists = new();
-        private readonly List<UnityEngine.Object> _placementOwners = new();
+        private readonly HashSet<UnityEngine.Object> _placementOwners = new();
+        // The state of the last placement write: the hash of each entry (HashPlacements), the instance set and the ground
+        // rise. An entry is current while they stay the same.
+        private readonly Dictionary<LoogaObjectStamp, Dictionary<GameObject, ulong>> _writtenPlacements = new();
+        [NonSerialized] private InstanceSet _writtenSet;
+        [NonSerialized] private int _writtenSetRevision;
+        [NonSerialized] private Matrix4x4 _writtenMatrix;
+        [NonSerialized] private int _writtenRise;
         // List.Sort with a Comparison wraps it in a new comparer for each call. Both sorts use Array.Sort with a comparer.
         private static readonly IComparer<InstanceSet.Placement> PlacementOrder =
             Comparer<InstanceSet.Placement>.Create(StampPlacements.Compare);
@@ -4263,7 +4370,10 @@ namespace LoogaSoft.Terrain.Stamps
             }
             if (!same)
             {
-                _pruned = StampPruning.Prune(_pruning, pruning => _stamps[pruning]);
+                using (StampSections.Measure(StampSection.ObjectPruning))
+                {
+                    _pruned = StampPruning.Prune(_pruning, pruning => _stamps[pruning]);
+                }
                 _prunedFrom.Clear();
                 foreach (LoogaObjectStamp pruning in _pruning)
                 {
@@ -4347,25 +4457,27 @@ namespace LoogaSoft.Terrain.Stamps
         {
             foreach (LoogaObjectStamp stamp in stamps)
             {
-                _pruned = null;
                 if (!evaluated._stamps.TryGetValue(stamp,
                         out Dictionary<UnityEngine.Terrain, List<Placement>[]> evaluatedTerrains))
                 {
-                    _stamps.Remove(stamp);
+                    if (_stamps.Remove(stamp)) _pruned = null;
                     continue;
                 }
                 if (!_stamps.TryGetValue(stamp, out Dictionary<UnityEngine.Terrain, List<Placement>[]> stored))
                 {
                     stored = new Dictionary<UnityEngine.Terrain, List<Placement>[]>();
                     _stamps.Add(stamp, stored);
+                    _pruned = null;
                 }
                 foreach (UnityEngine.Terrain terrain in terrains)
                 {
-                    stored.Remove(terrain);
-                }
-                foreach (KeyValuePair<UnityEngine.Terrain, List<Placement>[]> pair in evaluatedTerrains)
-                {
-                    stored[pair.Key] = pair.Value;
+                    stored.TryGetValue(terrain, out List<Placement>[] before);
+                    evaluatedTerrains.TryGetValue(terrain, out List<Placement>[] after);
+                    // The old lists stay when the placements are the same, so the pruning result stays too.
+                    if (Same(before, after)) continue;
+                    if (after == null) stored.Remove(terrain);
+                    else stored[terrain] = after;
+                    if (stamp && stamp.Prunes) _pruned = null;
                 }
             }
             RejectedCandidates += evaluated.RejectedCandidates;
@@ -4380,6 +4492,82 @@ namespace LoogaSoft.Terrain.Stamps
             }
             // Layers that no stamp paints now stay in the list, so the next write clears their old details.
             _detailLayers.UnionWith(evaluated._detailLayers);
+        }
+
+        /// <summary>True when the stamp has a placement in a world XZ rectangle.</summary>
+        internal bool HasPlacementIn(LoogaObjectStamp stamp, Rect region)
+        {
+            if (!TryView(stamp, out Dictionary<UnityEngine.Terrain, List<Placement>[]> terrains)) return false;
+            foreach (List<Placement>[] lists in terrains.Values)
+            {
+                foreach (List<Placement> list in lists)
+                {
+                    foreach (Placement placement in list)
+                    {
+                        if (placement.Position.x >= region.xMin && placement.Position.x <= region.xMax &&
+                            placement.Position.z >= region.yMin && placement.Position.z <= region.yMax) return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// A hash of the placements of one stamp and prototype index. The order of the placements does not change it.
+        /// </summary>
+        internal ulong Hash(LoogaObjectStamp stamp, int prototype)
+        {
+            ulong sum = 0;
+            if (!TryView(stamp, out Dictionary<UnityEngine.Terrain, List<Placement>[]> terrains)) return sum;
+            foreach (List<Placement>[] lists in terrains.Values)
+            {
+                if (prototype >= lists.Length) continue;
+                List<Placement> placements = lists[prototype];
+                for (int index = 0; index < placements.Count; index++)
+                {
+                    sum += Hash(placements[index]);
+                }
+            }
+            return sum;
+        }
+
+        // Compares the placements of each prototype. A missing list is empty. The GPU gives the placements in any order.
+        private static bool Same(List<Placement>[] a, List<Placement>[] b)
+        {
+            int count = Math.Max(a?.Length ?? 0, b?.Length ?? 0);
+            for (int index = 0; index < count; index++)
+            {
+                List<Placement> first = a != null && index < a.Length ? a[index] : null;
+                List<Placement> second = b != null && index < b.Length ? b[index] : null;
+                int length = first?.Count ?? 0;
+                if (length != (second?.Count ?? 0)) return false;
+                if (length == 0) continue;
+                ulong sum = 0;
+                for (int item = 0; item < length; item++)
+                {
+                    sum += Hash(first[item]) - Hash(second[item]);
+                }
+                if (sum != 0) return false;
+            }
+            return true;
+        }
+
+        private static ulong Hash(in Placement placement)
+        {
+            ulong hash = 14695981039346656037UL;
+            Mix(ref hash, placement.Position.x, placement.Position.y);
+            Mix(ref hash, placement.Position.z, placement.Rotation.x);
+            Mix(ref hash, placement.Rotation.y, placement.Rotation.z);
+            Mix(ref hash, placement.Rotation.w, placement.Scale.x);
+            Mix(ref hash, placement.Scale.y, placement.Scale.z);
+            return hash;
+        }
+
+        private static void Mix(ref ulong hash, float a, float b)
+        {
+            hash ^= (uint)BitConverter.SingleToInt32Bits(a) | (ulong)(uint)BitConverter.SingleToInt32Bits(b) << 32;
+            hash *= 0xff51afd7ed558ccdUL;
+            hash ^= hash >> 32;
         }
 
         /// <summary>Removes the results of all stamps on some terrains.</summary>

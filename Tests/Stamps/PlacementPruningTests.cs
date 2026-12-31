@@ -119,6 +119,41 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(sources.Get(_stamp, _a)[0].Count, Is.EqualTo(1), "the stored large one stays");
         }
 
+        // A row of 4,000 random placements against the rule itself: visited from the largest step down, a placement stays
+        // when no kept one is nearer than the sum of their radii.
+        [Test]
+        public void ManyPlacementsFollowTheRule()
+        {
+            _stamp.SetPruning(PlacementPruning.Crown, 1f);
+            var random = new System.Random(7);
+            var placements = new StampPlacements();
+            for (int i = 0; i < 4000; i++)
+            {
+                var position = new Vector3((float)random.NextDouble() * 400f - 200f, 0f,
+                    (float)random.NextDouble() * 400f - 200f);
+                placements.Add(_stamp, i % 2 == 0 ? _a : _b, i % 3 == 0 ? 0 : 1, position, Quaternion.identity,
+                    Vector3.one * (0.5f + (float)random.NextDouble()));
+            }
+            List<(Vector3 Position, float Radius)> kept = Discs(placements.Get(_stamp, 0), 4f);
+            kept.AddRange(Discs(placements.Get(_stamp, 1), 1f));
+            List<(Vector3 Position, float Radius)> all = Discs(placements.RawLists(_stamp).SelectMany(pair => pair.Value[0]), 4f);
+            all.AddRange(Discs(placements.RawLists(_stamp).SelectMany(pair => pair.Value[1]), 1f));
+            Assert.That(kept.Count, Is.InRange(500, 3500));
+            foreach ((Vector3 position, float radius) in all)
+            {
+                bool isKept = kept.Contains((position, radius));
+                bool near = kept.Any(other => other.Position != position &&
+                    Vector3.Distance(other.Position, position) < (other.Radius + radius) * 0.9999f);
+                Assert.That(near, Is.EqualTo(!isKept), "Placement at " + position);
+            }
+        }
+
+        private static List<(Vector3 Position, float Radius)> Discs(IEnumerable<StampPlacements.Placement> placements,
+            float radius)
+        {
+            return placements.Select(placement => (placement.Position, placement.Scale.x * radius)).ToList();
+        }
+
         [Test]
         public void EarlierStampWinsOverALaterLargerPlacement()
         {

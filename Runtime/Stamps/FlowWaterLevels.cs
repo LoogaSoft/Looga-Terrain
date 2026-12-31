@@ -97,7 +97,8 @@ namespace LoogaSoft.Terrain.Stamps
         internal unsafe JobHandle Fill(NativeArray<float> levels, int size, Vector2 origin, float cell)
         {
             var grid = new Rect(origin.x - cell, origin.y - cell, (size + 1) * cell, (size + 1) * cell);
-            var surfaces = new NativeArray<SurfaceGeometry>(Mathf.Max(1, _surfaces.Count), Allocator.TempJob);
+            // Not TempJob: the job can run for more than four frames.
+            var surfaces = new NativeArray<SurfaceGeometry>(Mathf.Max(1, _surfaces.Count), Allocator.Persistent);
             int count = 0;
             foreach (Surface surface in _surfaces.Values)
             {

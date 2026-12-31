@@ -24,6 +24,7 @@ namespace LoogaSoft.Terrain.Stamps
         private const int CopyPathPass = 1;
         private const int CopyAreaPass = 2;
         private const int BandPass = 3;
+        private const int CopyPadsPass = 4;
         private const int BandOuterSpline = 0;
         private const int BandInnerSpline = 1;
 
@@ -47,6 +48,8 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int SquareEndsId = Shader.PropertyToID("_SquareEnds");
         private static readonly int LastCurveId = Shader.PropertyToID("_LastCurve");
         private static readonly int BandOuterId = Shader.PropertyToID("_BandOuter");
+        private static readonly int PadFadeId = Shader.PropertyToID("_PadFade");
+        private static readonly int PadLevelId = Shader.PropertyToID("_PadLevel");
         // Segments of one chunk. Must agree with CHUNK_SEGMENTS in LoogaSplineDistance.shader.
         private const int ChunkSegments = 32;
         // Margin of the chunk boxes: the GPU curve points can differ from the CPU points by rounding.
@@ -60,6 +63,7 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly List<int> _curveIndices = new();
         private readonly List<Vector4> _chunkBoxes = new();
         private readonly List<Vector2> _widths = new();
+        private readonly List<SplineContainer> _outlines = new();
         private RenderTexture _front;
         private RenderTexture _back;
         private GraphicsBuffer _curveBuffer;
@@ -159,6 +163,44 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
+        /// <summary>
+        /// Cached field of the pads of a pad stamp for one tile: x = smallest distance outside a pad as a part of its
+        /// fade (0 or less inside a pad, 1 or more past the fade), y = pad height.
+        /// </summary>
+        internal Texture GetPads(in StampTile tile, LoogaPadStamp stamp)
+        {
+            if (_cache.TryGet(stamp, tile, out RenderTexture cached)) return cached;
+            using (StampSections.Measure(StampSection.FieldBuild))
+            {
+                RenderTexture field = BuildPads(tile, stamp);
+                return Store(stamp, tile, field, GraphicsFormat.R32G32_SFloat, CopyPadsPass);
+            }
+        }
+
+        private RenderTexture BuildPads(in StampTile tile, LoogaPadStamp stamp)
+        {
+            LoogaSplineArea area = stamp.Area;
+            Begin(tile, area.Resolution);
+            // The field has pad heights a little past the fade, so its bilinear samples at the end of the fade are right.
+            float margin = 2f * Mathf.Max(tile.Size.x, tile.Size.z) / Mathf.Max(1, area.Resolution - 1);
+            area.GetOutlines(_outlines);
+            foreach (SplineContainer outline in _outlines)
+            {
+                if (!LoogaPadStamp.Levels(outline)) continue;
+                float fade = Mathf.Max(0.01f, stamp.FadeOf(outline));
+                _material.SetFloat(PadFadeId, fade);
+                _material.SetFloat(PadLevelId, outline.transform.position.y);
+                Matrix4x4 localToWorld = outline.transform.localToWorldMatrix;
+                foreach (Spline spline in outline.Splines)
+                {
+                    if (!spline.Closed) continue;
+                    AddSpline(spline, localToWorld, AreaSegments, 0.5f * (fade + margin), true, null,
+                        FalloffEasing.Linear, null);
+                }
+            }
+            return _front;
+        }
+
         // The build textures hold one field, so the outer edge goes to a copy before the inner edge builds.
         private RenderTexture BuildBand(in StampTile tile, LoogaSplineArea area)
         {
@@ -211,18 +253,20 @@ namespace LoogaSoft.Terrain.Stamps
             Begin(tile, area.Resolution);
             _material.SetFloat(OverlapBlendId, 0f);
             _material.SetInteger(SquareEndsId, 0);
-            SplineContainer container = area.Spline;
-            if (!container) return _front;
-            Matrix4x4 localToWorld = container.transform.localToWorldMatrix;
-            IReadOnlyList<Spline> splines = container.Splines;
-            for (int i = 0; i < splines.Count; i++)
+            area.GetOutlines(_outlines);
+            foreach (SplineContainer container in _outlines)
             {
-                if (onlySpline >= 0 && i != onlySpline) continue;
+                Matrix4x4 localToWorld = container.transform.localToWorldMatrix;
+                IReadOnlyList<Spline> splines = container.Splines;
+                for (int i = 0; i < splines.Count; i++)
+                {
+                    if (onlySpline >= 0 && i != onlySpline) continue;
 
-                // A closed spline has an inside. An open spline has only the distance to its line.
-                bool areaMode = splines[i].Closed && !area.ClosedAsPath;
-                AddSpline(splines[i], localToWorld, AreaSegments, area.MaxDistance, areaMode, null,
-                    FalloffEasing.Linear, null);
+                    // A closed spline has an inside. An open spline has only the distance to its line.
+                    bool areaMode = splines[i].Closed && !area.ClosedAsPath;
+                    AddSpline(splines[i], localToWorld, AreaSegments, area.MaxDistance, areaMode, null,
+                        FalloffEasing.Linear, null);
+                }
             }
             return _front;
         }
@@ -257,6 +301,7 @@ namespace LoogaSoft.Terrain.Stamps
             ClearToNotFound(_front);
             ClearToNotFound(_back);
             _tileRect = tile.WorldRect;
+            _material.SetFloat(PadFadeId, 0f);
             _material.SetVector(FieldSizeId, new Vector4(resolution, resolution, tile.Size.x, tile.Size.z));
             _material.SetMatrix(TileToWorldId, tile.Terrain.transform.localToWorldMatrix);
         }

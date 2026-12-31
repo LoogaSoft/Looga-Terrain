@@ -170,21 +170,25 @@ namespace LoogaSoft.Terrain.Stamps
             int outlines = 0;
             foreach (LoogaSplineArea area in areas)
             {
-                if (!area || !area.isActiveAndEnabled || !area.Spline) continue;
-                // An index loop: a foreach over the IReadOnlyList allocates its enumerator.
-                IReadOnlyList<Spline> splines = area.Spline.Splines;
-                for (int index = 0; index < splines.Count; index++)
+                if (!area || !area.isActiveAndEnabled) continue;
+                area.GetOutlines(Containers);
+                foreach (SplineContainer container in Containers)
                 {
-                    Spline spline = splines[index];
-                    if (!spline.Closed || spline.Count < 3) continue;
-                    SplineGeometry.GetWorldCurves(spline, area.Spline.transform.localToWorldMatrix, Curves);
-                    for (int curve = 0; curve < Curves.Count; curve++)
+                    // An index loop: a foreach over the IReadOnlyList allocates its enumerator.
+                    IReadOnlyList<Spline> splines = container.Splines;
+                    for (int index = 0; index < splines.Count; index++)
                     {
-                        WorldCurve value = Curves[curve];
-                        key.Append(ref value);
+                        Spline spline = splines[index];
+                        if (!spline.Closed || spline.Count < 3) continue;
+                        SplineGeometry.GetWorldCurves(spline, container.transform.localToWorldMatrix, Curves);
+                        for (int curve = 0; curve < Curves.Count; curve++)
+                        {
+                            WorldCurve value = Curves[curve];
+                            key.Append(ref value);
+                        }
+                        key.Append(Curves.Count);
+                        outlines++;
                     }
-                    key.Append(Curves.Count);
-                    outlines++;
                 }
             }
             return outlines;
@@ -192,6 +196,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         // The curves of one spline (editor main thread).
         private static readonly List<WorldCurve> Curves = new();
+        private static readonly List<SplineContainer> Containers = new();
 
         // The outlines of the areas as closed polylines.
         private static Vector2[][] Lines(List<LoogaSplineArea> areas)
@@ -200,20 +205,24 @@ namespace LoogaSoft.Terrain.Stamps
             List<WorldCurve> curves = Curves;
             foreach (LoogaSplineArea area in areas)
             {
-                if (!area || !area.isActiveAndEnabled || !area.Spline) continue;
-                foreach (Spline spline in area.Spline.Splines)
+                if (!area || !area.isActiveAndEnabled) continue;
+                area.GetOutlines(Containers);
+                foreach (SplineContainer container in Containers)
                 {
-                    if (!spline.Closed || spline.Count < 3) continue;
-                    SplineGeometry.GetWorldCurves(spline, area.Spline.transform.localToWorldMatrix, curves);
-                    var line = new Vector2[curves.Count * CurveSteps];
-                    for (int curve = 0; curve < curves.Count; curve++)
+                    foreach (Spline spline in container.Splines)
                     {
-                        for (int step = 0; step < CurveSteps; step++)
+                        if (!spline.Closed || spline.Count < 3) continue;
+                        SplineGeometry.GetWorldCurves(spline, container.transform.localToWorldMatrix, curves);
+                        var line = new Vector2[curves.Count * CurveSteps];
+                        for (int curve = 0; curve < curves.Count; curve++)
                         {
-                            line[curve * CurveSteps + step] = Evaluate(curves[curve], step / (float)CurveSteps);
+                            for (int step = 0; step < CurveSteps; step++)
+                            {
+                                line[curve * CurveSteps + step] = Evaluate(curves[curve], step / (float)CurveSteps);
+                            }
                         }
+                        lines.Add(line);
                     }
-                    lines.Add(line);
                 }
             }
             return lines.ToArray();

@@ -209,6 +209,16 @@ namespace LoogaSoft.Terrain.Stamps
             return false;
         }
 
+        /// <summary>
+        /// False when the falloff uses a spline area with child outlines and no outline reaches a world XZ rectangle. The
+        /// culling rectangle around many outlines is mostly empty, so the passes also ask this.
+        /// </summary>
+        internal bool ReachesRegion(Rect region)
+        {
+            return _shape != FalloffShape.SplineArea || !_splineArea || SplineAreaSide == 1 ||
+                _splineArea.ReachesRegion(region);
+        }
+
         /// <summary>Sets the optional painted weight. Null removes it.</summary>
         public void SetPaintedArea(LoogaPaintedArea area)
         {

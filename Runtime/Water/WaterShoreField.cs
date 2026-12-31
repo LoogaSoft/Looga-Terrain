@@ -58,8 +58,8 @@ namespace LoogaSoft.Terrain.Water
         private bool[] _dry;
         // Wet texels that a collider through the surface makes dry.
         private bool[] _obstacle;
-        // The obstacle texels of the refreshed area before the refresh, row by row, so a refresh finds a change.
-        private bool[] _obstacleBefore;
+        // The texels of the refreshed area before the refresh, row by row, so a refresh finds a change.
+        private (float Depth, bool Dry, bool Obstacle)[] _before;
         private float[] _distance;
         private Color[] _pixels;
         private Texture2D _texture;
@@ -80,6 +80,12 @@ namespace LoogaSoft.Terrain.Water
         public Vector2 Origin => _origin;
         /// <summary>True when the texture holds the shore of the last built surface.</summary>
         public bool IsBuilt { get; private set; }
+
+        /// <summary>
+        /// True when the field has the surface heights, so <see cref="Refresh"/> can read the ground again. An adopted
+        /// texture has none.
+        /// </summary>
+        public bool HasSurface => _surface != null;
 
         /// <summary>Maps world XZ to texture UV: uv = (world - xy) * zw. Zero when the texture is not built.</summary>
         public Vector4 UVRect => IsBuilt
@@ -191,9 +197,9 @@ namespace LoogaSoft.Terrain.Water
 
             int columns = maxColumn - minColumn + 1;
             int count = columns * (maxRow - minRow + 1);
-            if (_obstacleBefore == null || _obstacleBefore.Length < count)
+            if (_before == null || _before.Length < count)
             {
-                _obstacleBefore = new bool[count];
+                _before = new (float, bool, bool)[count];
             }
             for (int row = minRow; row <= maxRow; row++)
             {
@@ -214,20 +220,22 @@ namespace LoogaSoft.Terrain.Water
                     {
                         dry = false;
                     }
-                    changed |= depth != _depth[index] || dry != _dry[index];
+                    _before[(row - minRow) * columns + column - minColumn] =
+                        (_depth[index], _dry[index], _obstacle[index]);
                     _depth[index] = depth;
                     _dry[index] = dry;
-                    _obstacleBefore[(row - minRow) * columns + column - minColumn] = _obstacle[index];
                     _obstacle[index] = false;
                 }
             }
             MarkObstacles(minColumn, maxColumn, minRow, maxRow);
+            // The obstacles set the depth and the dry state too, so the comparison comes after them.
             for (int row = minRow; row <= maxRow && !changed; row++)
             {
                 for (int column = minColumn; column <= maxColumn; column++)
                 {
-                    int before = (row - minRow) * columns + column - minColumn;
-                    if (_obstacle[row * _width + column] == _obstacleBefore[before]) continue;
+                    int index = row * _width + column;
+                    if (_before[(row - minRow) * columns + column - minColumn]
+                        .Equals((_depth[index], _dry[index], _obstacle[index]))) continue;
                     changed = true;
                     break;
                 }
@@ -251,6 +259,35 @@ namespace LoogaSoft.Terrain.Water
             WriteTexture();
             IsBuilt = true;
             return true;
+        }
+
+        /// <summary>
+        /// For a texture without surface data: false when the ground in a world XZ area cannot change the shore, because
+        /// the area is dry in the texture and its ground is not below the highest water.
+        /// </summary>
+        public bool CanChange(Rect region, float highestWater)
+        {
+            if (!_texture || !_texture.isReadable || _texture.format != TextureFormat.RGBAHalf) return true;
+
+            int minColumn = Mathf.Max(0, Mathf.FloorToInt((region.xMin - _origin.x) / _texel));
+            int maxColumn = Mathf.Min(_width - 1, Mathf.CeilToInt((region.xMax - _origin.x) / _texel));
+            int minRow = Mathf.Max(0, Mathf.FloorToInt((region.yMin - _origin.y) / _texel));
+            int maxRow = Mathf.Min(_height - 1, Mathf.CeilToInt((region.yMax - _origin.y) / _texel));
+            if (minColumn > maxColumn || minRow > maxRow) return false;
+            if (!CollectTerrains(region)) return true;
+
+            NativeArray<ushort> pixels = _texture.GetPixelData<ushort>(0);
+            for (int row = minRow; row <= maxRow; row++)
+            {
+                for (int column = minColumn; column <= maxColumn; column++)
+                {
+                    // The first channel is the distance from the water edge, negative on dry ground.
+                    if (Mathf.HalfToFloat(pixels[(row * _width + column) * 4]) >= 0f) return true;
+                    Vector2 point = _origin + new Vector2(column + 0.5f, row + 0.5f) * _texel;
+                    if (!TrySampleGround(point, out float ground) || ground < highestWater) return true;
+                }
+            }
+            return false;
         }
 
         private void WriteTexture()

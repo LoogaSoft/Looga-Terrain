@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
+using LoogaSoft.Instancing;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -82,6 +83,30 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             AssertStoredEqualsFull();
             Assert.That(_world.PlacementSet.GetPlacementCount(stamp, _prefab),
                 Is.EqualTo(_world.StoredPlacements.Get(stamp, 0).Count));
+        }
+
+        // A region update writes only the entries of stamps with changed placements. The set must still be the same as
+        // after a write of all stamps, also when something else changed the set.
+        [Test]
+        public void RegionUpdateWritesTheEntriesOfAFullWrite()
+        {
+            LoogaObjectStamp still = AddObjectStamp(new Vector3(500f, 0f, 500f));
+            LoogaObjectStamp moved = AddObjectStamp(new Vector3(900f, 0f, 500f));
+            _world.RebuildPlacements();
+            InstanceSet set = _world.PlacementSet;
+            InstanceSet.Placement[] kept = set.CopyPlacements(still, _prefab);
+            Assert.That(kept, Is.Not.Empty);
+            Rect before = moved.GetCullRect();
+            moved.transform.position += new Vector3(40f, 0f, 0f);
+            _world.UpdatePlacementRegion(Union(before, moved.GetCullRect()), null);
+            InstanceSet.Placement[] region = set.CopyPlacements(moved, _prefab);
+            Assert.That(set.CopyPlacements(still, _prefab), Is.EqualTo(kept));
+            _world.RebuildPlacements();
+            Assert.That(set.CopyPlacements(moved, _prefab), Is.EqualTo(region));
+
+            set.SetEntry(still, _prefab, new InstanceSet.Placement[0]);
+            _world.UpdatePlacementRegion(moved.GetCullRect(), null);
+            Assert.That(set.CopyPlacements(still, _prefab), Is.EqualTo(kept), "An entry that something else removed");
         }
 
         [Test]

@@ -414,7 +414,7 @@ namespace LoogaSoft.Terrain.Stamps
                 for (int i = 0; i < modifiers.Count; i++)
                 {
                     LoogaPlacementModifier modifier = modifiers[i];
-                    if (!StampMapping.Touches(modifier.GetCullRect(), tileRect)) continue;
+                    if (!modifier.Touches(tileRect)) continue;
                     if (modifier is LoogaObjectStamp stamp)
                     {
                         RenderObjects(tile, stamp, layers, clearMaps[i], pathMask, output);
@@ -557,7 +557,7 @@ namespace LoogaSoft.Terrain.Stamps
                 }
                 if (modifiers[i] is not LoogaClearStamp clear) continue;
                 if (!(details ? clear.ClearDetails : clear.ClearObjects)) continue;
-                if (!StampMapping.Touches(clear.GetCullRect(), tileRect)) continue;
+                if (!clear.Touches(tileRect)) continue;
                 SetClear(tile, clear, layers);
                 RenderTexture next = CreateClearMap(size);
                 // Blit binds its source only for shaders with a Properties block, and this shader has none.
@@ -577,7 +577,7 @@ namespace LoogaSoft.Terrain.Stamps
         private static bool ReadsClears(LoogaPlacementModifier modifier, bool details, Rect tileRect)
         {
             return (details ? modifier is LoogaDetailStamp : modifier is LoogaObjectStamp) &&
-                StampMapping.Touches(modifier.GetCullRect(), tileRect);
+                modifier.Touches(tileRect);
         }
 
         private void ReleaseClearMaps(RenderTexture[] maps)
@@ -920,8 +920,7 @@ namespace LoogaSoft.Terrain.Stamps
             int rows = 0;
             foreach (LoogaPlacementModifier modifier in modifiers)
             {
-                if (modifier is LoogaObjectStamp stamp &&
-                    StampMapping.Touches(modifier.GetCullRect(), tileRect))
+                if (modifier is LoogaObjectStamp stamp && modifier.Touches(tileRect))
                 {
                     rows += CandidateRows(GetCellWindow(tile, stamp).Count);
                 }

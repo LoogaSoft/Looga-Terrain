@@ -13,9 +13,9 @@ using Object = UnityEngine.Object;
 namespace LoogaSoft.Terrain.Roads.Editor
 {
     /// <summary>
-    /// Pad tools of a road network: road knot links and auto level. A pad is a stamp group with a closed spline and a
-    /// <see cref="LoogaRoadPad"/> under the pad root of the network. Move or turn the pad object to move the pad. The
-    /// linked road knots follow.
+    /// Pad tools of a road network: road knot links and auto level. A pad is an object with a closed outline spline and
+    /// a <see cref="LoogaRoadPad"/> under the pad root of the network. It has its own stamps, or it is one outline of a
+    /// <see cref="LoogaPadStamp"/>. Move or turn the pad object to move the pad. The linked road knots follow.
     /// </summary>
     public static class LoogaRoadPads
     {
@@ -35,6 +35,56 @@ namespace LoogaSoft.Terrain.Roads.Editor
                 if (network.PadRoot && pad.IsChildOf(network.PadRoot)) return network;
             }
             return null;
+        }
+
+        /// <summary>
+        /// The pads under a pad root in hierarchy order: every object with a spline. Groups without a spline can hold
+        /// pads. The children of a pad are not pads.
+        /// </summary>
+        public static List<Transform> FindPads(Transform padRoot)
+        {
+            var pads = new List<Transform>();
+            AddPads(padRoot, pads);
+            return pads;
+        }
+
+        private static void AddPads(Transform group, List<Transform> pads)
+        {
+            foreach (Transform child in group)
+            {
+                if (child.GetComponent<SplineContainer>())
+                {
+                    pads.Add(child);
+                }
+                else
+                {
+                    AddPads(child, pads);
+                }
+            }
+        }
+
+        /// <summary>The texture stamps that paint a pad: its own stamps and the stamps of its pad stamp object.</summary>
+        public static IEnumerable<LoogaTextureStamp> SurfaceStamps(Transform pad)
+        {
+            IEnumerable<LoogaTextureStamp> own = pad.GetComponentsInChildren<LoogaTextureStamp>(true);
+            LoogaSplineArea area = OutlineArea(pad);
+            return area
+                ? own.Concat(area.GetComponents<LoogaTextureStamp>().Where(stamp => stamp.Falloff.SplineArea == area))
+                : own;
+        }
+
+        // The spline area that takes the outline of the pad as one of its child outlines, or null.
+        private static LoogaSplineArea OutlineArea(Transform pad)
+        {
+            return pad.parent && pad.parent.TryGetComponent(out LoogaSplineArea area) && area.ChildOutlines ? area : null;
+        }
+
+        private static bool Flattens(Transform pad)
+        {
+            if (pad.GetComponentInChildren<LoogaHeightStamp>(true)) return true;
+            if (pad.TryGetComponent(out LoogaPad settings) && !settings.LevelGround) return false;
+            LoogaSplineArea area = OutlineArea(pad);
+            return area && area.TryGetComponent(out LoogaPadStamp stamp) && stamp.Area == area;
         }
 
         /// <summary>
@@ -76,15 +126,16 @@ namespace LoogaSoft.Terrain.Roads.Editor
         /// <inheritdoc cref="AutoLevel(LoogaRoadPad)"/>
         public static string AutoLevel(Transform pad)
         {
-            if (!pad.GetComponentInChildren<LoogaHeightStamp>(true)) return pad.name + " does not flatten the ground.";
+            if (!Flattens(pad)) return pad.name + " does not flatten the ground.";
             LoogaStampWorld world = pad.GetComponentInParent<LoogaStampWorld>();
             if (!world) return pad.name + " is not under a stamp world.";
 
-            LoogaHeightSnapshot snapshot = RequireGroundSnapshot(RequireNetwork(pad));
+            LoogaRoadNetwork network = RequireNetwork(pad);
+            LoogaHeightSnapshot snapshot = RequireGroundSnapshot(network);
             string group = pad.TryGetComponent(out LoogaRoadPad roadPad) ? roadPad.LevelGroup : "";
             List<Transform> pads = string.IsNullOrEmpty(group)
                 ? new List<Transform> { pad }
-                : pad.parent.Cast<Transform>().Where(member =>
+                : FindPads(network.PadRoot).Where(member =>
                     member.TryGetComponent(out LoogaRoadPad other) && other.LevelGroup == group).ToList();
             var heights = new List<float>();
             foreach (Transform member in pads)
@@ -234,7 +285,20 @@ namespace LoogaSoft.Terrain.Roads.Editor
         private static LoogaRoadPad RequirePad(Transform pad)
         {
             var roadPad = pad.GetComponent<LoogaRoadPad>();
-            return roadPad ? roadPad : Undo.AddComponent<LoogaRoadPad>(pad.gameObject);
+            if (roadPad) return roadPad;
+            // An object holds one pad component. The road pad takes the settings of a plain one.
+            float fade = 0f;
+            bool levelGround = true;
+            if (pad.TryGetComponent(out LoogaPad plain))
+            {
+                fade = plain.Fade;
+                levelGround = plain.LevelGround;
+                Undo.DestroyObjectImmediate(plain);
+            }
+            roadPad = Undo.AddComponent<LoogaRoadPad>(pad.gameObject);
+            roadPad.Fade = fade;
+            roadPad.LevelGround = levelGround;
+            return roadPad;
         }
 
         private static LoogaRoadNetwork RequireNetwork(Transform pad)

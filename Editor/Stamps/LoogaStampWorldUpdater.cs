@@ -110,6 +110,9 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             internal Matrix4x4 Transform;
             internal readonly List<BezierKnot[]> Knots = new();
             internal readonly List<bool> Closed = new();
+            // Settings of a pad, or the defaults.
+            internal float Fade;
+            internal bool LevelGround;
         }
 
         // Last state of a water source that a used water area lists.
@@ -132,6 +135,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             internal readonly Dictionary<LoogaWaterSource, SourceState> Sources = new();
             internal readonly Dictionary<LoogaWaterArea, int> AreaRevisions = new();
             internal readonly Dictionary<SplineContainer, ContainerState> Containers = new();
+            // Last outlines of each spline area with child outlines.
+            internal readonly Dictionary<LoogaSplineArea, Dictionary<SplineContainer, ContainerState>> Outlines = new();
             internal readonly List<MonoBehaviour> HeightOrder = new();
             internal readonly List<MonoBehaviour> TextureOrder = new();
             internal readonly List<MonoBehaviour> PlacementOrder = new();
@@ -158,6 +163,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             internal readonly List<UnityEngine.Terrain> CheckTerrain = new();
             internal Rect? CheckChanged;
             internal bool CheckFailed;
+            // Area whose textures wait for a tick without height writes.
+            internal Rect? Textures;
             // Placement changes that wait for a tick without height or texture writes.
             internal readonly PlacementChange Placements = new();
             // Placement changes of the update that waits for GPU readbacks.
@@ -195,6 +202,10 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         private static readonly PlacementChange _placementChange = new();
         // Changed region of each container in this tick (unwidened). Null = unchanged.
         private static readonly Dictionary<SplineContainer, Rect?> _containerChanges = new();
+        // The same for the outlines of each spline area with child outlines.
+        private static readonly Dictionary<LoogaSplineArea, Rect?> _outlineChanges = new();
+        private static readonly List<SplineContainer> _outlines = new();
+        private static readonly List<SplineContainer> _removedOutlines = new();
         // Passes that read each water area in this tick, and the used areas of each source.
         private static readonly Dictionary<LoogaWaterArea, WaterUse> _waterUses = new();
         private static readonly Dictionary<LoogaWaterSource, List<LoogaWaterArea>> _sourceAreas = new();
@@ -283,9 +294,32 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             foreach (LoogaStampWorld world in LoogaSoft.Instancing.UnityObjects.FindAll<LoogaStampWorld>())
             {
                 if (world.gameObject.scene != scene) continue;
+                if (_worlds.TryGetValue(world, out WorldState state)) WriteWaitingTextures(world, state);
                 world.SynchronizeHeights();
                 world.SynchronizeTextures();
             }
+        }
+
+        // A failed readback measures the flow again in the texture update.
+        private static bool PrepareTextures(LoogaStampWorld world, Rect region)
+        {
+            try
+            {
+                _step = "texture preparation " + region;
+                return world.PrepareTextureRegion(region);
+            }
+            catch (System.InvalidOperationException exception)
+            {
+                Debug.LogWarning(exception.Message, world);
+                return true;
+            }
+        }
+
+        private static void WriteWaitingTextures(LoogaStampWorld world, WorldState state)
+        {
+            if (!state.Textures.HasValue) return;
+            world.UpdateTextureRegion(state.Textures.Value);
+            state.Textures = null;
         }
 
         // A script reload drops the updater state and the lists of terrains whose CPU heights and alphamaps wait for
@@ -300,6 +334,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 PlacementChange placements = pair.Value.Placements;
                 try
                 {
+                    WriteWaitingTextures(world, pair.Value);
                     world.WaitForPendingPlacements();
                     if (placements.Region.HasValue)
                     {
@@ -450,7 +485,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 _step = "complete pending heights";
                 world.CompletePendingHeights();
                 if (heights.HasValue || textures.HasValue || _placementChange.Region.HasValue ||
-                    state.Placements.Region.HasValue || world.PlacementsPending)
+                    state.Textures.HasValue || state.Placements.Region.HasValue || world.PlacementsPending)
                 {
                     world.IsUpdating = true;
                     // Field filters read the ground within the field reach, so a height change moves their values
@@ -474,6 +509,13 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                             fieldReach = reach;
                         }
                     }
+                    // The new heights show first: the textures take several times longer. While an edit continues, for
+                    // example while the user drags a stamp, they wait until a tick without height writes.
+                    textures = Union(textures, state.Textures);
+                    // They also wait for the water flow, which the GPU and a job measure.
+                    bool texturesWait = heights.HasValue || textures.HasValue && !PrepareTextures(world, textures.Value);
+                    state.Textures = texturesWait ? textures : null;
+                    if (texturesWait) textures = null;
                     if (textures.HasValue)
                     {
                         _step = "texture update " + textures.Value;
@@ -528,7 +570,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                         state.Started.Clear();
                     }
                     bool heightsChecked = !world.HeightChecksPending || now - state.LastWrite >= HeightCheckWaitSeconds;
-                    if (!written && !world.PlacementsPending && state.Placements.Region.HasValue &&
+                    if (!written && !state.Textures.HasValue && !world.PlacementsPending &&
+                        state.Placements.Region.HasValue &&
                         EditorApplication.timeSinceStartup >= state.RetryTime && heightsChecked)
                     {
                         Rect region = state.Placements.Region.Value;
@@ -556,7 +599,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                             }
                         }
                     }
-                    world.IsUpdating = state.Placements.Region.HasValue || world.PlacementsPending;
+                    world.IsUpdating = state.Textures.HasValue || state.Placements.Region.HasValue ||
+                        world.PlacementsPending;
                 }
                 else
                 {
@@ -737,7 +781,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
             return !world.IsUpdating && !world.PlacementsPending && !world.HasRequestedUpdate && !world.BaseHeightChecksOpen &&
                 !world.HasMissedSources && world.HeightsSynchronized && !state.SyncPending && !state.Placements.Region.HasValue &&
-                !state.Started.Region.HasValue && state.SourceWaitsAtLoad.Count == 0 &&
+                !state.Textures.HasValue && !state.Started.Region.HasValue && state.SourceWaitsAtLoad.Count == 0 &&
                 !state.LoadTextures.HasValue && !state.LoadPlacements.Region.HasValue && !state.CheckActive &&
                 state.CapturedRevisions == LoogaStampWorld.RevisionChanges;
         }
@@ -802,6 +846,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 NoteChange(world, "placement modifier order");
             }
             _containerChanges.Clear();
+            _outlineChanges.Clear();
             _waterUses.Clear();
             HashSet<MonoBehaviour> seen = _seenModifiers;
             seen.Clear();
@@ -883,7 +928,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             {
                 current.Cull = GetCullRect(modifier);
                 state.Modifiers[modifier] = current;
-                TrackContainer(state, ContainerOf(modifier));
+                SplineChange(state, modifier);
                 // A new modifier updates its whole area, which includes any region that its source reported.
                 SourceChange(modifier);
                 if (!first && current.Active)
@@ -903,7 +948,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             }
 
             bool ownChange = !Same(previous, current) || UsesChangedTexture(modifier);
-            Rect? splineChange = ContainerChange(state, ContainerOf(modifier));
+            Rect? splineChange = SplineChange(state, modifier);
             Rect? sourceChange = SourceChange(modifier);
             if (!ownChange && !splineChange.HasValue && !sourceChange.HasValue) return null;
 
@@ -938,7 +983,9 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             Rect? dirty = null;
             current.Cull = GetCullRect(modifier);
             bool cullChanged = current.Cull != previous.Cull;
-            if (ownChange || cullChanged)
+            // The culling rectangle around many outlines can cover all terrains. A change of one outline updates only the
+            // ground near it.
+            if (ownChange || (cullChanged && !HasOutlines(modifier)))
             {
                 // A settings, transform or bounds change can affect the whole culling rectangle. The distance field of a
                 // texture or placement modifier depends only on its spline area or path.
@@ -1048,6 +1095,10 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     state.Revision = state.Revision * 31 + bed.DropArea.Revision;
                 }
             }
+            if (modifier is LoogaPadStamp { Area: not null } pads)
+            {
+                state.Revision = state.Revision * 31 + pads.Area.Revision;
+            }
             if (falloff != null)
             {
                 if (falloff.Shape == FalloffShape.SplineArea && falloff.SplineArea)
@@ -1154,23 +1205,30 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             };
         }
 
-        private static SplineContainer ContainerOf(MonoBehaviour modifier)
+        // The spline area that shapes the modifier, or null.
+        private static LoogaSplineArea AreaOf(MonoBehaviour modifier)
         {
-            LoogaSplinePath path = PathOf(modifier);
-            if (path) return path.Spline;
+            if (modifier is LoogaPadStamp pads) return pads.Area;
             StampFalloff falloff = FalloffOf(modifier);
             if (falloff != null && falloff.Shape == FalloffShape.SplineArea && falloff.SplineArea)
             {
-                return falloff.SplineArea.Spline;
+                return falloff.SplineArea;
             }
             // A water bed without a spline falloff follows the spline of its drop area.
-            return modifier is LoogaWaterBed { DropArea: not null } bed ? bed.DropArea.Spline : null;
+            return modifier is LoogaWaterBed bed ? bed.DropArea : null;
+        }
+
+        private static bool HasOutlines(MonoBehaviour modifier)
+        {
+            LoogaSplineArea area = PathOf(modifier) ? null : AreaOf(modifier);
+            return area && area.ChildOutlines;
         }
 
         private static Object FieldOwner(MonoBehaviour modifier)
         {
             LoogaSplinePath path = PathOf(modifier);
             if (path) return path;
+            if (modifier is LoogaPadStamp) return modifier;
             StampFalloff falloff = FalloffOf(modifier);
             if (falloff == null) return null;
             if (modifier is LoogaWaterBed { DropArea: not null } bed && falloff.Shape != FalloffShape.SplineArea)
@@ -1195,6 +1253,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 float noise = path.WidthNoise.Type == StampNoiseType.None ? 0f : Mathf.Abs(path.WidthNoise.Amplitude);
                 return 2f * (path.SearchDistance + widest) + noise;
             }
+            if (modifier is LoogaPadStamp pads) return pads.LargestFade();
             LoogaSplineArea area = FalloffOf(modifier)?.SplineArea;
             if (!area && modifier is LoogaWaterBed { DropArea: not null } bed) area = bed.DropArea;
             return area ? area.Reach : 0f;
@@ -1460,10 +1519,80 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         #endregion
 
         #region Splines
-        private static void TrackContainer(WorldState state, SplineContainer container)
+        // World region of the splines of the modifier that changed since the last capture, or null. The first call for a
+        // spline only stores its state.
+        private static Rect? SplineChange(WorldState state, MonoBehaviour modifier)
         {
-            if (!container || state.Containers.ContainsKey(container)) return;
-            state.Containers[container] = Capture(container);
+            LoogaSplinePath path = PathOf(modifier);
+            if (path) return ContainerChange(state, path.Spline);
+            LoogaSplineArea area = AreaOf(modifier);
+            if (!area) return null;
+            return area.ChildOutlines ? OutlineChange(state, area) : ContainerChange(state, area.Spline);
+        }
+
+        // World region of the outlines of an area that changed, came or went since the last capture, or null.
+        private static Rect? OutlineChange(WorldState state, LoogaSplineArea area)
+        {
+            if (_outlineChanges.TryGetValue(area, out Rect? cached)) return cached;
+            bool first = !state.Outlines.TryGetValue(area, out Dictionary<SplineContainer, ContainerState> stored);
+            if (first)
+            {
+                stored = new Dictionary<SplineContainer, ContainerState>();
+                state.Outlines[area] = stored;
+            }
+            Rect? region = null;
+            area.GetOutlines(_outlines);
+            foreach (SplineContainer outline in _outlines)
+            {
+                bool hasSettings = outline.TryGetComponent(out LoogaPad pad);
+                float fade = hasSettings ? pad.Fade : 0f;
+                bool levelGround = !hasSettings || pad.LevelGround;
+                if (!stored.TryGetValue(outline, out ContainerState previous))
+                {
+                    ContainerState added = Capture(outline);
+                    added.Fade = fade;
+                    added.LevelGround = levelGround;
+                    stored[outline] = added;
+                    region = Union(region, Bounds(added));
+                    continue;
+                }
+                region = Union(region, Compare(previous, outline, out ContainerState current));
+                if (fade != previous.Fade || levelGround != previous.LevelGround)
+                {
+                    Rect? bounds = Bounds(current);
+                    if (bounds.HasValue) region = Union(region, Grow(bounds.Value, Mathf.Max(fade, previous.Fade)));
+                }
+                current.Fade = fade;
+                current.LevelGround = levelGround;
+                stored[outline] = current;
+            }
+            if (stored.Count != _outlines.Count)
+            {
+                _removedOutlines.Clear();
+                foreach (KeyValuePair<SplineContainer, ContainerState> pair in stored)
+                {
+                    if (_outlines.Contains(pair.Key)) continue;
+                    _removedOutlines.Add(pair.Key);
+                    region = Union(region, Bounds(pair.Value));
+                }
+                foreach (SplineContainer outline in _removedOutlines)
+                {
+                    stored.Remove(outline);
+                }
+            }
+            if (first) region = null;
+            _outlineChanges[area] = region;
+            return region;
+        }
+
+        private static Rect? Bounds(ContainerState state)
+        {
+            Rect? region = null;
+            for (int s = 0; s < state.Knots.Count; s++)
+            {
+                region = Union(region, CurveBounds(state.Knots[s], state.Closed[s], state.Transform, -1));
+            }
+            return region;
         }
 
         private static ContainerState Capture(SplineContainer container)
@@ -1482,13 +1611,24 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         {
             if (!container) return null;
             if (_containerChanges.TryGetValue(container, out Rect? cached)) return cached;
-            Rect? region = null;
             if (!state.Containers.TryGetValue(container, out ContainerState previous))
             {
                 state.Containers[container] = Capture(container);
                 _containerChanges[container] = null;
                 return null;
             }
+            Rect? region = Compare(previous, container, out ContainerState current);
+            state.Containers[container] = current;
+            _containerChanges[container] = region;
+            return region;
+        }
+
+        // World region of the curves that differ from an earlier state (old and new positions), or null. Without a change,
+        // the current state is the earlier one.
+        private static Rect? Compare(ContainerState previous, SplineContainer container, out ContainerState current)
+        {
+            current = previous;
+            Rect? region = null;
             Matrix4x4 transform = container.transform.localToWorldMatrix;
             IReadOnlyList<Spline> splines = container.Splines;
             bool moved = transform != previous.Transform || splines.Count != previous.Knots.Count;
@@ -1500,23 +1640,12 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     anyChanged = true;
                 }
             }
-            if (!anyChanged)
-            {
-                _containerChanges[container] = null;
-                return null;
-            }
+            if (!anyChanged) return null;
 
-            ContainerState current = Capture(container);
+            current = Capture(container);
             if (moved)
             {
-                for (int s = 0; s < previous.Knots.Count; s++)
-                {
-                    region = Union(region, CurveBounds(previous.Knots[s], previous.Closed[s], previous.Transform, -1));
-                }
-                for (int s = 0; s < current.Knots.Count; s++)
-                {
-                    region = Union(region, CurveBounds(current.Knots[s], current.Closed[s], current.Transform, -1));
-                }
+                region = Union(Bounds(previous), Bounds(current));
             }
             else
             {
@@ -1538,8 +1667,6 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     }
                 }
             }
-            state.Containers[container] = current;
-            _containerChanges[container] = region;
             return region;
         }
 

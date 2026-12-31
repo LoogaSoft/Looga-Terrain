@@ -156,6 +156,8 @@ namespace LoogaSoft.Terrain.Stamps
             return true;
         }
 
+        internal override bool ReachesRegion(Rect region) => Falloff.ReachesRegion(region);
+
         internal override Rect GetCullRect()
         {
             return _waterFilter.Limit(FalloffCullRect(Falloff, transform));

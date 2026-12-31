@@ -9,6 +9,7 @@
 #pragma kernel CountChanges
 #pragma kernel ApplySnapshotLimit
 #pragma kernel ApplyWaterBed
+#pragma kernel ApplyPads
 
 #include "../Shaders/HeightStampCore.hlsl"
 
@@ -112,6 +113,16 @@ void ApplyWaterBed(uint3 id : SV_DispatchThreadID)
     _Heights[texel] = WaterBedHeight(_Heights[texel], input);
 }
 
+[numthreads(8, 8, 1)]
+void ApplyPads(uint3 id : SV_DispatchThreadID)
+{
+    if (any((int2)id.xy >= _RectSize)) return;
+    int2 texel = _RectOffset + (int2)id.xy;
+    if (any(texel >= _HeightsSize)) return;
+
+    _Heights[texel] = PadHeight(_Heights[texel], GridPosition(texel, _Resolution));
+}
+
 // Copies the tile to a terrain heightmap texture. The nearest 16-bit value of each height.
 [numthreads(8, 8, 1)]
 void WriteHeights(uint3 id : SV_DispatchThreadID)
@@ -141,13 +152,16 @@ void CopySeam(uint3 id : SV_DispatchThreadID)
 }
 
 // Counts the texels where the new tile heights differ from the current terrain heightmap and finds their bounds. Both
-// are 16-bit textures, so the comparison is exact. Five values for each tile: count, x min, y min, x max, y max. Each
-// thread group reduces its texels first, so only one thread of a group writes to the buffer.
+// are 16-bit textures, so the comparison is exact. Six values for each tile: count, x min, y min, x max, y max, and the
+// number of thread groups with many changes. Each thread group reduces its texels first, so only one thread of a group
+// writes to the buffer.
 groupshared uint g_ChangeCount;
 groupshared uint g_ChangeMinX;
 groupshared uint g_ChangeMinY;
 groupshared uint g_ChangeMaxX;
 groupshared uint g_ChangeMaxY;
+// Changed samples that one thread group needs before the tile counts as changed.
+#define DENSE_CHANGE 8
 
 [numthreads(8, 8, 1)]
 void CountChanges(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
@@ -172,11 +186,12 @@ void CountChanges(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
     if (index == 0 && g_ChangeCount > 0)
     {
-        uint first = (uint)_ChangeIndex * 5;
+        uint first = (uint)_ChangeIndex * 6;
         InterlockedAdd(_Changes[first], g_ChangeCount);
         InterlockedMin(_Changes[first + 1], g_ChangeMinX);
         InterlockedMin(_Changes[first + 2], g_ChangeMinY);
         InterlockedMax(_Changes[first + 3], g_ChangeMaxX);
         InterlockedMax(_Changes[first + 4], g_ChangeMaxY);
+        if (g_ChangeCount >= DENSE_CHANGE) InterlockedAdd(_Changes[first + 5], 1);
     }
 }

@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -29,24 +32,121 @@ namespace LoogaSoft.Terrain.Stamps
             public float Y;
             public float Radius;
             public int Prototype;
-            public int List;
-            public int Index;
+            // The place of the item in the input.
+            public int Input;
             // The similarity step of the radius, and a hash of the position for the order within a step.
             public int Step;
             public uint Hash;
         }
 
-        private static readonly Comparison<Item> LargestFirst = (a, b) =>
+        // The items of one stamp.
+        private struct StampItems
         {
-            int order = b.Step.CompareTo(a.Step);
-            if (order == 0) order = a.Hash.CompareTo(b.Hash);
-            if (order == 0) order = b.Radius.CompareTo(a.Radius);
-            if (order == 0) order = a.X.CompareTo(b.X);
-            if (order == 0) order = a.Z.CompareTo(b.Z);
-            if (order == 0) order = a.Y.CompareTo(b.Y);
-            if (order == 0) order = a.Prototype.CompareTo(b.Prototype);
-            return order;
-        };
+            public int Start;
+            public int Count;
+            public float Scale;
+            public bool SelfOnly;
+        }
+
+        // The kept items in grid cells. Each size class has its own cell size, so a small plant does not search the wide
+        // cells of the largest crowns for other small plants. The key is the class and the cell.
+        private struct KeptGrid
+        {
+            // The first class holds the radii up to this value, and each further class twice the radius.
+            private const float SmallestRadius = 0.25f;
+            private const int Classes = 24;
+
+            private NativeHashMap<int3, int> _cells;
+            private NativeList<Kept> _items;
+            private NativeArray<int> _counts;
+
+            public KeptGrid(Allocator allocator)
+            {
+                _cells = new NativeHashMap<int3, int>(1024, allocator);
+                _items = new NativeList<Kept>(1024, allocator);
+                _counts = new NativeArray<int>(Classes, allocator);
+            }
+
+            public void Clear()
+            {
+                _cells.Clear();
+                _items.Clear();
+                for (int c = 0; c < Classes; c++)
+                {
+                    _counts[c] = 0;
+                }
+            }
+
+            public void Add(in Item item)
+            {
+                int sizeClass = 0;
+                while (sizeClass < Classes - 1 && item.Radius > LargestRadius(sizeClass)) sizeClass++;
+                var key = new int3(sizeClass, Cell(item.X, sizeClass), Cell(item.Z, sizeClass));
+                if (!_cells.TryGetValue(key, out int next)) next = -1;
+                _cells[key] = _items.Length;
+                _items.Add(new Kept { X = item.X, Z = item.Z, Radius = item.Radius, Next = next });
+                _counts[sizeClass]++;
+            }
+
+            // True when a kept item is nearer than the scale times the sum of the radii.
+            public bool Conflicts(in Item item, float scale)
+            {
+                for (int sizeClass = Classes - 1; sizeClass >= 0; sizeClass--)
+                {
+                    if (_counts[sizeClass] == 0) continue;
+                    // A little more than the exact reach, so no cell is missed by rounding.
+                    float search = scale * (item.Radius + LargestRadius(sizeClass)) * 1.001f + 0.01f;
+                    int lastX = Cell(item.X + search, sizeClass);
+                    int lastZ = Cell(item.Z + search, sizeClass);
+                    for (int z = Cell(item.Z - search, sizeClass); z <= lastZ; z++)
+                    {
+                        for (int x = Cell(item.X - search, sizeClass); x <= lastX; x++)
+                        {
+                            if (!_cells.TryGetValue(new int3(sizeClass, x, z), out int index)) continue;
+                            for (; index >= 0; index = _items[index].Next)
+                            {
+                                Kept other = _items[index];
+                                float reach = scale * (item.Radius + other.Radius);
+                                float dx = item.X - other.X;
+                                float dz = item.Z - other.Z;
+                                if (dx * dx + dz * dz < reach * reach) return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+
+            private static float LargestRadius(int sizeClass) => SmallestRadius * (1 << sizeClass);
+
+            private static int Cell(float position, int sizeClass) =>
+                (int)math.floor(position / (4f * LargestRadius(sizeClass)));
+        }
+
+        // A kept item in a grid cell, and the next one of the cell or -1.
+        private struct Kept
+        {
+            public float X;
+            public float Z;
+            public float Radius;
+            public int Next;
+        }
+
+        private struct LargestFirst : IComparer<Item>
+        {
+            public int Compare(Item a, Item b)
+            {
+                int order = b.Step.CompareTo(a.Step);
+                if (order == 0) order = a.Hash.CompareTo(b.Hash);
+                if (order == 0) order = b.Radius.CompareTo(a.Radius);
+                if (order == 0) order = a.X.CompareTo(b.X);
+                if (order == 0) order = a.Z.CompareTo(b.Z);
+                if (order == 0) order = a.Y.CompareTo(b.Y);
+                if (order == 0) order = a.Prototype.CompareTo(b.Prototype);
+                if (order == 0) order = a.Input.CompareTo(b.Input);
+                return order;
+            }
+        }
 
         /// <summary>
         /// The kept placements of each pruning stamp: for each terrain, one list for each prototype, in the order of the
@@ -58,36 +158,44 @@ namespace LoogaSoft.Terrain.Stamps
             Prune(IReadOnlyList<LoogaObjectStamp> stamps,
                 Func<LoogaObjectStamp, Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]>> placements)
         {
-            // The grid cell covers the largest reach of any pair: 2 x the largest scale x the largest radius.
-            var radii = new float[stamps.Count][];
-            float largest = 0f;
-            float largestScale = 0f;
-            for (int s = 0; s < stamps.Count; s++)
+            var items = new NativeList<Item>(1024, Allocator.TempJob);
+            var ranges = new NativeArray<StampItems>(stamps.Count, Allocator.TempJob);
+            var isKept = default(NativeArray<bool>);
+            try
             {
-                radii[s] = BaseRadii(stamps[s], placements(stamps[s]));
-                largestScale = Mathf.Max(largestScale, stamps[s].PruningScale);
-                foreach (List<StampPlacements.Placement>[] lists in placements(stamps[s]).Values)
+                for (int s = 0; s < stamps.Count; s++)
                 {
-                    for (int p = 0; p < lists.Length; p++)
+                    int start = items.Length;
+                    AddItems(stamps[s], placements(stamps[s]), ref items);
+                    ranges[s] = new StampItems
                     {
-                        foreach (StampPlacements.Placement placement in lists[p])
-                        {
-                            largest = Mathf.Max(largest, radii[s][p] * Horizontal(placement.Scale));
-                        }
-                    }
+                        Start = start, Count = items.Length - start, Scale = stamps[s].PruningScale,
+                        SelfOnly = stamps[s].PruneSelfOnly
+                    };
                 }
+                isKept = new NativeArray<bool>(items.Length, Allocator.TempJob);
+                new PruneJob
+                {
+                    Items = items.AsArray(),
+                    Stamps = ranges,
+                    IsKept = isKept
+                }.Run();
+
+                var result =
+                    new Dictionary<LoogaObjectStamp, Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]>>();
+                int input = 0;
+                foreach (LoogaObjectStamp stamp in stamps)
+                {
+                    result.Add(stamp, KeptPlacements(placements(stamp), isKept, ref input));
+                }
+                return result;
             }
-            float cell = Mathf.Max(2f * largestScale * largest, 0.01f);
-            var grid = new Dictionary<(int, int), List<Item>>();
-            var result = new Dictionary<LoogaObjectStamp, Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]>>();
-            for (int s = 0; s < stamps.Count; s++)
+            finally
             {
-                // A self-only stamp keeps its placements in a grid of its own.
-                Dictionary<(int, int), List<Item>> stampGrid =
-                    stamps[s].PruneSelfOnly ? new Dictionary<(int, int), List<Item>>() : grid;
-                result.Add(stamps[s], PruneStamp(stamps[s], placements(stamps[s]), radii[s], cell, stampGrid));
+                items.Dispose();
+                ranges.Dispose();
+                if (isKept.IsCreated) isKept.Dispose();
             }
-            return result;
         }
 
         /// <summary>
@@ -122,12 +230,11 @@ namespace LoogaSoft.Terrain.Stamps
             return path;
         }
 
-        private static Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]> PruneStamp(
-            LoogaObjectStamp stamp, Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]> terrains,
-            float[] radii, float cell, Dictionary<(int, int), List<Item>> grid)
+        // Adds the placements of a stamp in the order that KeptPlacements reads.
+        private static void AddItems(LoogaObjectStamp stamp,
+            Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]> terrains, ref NativeList<Item> items)
         {
-            var lists = new List<List<StampPlacements.Placement>>();
-            var items = new List<Item>();
+            float[] radii = BaseRadii(stamp, terrains);
             foreach (List<StampPlacements.Placement>[] prototypes in terrains.Values)
             {
                 for (int p = 0; p < prototypes.Length; p++)
@@ -139,56 +246,36 @@ namespace LoogaSoft.Terrain.Stamps
                         float radius = radii[p] * Horizontal(placement.Scale);
                         items.Add(new Item
                         {
-                            X = placement.Position.x,
-                            Z = placement.Position.z,
-                            Y = placement.Position.y,
-                            Radius = radius,
-                            Prototype = p,
-                            List = lists.Count,
-                            Index = i,
-                            Step = SimilarityStep(radius),
-                            Hash = PositionHash(placement.Position)
+                            X = placement.Position.x, Z = placement.Position.z, Y = placement.Position.y, Radius = radius,
+                            Prototype = p, Input = items.Length
                         });
                     }
-                    lists.Add(list);
                 }
             }
-            items.Sort(LargestFirst);
+        }
 
-            float scale = stamp.PruningScale;
-            var kept = new bool[lists.Count][];
-            for (int l = 0; l < lists.Count; l++)
-            {
-                kept[l] = new bool[lists[l].Count];
-            }
-            foreach (Item item in items)
-            {
-                int cx = Mathf.FloorToInt(item.X / cell);
-                int cz = Mathf.FloorToInt(item.Z / cell);
-                if (Conflicts(grid, item, cx, cz, scale)) continue;
-
-                kept[item.List][item.Index] = true;
-                if (!grid.TryGetValue((cx, cz), out List<Item> keptInCell))
-                {
-                    keptInCell = new List<Item>();
-                    grid.Add((cx, cz), keptInCell);
-                }
-                keptInCell.Add(item);
-            }
-
+        private static Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]> KeptPlacements(
+            Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]> terrains, NativeArray<bool> isKept,
+            ref int input)
+        {
             var result = new Dictionary<UnityEngine.Terrain, List<StampPlacements.Placement>[]>();
-            int next = 0;
             foreach (KeyValuePair<UnityEngine.Terrain, List<StampPlacements.Placement>[]> pair in terrains)
             {
                 var prototypes = new List<StampPlacements.Placement>[pair.Value.Length];
-                for (int p = 0; p < prototypes.Length; p++, next++)
+                for (int p = 0; p < prototypes.Length; p++)
                 {
-                    List<StampPlacements.Placement> list = lists[next];
-                    var keptList = new List<StampPlacements.Placement>(list.Count);
+                    List<StampPlacements.Placement> list = pair.Value[p];
+                    int count = 0;
                     for (int i = 0; i < list.Count; i++)
                     {
-                        if (kept[next][i]) keptList.Add(list[i]);
+                        if (isKept[input + i]) count++;
                     }
+                    var keptList = new List<StampPlacements.Placement>(count);
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        if (isKept[input + i]) keptList.Add(list[i]);
+                    }
+                    input += list.Count;
                     prototypes[p] = keptList;
                 }
                 result.Add(pair.Key, prototypes);
@@ -202,30 +289,58 @@ namespace LoogaSoft.Terrain.Stamps
             radius > 0f ? (int)Math.Floor(Math.Log(radius) / Math.Log(1.0 + RadiusSimilarity)) : int.MinValue;
 
         // A hash of the position in millimetres: the same placement gets the same order in each evaluation.
-        private static uint PositionHash(Vector3 position) => PlacementRanks.Mix(math.hash(new int3(
-            (int)Math.Round(position.x * 1000.0), (int)Math.Round(position.z * 1000.0),
-            (int)Math.Round(position.y * 1000.0))));
+        private static uint PositionHash(in Item item) => PlacementRanks.Mix(math.hash(new int3(
+            (int)Math.Round(item.X * 1000.0), (int)Math.Round(item.Z * 1000.0), (int)Math.Round(item.Y * 1000.0))));
 
-        // The scale of the stamp that places the item: a stamp sets how near it lets its placements stand to the kept
-        // placements of itself and of earlier stamps.
-        private static bool Conflicts(Dictionary<(int, int), List<Item>> grid, in Item item, int cx, int cz, float scale)
+        // Visits the items of all stamps and marks the kept ones. A managed loop took 1.4 s for the trees of a large world.
+        [BurstCompile(CompileSynchronously = true, DisableSafetyChecks = true)]
+        private struct PruneJob : IJob
         {
-            for (int z = cz - 1; z <= cz + 1; z++)
-            {
-                for (int x = cx - 1; x <= cx + 1; x++)
-                {
-                    if (!grid.TryGetValue((x, z), out List<Item> keptInCell)) continue;
+            public NativeArray<Item> Items;
+            [ReadOnly] public NativeArray<StampItems> Stamps;
+            [WriteOnly] public NativeArray<bool> IsKept;
 
-                    foreach (Item other in keptInCell)
+            public void Execute()
+            {
+                var grid = new KeptGrid(Allocator.Temp);
+                // A self-only stamp keeps its placements in a grid of its own.
+                var ownGrid = new KeptGrid(Allocator.Temp);
+                for (int s = 0; s < Stamps.Length; s++)
+                {
+                    if (Stamps[s].SelfOnly)
                     {
-                        float reach = scale * (item.Radius + other.Radius);
-                        float dx = item.X - other.X;
-                        float dz = item.Z - other.Z;
-                        if (dx * dx + dz * dz < reach * reach) return true;
+                        ownGrid.Clear();
+                        PruneStamp(Stamps[s], ref ownGrid);
+                    }
+                    else
+                    {
+                        PruneStamp(Stamps[s], ref grid);
                     }
                 }
             }
-            return false;
+
+            // The scale of the stamp that places the item: a stamp sets how near it lets its placements stand to the kept
+            // placements of itself and of earlier stamps.
+            private void PruneStamp(in StampItems stamp, ref KeptGrid grid)
+            {
+                NativeArray<Item> items = Items.GetSubArray(stamp.Start, stamp.Count);
+                for (int i = 0; i < items.Length; i++)
+                {
+                    Item item = items[i];
+                    item.Step = SimilarityStep(item.Radius);
+                    item.Hash = PositionHash(item);
+                    items[i] = item;
+                }
+                items.Sort(new LargestFirst());
+                for (int i = 0; i < items.Length; i++)
+                {
+                    Item item = items[i];
+                    if (grid.Conflicts(item, stamp.Scale)) continue;
+
+                    IsKept[item.Input] = true;
+                    grid.Add(item);
+                }
+            }
         }
 
         // The pruning radius of each prototype in prefab units (PlacementFieldMaps measures the prefabs). A prototype

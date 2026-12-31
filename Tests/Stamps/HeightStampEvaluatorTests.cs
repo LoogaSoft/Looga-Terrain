@@ -209,6 +209,27 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             }
         }
 
+        // The check outside the edited area leaves single samples, which are rounding, and copies larger changes.
+        [TestCase(3, false)]
+        [TestCase(12, true)]
+        public void CheckOutsideTheRegionIgnoresScatteredSamples(int size, bool copied)
+        {
+            AddStamp(HeightCombineMode.Override, new Vector3(100f, 20f, 50f), 400f, FalloffShape.Global);
+            _world.RebuildHeights();
+            float expected = _data[0].GetHeight(0, 0);
+            var block = new float[size, size];
+            _data[0].SetHeights(Resolution / 2, Resolution / 2, size == 3 ? new float[1, 1] : block);
+            Rect? last = null;
+            _world.HeightsUpdated += region => last = region;
+            var edit = new Rect(2f, 2f, 4f, 4f);
+            _world.UpdateRegionWithoutWait(edit);
+            _world.WaitForPendingHeights();
+            _world.SynchronizeHeights();
+            float height = _data[0].GetHeight(Resolution / 2, Resolution / 2);
+            Assert.That(height, Is.EqualTo(copied ? expected : 0f).Within(0.01f));
+            Assert.That(last.HasValue && last.Value != edit, Is.EqualTo(copied), "Reported area");
+        }
+
         // A small stamp move copies only the changed samples. The CPU heights after the region update and its partial
         // synchronization are the same as after a full rebuild.
         [Test]

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Splines;
 
@@ -9,11 +10,20 @@ namespace LoogaSoft.Terrain.Stamps
     /// A band area has two closed splines: the first is the outer edge, the second is the inner edge. Its field goes
     /// from 0 at the outer edge to -1 at the inner edge, so the fade can change width along the edges. Use a falloff
     /// range of 1 and a boost of 0 with a band.
+    /// With child outlines, one area holds any number of places: each child object with a spline is one outline, so one
+    /// stamp with this area works at all of them. An edit of one outline updates only the ground near it.
     /// </summary>
     [AddComponentMenu("Looga/Stamps/Spline Area")]
     public sealed class LoogaSplineArea : MonoBehaviour
     {
+        // Scratch list (editor main thread).
+        private static readonly List<SplineContainer> Outlines = new();
+
+        [Tooltip("Spline of the area. It can be empty with Child Outlines.")]
         [SerializeField] private SplineContainer _spline;
+        [Tooltip("Also use the splines of the child objects. Each active child with a spline is one outline. To add a " +
+                 "place, add or duplicate a child. A band ignores it.")]
+        [SerializeField] private bool _childOutlines;
         [Tooltip("Distance field samples across one terrain tile.")]
         [SerializeField] private int _resolution = 1024;
         [Tooltip("Distance in metres that falloffs can use. The distance stops growing at twice this value.")]
@@ -34,6 +44,8 @@ namespace LoogaSoft.Terrain.Stamps
         public float MaxDistance => _maxDistance;
         public bool ClosedAsPath => _closedAsPath;
         public bool Band => _band;
+        /// <summary>True when the splines of the child objects are part of the area.</summary>
+        public bool ChildOutlines => _childOutlines && !_band;
         /// <summary>Distance in metres where the field stops growing.</summary>
         internal float Reach => _maxDistance * 2f;
 
@@ -49,6 +61,32 @@ namespace LoogaSoft.Terrain.Stamps
             _band = band;
             Revision++;
             LoogaStampWorld.RevisionChanges++;
+        }
+
+        /// <summary>Uses the splines of the child objects as outlines of the area.</summary>
+        public void SetChildOutlines(bool childOutlines)
+        {
+            _childOutlines = childOutlines;
+            Revision++;
+            LoogaStampWorld.RevisionChanges++;
+        }
+
+        /// <summary>
+        /// Gets the spline containers of the area: its own spline and, with child outlines, the spline of each active
+        /// child object.
+        /// </summary>
+        public void GetOutlines(List<SplineContainer> outlines)
+        {
+            outlines.Clear();
+            if (_spline) outlines.Add(_spline);
+            if (!ChildOutlines) return;
+            Transform parent = transform;
+            for (int i = 0; i < parent.childCount; i++)
+            {
+                Transform child = parent.GetChild(i);
+                if (!child.gameObject.activeSelf || !child.TryGetComponent(out SplineContainer outline)) continue;
+                if (outline.enabled && outline != _spline) outlines.Add(outline);
+            }
         }
 
         // Unity also calls it when the component is added in the editor.
@@ -81,7 +119,30 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>World XZ rectangle of the area plus the reach of its distance.</summary>
         internal Rect GetCullRect()
         {
-            return SplineGeometry.CullRect(_spline, Reach);
+            if (!ChildOutlines) return SplineGeometry.CullRect(_spline, Reach);
+
+            Rect? all = null;
+            GetOutlines(Outlines);
+            foreach (SplineContainer outline in Outlines)
+            {
+                all = SplineGeometry.Union(all, SplineGeometry.CullRect(outline, Reach));
+            }
+            return all ?? SplineGeometry.CullRect(null, 0f);
+        }
+
+        /// <summary>
+        /// True when an outline and the reach of its distance touch a world XZ rectangle. Areas without child outlines
+        /// always give true: their culling rectangle decides.
+        /// </summary>
+        internal bool ReachesRegion(Rect region)
+        {
+            if (!ChildOutlines) return true;
+            GetOutlines(Outlines);
+            foreach (SplineContainer outline in Outlines)
+            {
+                if (StampMapping.Touches(SplineGeometry.CullRect(outline, Reach), region)) return true;
+            }
+            return false;
         }
     }
 }

@@ -137,11 +137,17 @@ namespace LoogaSoft.Terrain.Stamps
             internal NativeArray<float> Levels;
             internal NativeArray<ushort> Output;
             internal NativeArray<ushort> Smooth;
+            // Set by the callback of the readback: the request itself loses its status one frame later.
+            internal bool IsRead;
+            internal bool HasFailed;
+            internal bool IsStarted;
+            // The ground or the water changed after the start, so the result is dropped.
+            internal bool IsStale;
 
             public void Dispose()
             {
                 // The readback and the job write into the arrays.
-                if (!Request.done) Request.WaitForCompletion();
+                if (!IsRead) Request.WaitForCompletion();
                 Job.Complete();
                 RenderTexture.ReleaseTemporary(Ground);
                 GroundHeights.Dispose();
@@ -202,6 +208,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             Release();
             ClearFlow();
+            DisposeFlowBuilds();
             _waterLevels.Dispose();
         }
 
@@ -251,6 +258,10 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Drops the cached flow maps of the tiles whose flow read heights in the world XZ region.</summary>
         internal void InvalidateFlow(Rect region)
         {
+            foreach (FlowBuild build in _flowBuilds)
+            {
+                build.IsStale |= FlowWindow(build.Tile).Overlaps(region);
+            }
             _stale.Clear();
             foreach (KeyValuePair<UnityEngine.Terrain, WaterEntry> pair in _water)
             {
@@ -276,6 +287,10 @@ namespace LoogaSoft.Terrain.Stamps
         /// <summary>Drops all cached flow maps.</summary>
         internal void ClearFlow()
         {
+            foreach (FlowBuild build in _flowBuilds)
+            {
+                build.IsStale = true;
+            }
             foreach (WaterEntry entry in _water.Values)
             {
                 DestroyTexture(entry.Texture);
@@ -431,18 +446,103 @@ namespace LoogaSoft.Terrain.Stamps
         /// </summary>
         internal void PrepareFlow(IReadOnlyList<StampTile> tiles, Func<UnityEngine.Terrain, RenderTexture> heights)
         {
+            FindMissingFlow(tiles);
+            MeasureFlow(heights);
+        }
+
+        /// <summary>
+        /// Continues the flow maps that <see cref="StartFlow(IReadOnlyList{StampTile}, Func{UnityEngine.Terrain, RenderTexture})"/>
+        /// started. It does not wait. True when no flow map is in work.
+        /// </summary>
+        internal bool StepFlow()
+        {
+            if (_flowBuilds.Count == 0) return true;
+            foreach (FlowBuild build in _flowBuilds)
+            {
+                if (!build.IsRead) return false;
+            }
+            try
+            {
+                bool isComplete = true;
+                foreach (FlowBuild build in _flowBuilds)
+                {
+                    if (!build.IsStarted) StartFlow(build);
+                    isComplete &= build.Job.IsCompleted;
+                }
+                if (!isComplete) return false;
+                foreach (FlowBuild build in _flowBuilds)
+                {
+                    StoreFlow(build);
+                }
+            }
+            catch
+            {
+                DisposeFlowBuilds();
+                throw;
+            }
+            DisposeFlowBuilds();
+            return true;
+        }
+
+        /// <summary>
+        /// Starts the missing flow maps of the tiles without a wait, after <see cref="StepFlow"/> returned true. True when
+        /// no flow map is missing.
+        /// </summary>
+        internal bool StartFlow(IReadOnlyList<StampTile> tiles, Func<UnityEngine.Terrain, RenderTexture> heights)
+        {
+            FindMissingFlow(tiles);
+            for (int i = 0; i < Mathf.Min(_flowTiles.Count, MaximumFlowBuilds); i++)
+            {
+                RequestFlowHeights(_flowTiles[i], heights);
+            }
+            return _flowBuilds.Count == 0;
+        }
+
+        // Puts the tiles without a flow map into _flowTiles.
+        private void FindMissingFlow(IReadOnlyList<StampTile> tiles)
+        {
+            CompleteFlowBuilds();
             if (_waterLevels.Refresh()) ClearFlow();
             _flowTiles.Clear();
             foreach (StampTile tile in tiles)
             {
                 if (FindFlow(tile) == null) _flowTiles.Add(tile);
             }
-            MeasureFlow(heights);
+        }
+
+        // Waits for the flow maps in work. Their jobs read the water surfaces, which a refresh releases.
+        private void CompleteFlowBuilds()
+        {
+            try
+            {
+                foreach (FlowBuild build in _flowBuilds)
+                {
+                    if (!build.IsStarted) StartFlow(build);
+                }
+                foreach (FlowBuild build in _flowBuilds)
+                {
+                    StoreFlow(build);
+                }
+            }
+            finally
+            {
+                DisposeFlowBuilds();
+            }
+        }
+
+        private void DisposeFlowBuilds()
+        {
+            foreach (FlowBuild build in _flowBuilds)
+            {
+                build.Dispose();
+            }
+            _flowBuilds.Clear();
         }
 
         // The flow maps of a tile from the cache, or new ones. Null when the tile has no heights.
         private WaterEntry GetFlow(in StampTile tile, Func<UnityEngine.Terrain, RenderTexture> heights)
         {
+            CompleteFlowBuilds();
             if (_waterLevels.Refresh()) ClearFlow();
             WaterEntry entry = FindFlow(tile);
             if (entry != null) return entry;
@@ -472,22 +572,10 @@ namespace LoogaSoft.Terrain.Stamps
                     {
                         RequestFlowHeights(_flowTiles[i], heights);
                     }
-                    foreach (FlowBuild build in _flowBuilds)
-                    {
-                        StartFlow(build);
-                    }
-                    foreach (FlowBuild build in _flowBuilds)
-                    {
-                        StoreFlow(build);
-                    }
                 }
                 finally
                 {
-                    foreach (FlowBuild build in _flowBuilds)
-                    {
-                        build.Dispose();
-                    }
-                    _flowBuilds.Clear();
+                    CompleteFlowBuilds();
                 }
             }
             LastFlowMilliseconds = timer.Elapsed.TotalMilliseconds;
@@ -525,14 +613,20 @@ namespace LoogaSoft.Terrain.Stamps
                 Output = CreateFlowArray<ushort>(flowSize * flowSize * 2),
                 Smooth = CreateFlowArray<ushort>(flowSize * flowSize)
             };
-            build.Request = AsyncGPUReadback.RequestIntoNativeArray(ref build.GroundHeights, ground, 0);
+            build.Request = AsyncGPUReadback.RequestIntoNativeArray(ref build.GroundHeights, ground, 0, request =>
+            {
+                build.IsRead = true;
+                build.HasFailed = request.hasError;
+            });
             _flowBuilds.Add(build);
         }
 
         private void StartFlow(FlowBuild build)
         {
-            build.Request.WaitForCompletion();
-            if (build.Request.hasError)
+            // The callback of the readback runs in WaitForCompletion.
+            if (!build.IsRead) build.Request.WaitForCompletion();
+            build.IsStarted = true;
+            if (build.HasFailed)
             {
                 throw new InvalidOperationException("GPU readback of the flow heights failed for " +
                     build.Tile.Terrain.name + ".");
@@ -548,7 +642,7 @@ namespace LoogaSoft.Terrain.Stamps
         private void StoreFlow(FlowBuild build)
         {
             build.Job.Complete();
-            Rect tileRect = build.Tile.WorldRect;
+            if (build.IsStale || !build.Tile.Terrain) return;
             string terrainName = build.Tile.Terrain.name;
             _water[build.Tile.Terrain] = new WaterEntry
             {
@@ -556,9 +650,15 @@ namespace LoogaSoft.Terrain.Stamps
                     build.Output),
                 Smooth = CreateFlowTexture(build.FlowSize, TextureFormat.RHalf,
                     "Looga Fields Smooth Flow " + terrainName, build.Smooth),
-                Window = Rect.MinMaxRect(tileRect.xMin - FlowReach, tileRect.yMin - FlowReach,
-                    tileRect.xMax + FlowReach, tileRect.yMax + FlowReach)
+                Window = FlowWindow(build.Tile)
             };
+        }
+
+        private static Rect FlowWindow(in StampTile tile)
+        {
+            Rect rect = tile.WorldRect;
+            return Rect.MinMaxRect(rect.xMin - FlowReach, rect.yMin - FlowReach, rect.xMax + FlowReach,
+                rect.yMax + FlowReach);
         }
 
         private static NativeArray<T> CreateFlowArray<T>(int length) where T : struct

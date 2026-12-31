@@ -229,7 +229,7 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 if (modifier is LoogaTextureStamp stamp &&
                     TerrainFieldMaps.UsesFlow(stamp.FieldFilter, stamp.FieldFilter2) &&
-                    StampMapping.Touches(stamp.GetCullRect(), tile.WorldRect)) return true;
+                    stamp.Touches(tile.WorldRect)) return true;
             }
             return false;
         }
@@ -265,7 +265,7 @@ namespace LoogaSoft.Terrain.Stamps
                 bool readsSlope = false;
                 foreach (LoogaTextureModifier modifier in modifiers)
                 {
-                    if (modifier is not LoogaTextureStamp stamp || !StampMapping.Touches(stamp.GetCullRect(), tileRect))
+                    if (modifier is not LoogaTextureStamp stamp || !stamp.Touches(tileRect))
                     {
                         continue;
                     }
@@ -280,7 +280,7 @@ namespace LoogaSoft.Terrain.Stamps
                 for (int i = modifiers.Count - 1; i >= 0; i--)
                 {
                     LoogaTextureModifier modifier = modifiers[i];
-                    if (!StampMapping.Touches(modifier.GetCullRect(), tileRect)) continue;
+                    if (!modifier.Touches(tileRect)) continue;
                     int layer = Array.IndexOf(terrainLayers, modifier.Layer);
                     if (layer < 0) continue;
                     int pass;

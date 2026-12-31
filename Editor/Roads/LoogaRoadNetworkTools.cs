@@ -3231,13 +3231,13 @@ namespace LoogaSoft.Terrain.Roads.Editor
             return (containers, outlines);
         }
 
-        // The pads of the network: the children of the pad root with an outline spline.
+        // The pads of the network: the objects under the pad root with an outline spline.
         private static List<Transform> PadTransforms()
         {
             Transform padRoot = _network.PadRoot
                 ? _network.PadRoot
                 : throw new MissingReferenceException("Pad root of the road network " + _network.name + ".");
-            return padRoot.Cast<Transform>().Where(pad => pad.GetComponent<SplineContainer>()).ToList();
+            return LoogaRoadPads.FindPads(padRoot);
         }
 
         // The planner road containers: M, the first road of the primary class that does not follow the ground, and F,

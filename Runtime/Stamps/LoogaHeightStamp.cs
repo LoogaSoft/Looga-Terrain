@@ -100,6 +100,8 @@ namespace LoogaSoft.Terrain.Stamps
             MarkChanged();
         }
 
+        internal override bool ReachesRegion(Rect region) => Falloff.ReachesRegion(region);
+
         internal override Rect GetCullRect()
         {
             // A spline area falloff limits the stamp to the area. A water area

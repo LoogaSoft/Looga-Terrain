@@ -15,6 +15,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             LoogaBanner.Register(typeof(LoogaHeightSnapshot));
             LoogaBanner.Register(typeof(LoogaSnapshotLimit));
             LoogaBanner.Register(typeof(LoogaWaterBed));
+            LoogaBanner.Register(typeof(LoogaPadStamp));
+            LoogaBanner.Register(typeof(LoogaPad));
             LoogaBanner.Register(typeof(LoogaSmoothStamp));
             LoogaBanner.Register(typeof(LoogaTextureStamp));
             LoogaBanner.Register(typeof(LoogaObjectStamp));

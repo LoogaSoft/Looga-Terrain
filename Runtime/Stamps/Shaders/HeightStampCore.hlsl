@@ -76,6 +76,12 @@ SamplerState sampler_WaterBedDropArea;
 int _WaterBedDropNoiseType;
 float4 _WaterBedDropNoiseParams;
 
+// Pads. The field holds x = smallest distance outside a pad as a part of its fade (0 or less inside) and y = world height
+// of the pad ground. The noise is like _NoiseParams, with its amplitude as a part of the fade.
+Texture2D<float4> _PadField;
+SamplerState sampler_PadField;
+float4 _PadNoiseParams;
+
 float CombineHeight(float oldHeight, float newHeight)
 {
     float height = oldHeight + newHeight;
@@ -189,6 +195,25 @@ float WaterBedHeight(float oldHeight, FalloffInput input)
         }
         newWorld = lerp(oldWorld, newWorld, _WaterBedStrength * StampFalloff(input));
         height = clamp((newWorld - _TerrainHeight) / _RealHeight, 0, MAXIMUM_HEIGHT);
+    }
+    return height;
+}
+
+// New height of a sample for a pad stamp: the pad height inside a pad, and a slope to the old height over the fade.
+float PadHeight(float oldHeight, float2 tileUv)
+{
+    float2 pad = _PadField.SampleLevel(sampler_PadField, GridUv(_PadField, tileUv), 0).xy;
+    float height = oldHeight;
+    if (pad.x < 1)
+    {
+        float weight = EaseFalloff(saturate(1 - pad.x));
+        if (_PadNoiseParams.y > 0)
+        {
+            // The noise makes the slope shorter or longer. It does not move the pad edge.
+            float noise = NoiseValue(NoiseUv(tileUv), _PadNoiseParams) * (1 - weight);
+            weight = EaseFalloff(saturate((1 - pad.x) / max(0.0001, 1 - noise)));
+        }
+        height = clamp(lerp(oldHeight, saturate((pad.y - _TerrainHeight) / _RealHeight), weight), 0, MAXIMUM_HEIGHT);
     }
     return height;
 }

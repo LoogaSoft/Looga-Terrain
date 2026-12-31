@@ -74,14 +74,15 @@ namespace LoogaSoft.Terrain.Stamps
             return new FlowJob
             {
                 Heights = heights,
-                Filled = new NativeArray<float>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
-                Order = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
-                Area = new NativeArray<float>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
-                Queued = new NativeArray<byte>(count, Allocator.TempJob),
-                Heap = new NativeArray<ulong>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
-                Pits = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
-                Outlets = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
-                Drains = new NativeArray<byte>(count, Allocator.TempJob),
+                // Not TempJob: the editor lets this job run for more than the four frames that TempJob allows.
+                Filled = new NativeArray<float>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory),
+                Order = new NativeArray<int>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory),
+                Area = new NativeArray<float>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory),
+                Queued = new NativeArray<byte>(count, Allocator.Persistent),
+                Heap = new NativeArray<ulong>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory),
+                Pits = new NativeArray<int>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory),
+                Outlets = new NativeArray<int>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory),
+                Drains = new NativeArray<byte>(count, Allocator.Persistent),
                 WaterLevels = waterLevels,
                 HasWater = waterLevels.Length == count,
                 Output = output,

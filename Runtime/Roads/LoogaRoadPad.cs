@@ -8,7 +8,8 @@ using UnityEngine.Splines;
 namespace LoogaSoft.Terrain.Roads
 {
     /// <summary>
-    /// A flat pad that roads join, for example a site or a parking area: a stamp group with a closed outline spline.
+    /// A flat pad that roads join, for example a site or a parking area: an object with a closed outline spline. It is
+    /// one outline of a <see cref="LoogaPadStamp"/>, or a group with its own stamps.
     /// Keeps the linked road knots on the pad. When the pad moves or turns, the linked knots move with it. The next
     /// knots of each road ease toward the new position.
     /// </summary>
@@ -19,7 +20,7 @@ namespace LoogaSoft.Terrain.Roads
     /// </remarks>
     [ExecuteAlways, DisallowMultipleComponent]
     [AddComponentMenu("Looga/Roads/Road Pad")]
-    public sealed class LoogaRoadPad : MonoBehaviour
+    public sealed class LoogaRoadPad : LoogaPad
     {
         /// <summary>A run of consecutive knots of one road spline that keeps its position on the pad.</summary>
         [Serializable]

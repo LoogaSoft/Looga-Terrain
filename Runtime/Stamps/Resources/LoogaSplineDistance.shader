@@ -4,6 +4,8 @@
 // width, z = world height of the nearest polyline vertex, w = spline width. 99999 means "not found".
 // A path with an overlap blend uses x and w for the blend sums instead: x = sum of the spline weights, w = sum of the
 // weighted spline heights. The sums are valid where y is found.
+// A pad outline (_PadFade above 0) writes: x = smallest signed distance as a part of the pad fade, y = sum of the pad
+// shares, z = sum of the shares times the pad heights, w = height of the pad with the smallest x.
 Shader "Hidden/Looga/SplineDistance"
 {
     Properties
@@ -79,6 +81,12 @@ Shader "Hidden/Looga/SplineDistance"
             // gets nothing from that spline (no round cap). _LastCurve is the index of the last curve of the spline.
             int _SquareEnds;
             int _LastCurve;
+            // Pad outline: the fade distance and the world height of the pad, in metres. Fade 0 = no pad.
+            float _PadFade;
+            float _PadLevel;
+            // The share of a pad on its own ground is 1 / PAD_FLAT. The edge of another pad has a share near 1, so it
+            // cannot tilt the pad.
+            #define PAD_FLAT 0.0001
 
             struct VertexInput
             {
@@ -288,6 +296,17 @@ Shader "Hidden/Looga/SplineDistance"
                 }
                 float outside = max(0, sqrt(bestSquared) - width);
                 float signedDistance = parity ? -outside : outside;
+                if (_PadFade > 0)
+                {
+                    // The cleared field holds "not found" in every channel. The sums start at zero.
+                    if (last.x >= NOT_FOUND * 0.5) last = float4(NOT_FOUND, 0, 0, 0);
+                    float part = signedDistance / _PadFade;
+                    float padWeight = saturate(1 - part);
+                    float share = padWeight / (1 - padWeight + PAD_FLAT);
+                    last.yz += share * float2(1, _PadLevel);
+                    if (part < last.x) last.xw = float2(part, _PadLevel);
+                    return last;
+                }
                 if (_AreaMode)
                 {
                     // Areas combine to the smallest signed distance.
@@ -444,6 +463,48 @@ Shader "Hidden/Looga/SplineDistance"
                 if (outer >= 0) return 0;
 
                 return outer / (inner - outer);
+            }
+            ENDCG
+        }
+
+        // Pass 4: pads for the cache format. x = smallest distance as a part of the pad fade, y = pad height: the mean
+        // by the shares, or the height of the nearest pad where no pad has a share.
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 4.5
+            #include "UnityCG.cginc"
+
+            Texture2D _MainTex;
+            SamplerState sampler_MainTex;
+
+            struct CopyInput
+            {
+                float4 vertex : POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            struct CopyFragment
+            {
+                float4 vertex : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            CopyFragment vert(CopyInput input)
+            {
+                CopyFragment output;
+                output.vertex = UnityObjectToClipPos(input.vertex);
+                output.uv = input.uv;
+                return output;
+            }
+
+            float4 frag(CopyFragment input) : SV_Target
+            {
+                float4 field = _MainTex.Sample(sampler_MainTex, input.uv);
+                bool mixed = field.x < 1 && field.y > 0;
+                return float4(field.x, mixed ? field.z / field.y : field.w, 0, 0);
             }
             ENDCG
         }
