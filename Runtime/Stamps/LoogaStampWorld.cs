@@ -3392,14 +3392,23 @@ namespace LoogaSoft.Terrain.Stamps
             if (readers && sourceChanged)
             {
                 worldRegion = Grow(worldRegion, PlacementFieldMaps.UpdateMargin);
+                // In hierarchy order: a clear stamp works on the stamps before it.
+                var earlier = new List<LoogaObjectStamp>();
                 foreach (LoogaPlacementModifier modifier in all)
                 {
-                    if (!ReadsPlacementFields(modifier)) continue;
-                    if (modifier is LoogaObjectStamp reader)
+                    bool reads = ReadsPlacementFields(modifier);
+                    if (modifier is LoogaObjectStamp stamp)
                     {
-                        stamps.Add(reader);
+                        if (reads) stamps.Add(stamp);
+                        // The evaluation places a field source before the fields, so these clears do not change it.
+                        if (!PlacesBeforeFields(stamp)) earlier.Add(stamp);
                     }
-                    details |= modifier is LoogaDetailStamp;
+                    else if (reads && modifier is LoogaClearStamp { isActiveAndEnabled: true } clear)
+                    {
+                        if (clear.ClearObjects) stamps.UnionWith(earlier);
+                        details |= clear.ClearDetails;
+                    }
+                    details |= reads && modifier is LoogaDetailStamp;
                 }
             }
             List<StampTile> tiles = GetTiles(worldRegion);
@@ -4136,6 +4145,7 @@ namespace LoogaSoft.Terrain.Stamps
             _textureModifiers = textureModifiers;
             bool sources = false;
             bool readers = false;
+            var layers = new List<int>();
             foreach (LoogaPlacementModifier modifier in modifiers)
             {
                 if (modifier is LoogaObjectStamp stamp)
@@ -4145,7 +4155,11 @@ namespace LoogaSoft.Terrain.Stamps
                 }
                 else if (modifier is LoogaDetailStamp detail)
                 {
-                    Placements.RegisterDetailLayer(detail.DetailLayer);
+                    detail.GetDetailLayers(layers);
+                    foreach (int layer in layers)
+                    {
+                        Placements.RegisterDetailLayer(layer);
+                    }
                 }
                 readers |= LoogaStampWorld.ReadsPlacementFields(modifier);
             }

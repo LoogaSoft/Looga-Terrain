@@ -245,6 +245,38 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             AssertStoredEqualsFull();
         }
 
+        // The clears read the distance to the trees. A change of the trees also updates the details and the objects that
+        // the clears remove, not only the trees.
+        [Test]
+        public void ChangeOfAFieldSourceUpdatesWhatItsClearsRemove()
+        {
+            // Clear map texels of 2 m, so the clear finds each tree.
+            foreach (TerrainData data in _data)
+            {
+                data.alphamapResolution = 512;
+            }
+            LoogaObjectStamp trees = AddObjectStamp(new Vector3(1000f, 0f, 500f));
+            trees.name = "Trees";
+            trees.SetFieldSource(PlacementFieldSource.CanopyAndFootprint);
+            LoogaObjectStamp bushes = AddObjectStamp(new Vector3(1000f, 0f, 500f));
+            bushes.name = "Bushes";
+            AddDetailStamp(new Vector3(1000f, 0f, 500f), 1f);
+            var clear = new GameObject("Clear near trees").AddComponent<LoogaClearStamp>();
+            clear.transform.SetParent(_world.transform, false);
+            clear.Falloff.SetShape(FalloffShape.Global, Vector2.one, FalloffEasing.Linear);
+            clear.SetClear(true, true, 1f, false);
+            clear.FieldFilter.Set(true, TerrainField.ObjectFootDistance, new Vector2(-1f, 6f), Vector2.zero);
+            clear.MarkChanged();
+            _world.RebuildPlacements();
+            List<Vector3> before = Sorted(_world.StoredPlacements.Get(bushes, 0));
+
+            Rect old = trees.GetCullRect();
+            trees.transform.position += new Vector3(200f, 0f, 0f);
+            _world.UpdatePlacementRegion(Union(old, trees.GetCullRect()), modifier => modifier == trees);
+            Assert.That(Sorted(_world.StoredPlacements.Get(bushes, 0)), Is.Not.EqualTo(before), "bushes follow the trees");
+            AssertStoredEqualsFull();
+        }
+
         // The ferns have the candidates of the trees, so one stands at each kept tree and none at a pruned one. Both tiles
         // place the candidates on their common edge. The pruning keeps one of two trees there, but the ferns do not prune.
         private void AssertFernsStandAtTheKeptTrees(LoogaObjectStamp ferns, LoogaObjectStamp trees)

@@ -90,6 +90,41 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(tile[Index(50f, 95f)], Is.EqualTo(Steps(60f)), "Far above the edge across the tile");
         }
 
+        // An area without its own spline uses two other areas: one with a spline, one with a child outline. An area that is
+        // switched off does not count.
+        [Test]
+        public void SplineAreaUsesTheOutlinesOfOtherAreas()
+        {
+            LoogaSplineArea first = CreateArea(new[] { new float3(10, 0, 10), new float3(40, 0, 10), new float3(40, 0, 40),
+                new float3(10, 0, 40) });
+            LoogaSplineArea child = CreateArea(new[] { new float3(60, 0, 60), new float3(90, 0, 60), new float3(90, 0, 90),
+                new float3(60, 0, 90) });
+            var second = new GameObject("Second").AddComponent<LoogaSplineArea>();
+            second.transform.SetParent(_world.transform, false);
+            second.Set(null, 256, 20f, false);
+            second.SetChildOutlines(true);
+            child.transform.SetParent(second.transform, true);
+            var both = new GameObject("Both").AddComponent<LoogaSplineArea>();
+            both.transform.SetParent(_world.transform, false);
+            both.Set(null, 256, 20f, false);
+            both.SetOtherAreas(new[] { first, second, first, both, null });
+            var outlines = new List<SplineContainer>();
+            both.GetOutlines(outlines);
+            Assert.That(outlines.Count, Is.EqualTo(2), "Each outline one time");
+            Assert.That(both.ReachesRegion(new Rect(20f, 20f, 5f, 5f)), Is.True, "Reaches the first area");
+
+            LoogaHeightStamp stamp = AddStamp(HeightCombineMode.Override, 60f, FalloffShape.SplineArea);
+            stamp.Falloff.SetSplineArea(both, 5f, 0f);
+            ushort[] tile = Evaluate();
+            Assert.That(tile[Index(25f, 25f)], Is.EqualTo(Steps(60f)), "In the first area");
+            Assert.That(tile[Index(75f, 75f)], Is.EqualTo(Steps(60f)), "In the second area");
+            Assert.That(tile[Index(75f, 25f)], Is.EqualTo(Steps(20f)), "Outside both areas");
+
+            first.gameObject.SetActive(false);
+            both.GetOutlines(outlines);
+            Assert.That(outlines.Count, Is.EqualTo(1), "An area that is off does not count");
+        }
+
         [Test]
         public void SplineAreaEdgeFalloffIsFullAlongTheLineOnBothSides()
         {

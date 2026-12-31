@@ -1255,7 +1255,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         private static bool HasOutlines(MonoBehaviour modifier)
         {
             LoogaSplineArea area = PathOf(modifier) ? null : AreaOf(modifier);
-            return area && area.ChildOutlines;
+            return area && area.CombinesOutlines;
         }
 
         private static Object FieldOwner(MonoBehaviour modifier)
@@ -1619,7 +1619,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             if (path) return ContainerChange(state, path.Spline);
             LoogaSplineArea area = AreaOf(modifier);
             if (!area) return null;
-            return area.ChildOutlines ? OutlineChange(state, area) : ContainerChange(state, area.Spline);
+            return area.CombinesOutlines ? OutlineChange(state, area) : ContainerChange(state, area.Spline);
         }
 
         // World region of the outlines of an area that changed, came or went since the last capture, or null.

@@ -110,6 +110,32 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             AssertLayer(placements, 1, 127);
         }
 
+        // One stamp gives all of its layers the same coverage. A layer that an earlier stamp painted keeps the larger
+        // value, a layer in the list two times counts one time, and a layer that the terrain does not have is ignored.
+        [TestCase(0.3f, 224)]
+        [TestCase(1f, 255)]
+        public void StampPaintsMoreLayers(float earlier, int expected)
+        {
+            AddDetailStamp(1, earlier);
+            LoogaDetailStamp stamp = AddDetailStamp(0, 0.878f);
+            stamp.SetMoreDetailLayers(new[] { 1, 0, 1, 7 });
+            StampPlacements placements = _world.EvaluatePlacements();
+            AssertLayer(placements, 0, 224);
+            AssertLayer(placements, 1, expected);
+        }
+
+        [Test]
+        public void StampDoesNotDisplaceItsOwnLayers()
+        {
+            AddDetailStamp(1, 1f);
+            LoogaDetailStamp stamp = AddDetailStamp(0, 0.5f);
+            stamp.SetMoreDetailLayers(new[] { 1 });
+            stamp.SetDisplacement(0.6f, new[] { 1 });
+            StampPlacements placements = _world.EvaluatePlacements();
+            AssertLayer(placements, 0, 127);
+            AssertLayer(placements, 1, 255);
+        }
+
         [Test]
         public void WeightOutsideTheRangeGivesZero()
         {

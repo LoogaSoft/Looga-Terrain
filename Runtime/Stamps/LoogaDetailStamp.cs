@@ -4,9 +4,10 @@ using UnityEngine;
 namespace LoogaSoft.Terrain.Stamps
 {
     /// <summary>
-    /// Paints one terrain detail layer, such as grass, in an area. Each detail texel gets the filtered stamp weight as
-    /// a coverage value from 0 to 255. Detail stamps of the same layer keep the larger value. The terrains must use
-    /// the coverage detail scatter mode, and the layer index refers to the terrain detail prototype list.
+    /// Paints terrain detail layers, such as grass, in an area. Each detail texel gets the filtered stamp weight as a
+    /// coverage value from 0 to 255, the same in all layers of the stamp. Detail stamps of the same layer keep the larger
+    /// value. The terrains must use the coverage detail scatter mode, and a layer index refers to the terrain detail
+    /// prototype list.
     /// </summary>
     [AddComponentMenu("Looga/Stamps/Detail Stamp")]
     public sealed class LoogaDetailStamp : LoogaPlacementModifier
@@ -14,6 +15,8 @@ namespace LoogaSoft.Terrain.Stamps
         [Header("Detail")]
         [Tooltip("Index in the detail prototype list of the terrains.")]
         [SerializeField, Min(0)] private int _detailLayer;
+        [Tooltip("More detail layers that get the same coverage. Use one stamp for all plants that grow by the same rule.")]
+        [SerializeField] private List<int> _moreDetailLayers = new();
         [Tooltip("Multiplies the stamp weight.")]
         [SerializeField, Min(0f)] private float _weight = 1f;
         [Tooltip("Detail texels with a weight outside this range get 0.")]
@@ -63,7 +66,8 @@ namespace LoogaSoft.Terrain.Stamps
         [Tooltip("Lowers the displaced layers where this stamp paints: each value is multiplied by 1 - displacement x " +
                  "this stamp's coverage. Below 1 the other details thin out but do not leave a gap.")]
         [SerializeField, Range(0f, 1f)] private float _displacement;
-        [Tooltip("Detail layers that make room for this stamp. Only the values of earlier stamps change.")]
+        [Tooltip("Detail layers that make room for this stamp. Only the values of earlier stamps change, and the " +
+                 "layers of this stamp stay.")]
         [SerializeField] private List<int> _displacedLayers = new();
 
         // 0 = saved before slopes were true angles. See StampUpgrade.
@@ -71,7 +75,10 @@ namespace LoogaSoft.Terrain.Stamps
         // Read only by the upgrade of old data: 1 = the slope filter already used the true angle.
         [SerializeField, HideInInspector] private int _slopeMeasure;
 
+        /// <summary>The first detail layer of the stamp.</summary>
         public int DetailLayer => _detailLayer;
+        /// <summary>The detail layers after the first one. They get the same coverage.</summary>
+        public IReadOnlyList<int> MoreDetailLayers => _moreDetailLayers;
         public float Weight => _weight;
         public Vector2 WeightRange => _weightRange;
         /// <summary>The area of the stamp: the area of its biome (<see cref="LoogaBiome"/>) when it is under one.</summary>
@@ -104,6 +111,24 @@ namespace LoogaSoft.Terrain.Stamps
             _clampFalloffTexture = clampFalloffTexture;
             _occludedByPaths = occludedByPaths;
             MarkChanged();
+        }
+
+        /// <summary>Sets the detail layers that get the same coverage as the first one.</summary>
+        public void SetMoreDetailLayers(IEnumerable<int> layers)
+        {
+            _moreDetailLayers = new List<int>(layers);
+            MarkChanged();
+        }
+
+        /// <summary>Gets each detail layer of the stamp one time.</summary>
+        internal void GetDetailLayers(List<int> layers)
+        {
+            layers.Clear();
+            layers.Add(_detailLayer);
+            foreach (int layer in _moreDetailLayers)
+            {
+                if (layer >= 0 && !layers.Contains(layer)) layers.Add(layer);
+            }
         }
 
         /// <summary>Sets the layers that make room for this stamp and the displacement from 0 to 1.</summary>

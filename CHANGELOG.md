@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added: Other Areas of the spline area. An area also uses the outlines of other areas, so one stamp works in all of them, for example a plant
+  that grows in two biomes. An edit of one outline updates only the ground near it.
+- Added: More Detail Layers of the detail stamp. One stamp paints any number of detail layers with the same coverage, in place of one stamp for each
+  plant. The coverage is calculated one time for all layers.
+- Fixed: an edit of trees or other objects left old grass and small plants around them when a clear stamp keeps the ground near objects free. The
+  update now also places what such a clear removes.
 - Added: Detail Size of the height stamp. It sets the smallest detail of the height texture in metres, so places of different size and with
   different textures get the same smoothness without a mip bias for each one.
 - Added: Passes of the smooth stamp. One stamp repeats its smoothing up to 8 times, for wide and very smooth ground.

@@ -295,6 +295,8 @@ namespace LoogaSoft.Terrain.Stamps
         private readonly WaterDistanceField _waterFields;
         private readonly RenderBuffer[] _renderTargets = new RenderBuffer[3];
         private readonly Vector4[] _textureWeights = new Vector4[TextureFilterLayers];
+        // The detail layers of the stamp that renders now.
+        private readonly List<int> _stampLayers = new();
         private readonly List<Readback> _readbacks = new();
         private readonly List<RenderTexture> _idleAtlases = new();
         // Measured ground fit base radii of the prefabs. A prefab edit takes effect after a domain reload.
@@ -938,14 +940,17 @@ namespace LoogaSoft.Terrain.Stamps
         #endregion
 
         #region Detail stamps
-        // Renders one detail stamp at the detail resolution and keeps the larger value of each texel of its layer. The
-        // terrains use coverage mode, so the prototype density does not change the values.
+        // Renders one detail stamp at the detail resolution one time, and keeps the larger value of each texel in each of
+        // its layers. The terrains use coverage mode, so the prototype density does not change the values.
         private void RenderDetails(in StampTile tile, LoogaDetailStamp stamp, TextureStampEvaluator.TileLayers layers,
             RenderTexture clearMap, RenderTexture pathMask,
             Dictionary<int, RenderTexture> detailLayers)
         {
             TerrainData data = tile.Terrain.terrainData;
-            if (stamp.DetailLayer >= data.detailPrototypes.Length) return;
+            stamp.GetDetailLayers(_stampLayers);
+            int layerCount = data.detailPrototypes.Length;
+            _stampLayers.RemoveAll(layer => layer >= layerCount);
+            if (_stampLayers.Count == 0) return;
             StampFilterBinding.SetStamp(_material, tile, stamp.transform, stamp.Weight, stamp.ClampFalloffTexture);
             HeightStampEvaluator.SetFalloff(_target, tile, stamp.Falloff, _distanceFields, _waterFields,
                 LoogaStampTextureSource.FalloffTextureOf(stamp, stamp.Falloff));
@@ -971,17 +976,23 @@ namespace LoogaSoft.Terrain.Stamps
             Graphics.Blit(null, result, _material, DetailPass);
             LastDetailPassCount++;
             DisplaceLayers(stamp, result, detailLayers);
-            if (detailLayers.TryGetValue(stamp.DetailLayer, out RenderTexture previous))
+            foreach (int layer in _stampLayers)
             {
                 RenderTexture merged = CreateDetailLayer(data.detailResolution);
-                _material.SetTexture(MainTexId, previous);
-                _material.SetTexture(MergeId, result);
-                Graphics.Blit(previous, merged, _material, MergePass);
-                Release(previous);
-                Release(result);
-                result = merged;
+                if (detailLayers.TryGetValue(layer, out RenderTexture previous))
+                {
+                    _material.SetTexture(MainTexId, previous);
+                    _material.SetTexture(MergeId, result);
+                    Graphics.Blit(previous, merged, _material, MergePass);
+                    Release(previous);
+                }
+                else
+                {
+                    Graphics.CopyTexture(result, merged);
+                }
+                detailLayers[layer] = merged;
             }
-            detailLayers[stamp.DetailLayer] = result;
+            Release(result);
         }
 
         // The displaced layers of earlier stamps make room for the stamp: value x (1 - displacement x stamp value).
@@ -991,7 +1002,7 @@ namespace LoogaSoft.Terrain.Stamps
             if (stamp.Displacement <= 0f) return;
             foreach (int layer in stamp.DisplacedLayers)
             {
-                if (layer == stamp.DetailLayer || !detailLayers.TryGetValue(layer, out RenderTexture displaced)) continue;
+                if (_stampLayers.Contains(layer) || !detailLayers.TryGetValue(layer, out RenderTexture displaced)) continue;
                 RenderTexture thinned = CreateDetailLayer(displaced.width);
                 _material.SetTexture(MainTexId, displaced);
                 _material.SetTexture(MergeId, stampLayer);
