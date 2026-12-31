@@ -62,7 +62,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         {
             var pad = new GameObject(GameObjectUtility.GetUniqueNameForSibling(parent, "Pad"));
             pad.transform.SetParent(parent, false);
-            pad.transform.SetPositionAndRotation(GroundAtViewCentre(), Quaternion.identity);
+            pad.transform.SetPositionAndRotation(StampSceneView.GroundAtCentre(), Quaternion.identity);
             const float half = 0.5f * NewPadSize;
             pad.AddComponent<SplineContainer>().Spline = new Spline(new[]
             {
@@ -71,22 +71,6 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             }, TangentMode.Linear, true);
             Undo.RegisterCreatedObjectUndo(pad, "Add pad");
             return pad;
-        }
-
-        // The point that the Scene view looks at, on the terrain below or above it.
-        private static Vector3 GroundAtViewCentre()
-        {
-            SceneView view = SceneView.lastActiveSceneView;
-            Vector3 point = view ? view.pivot : Vector3.zero;
-            foreach (UnityEngine.Terrain terrain in UnityEngine.Terrain.activeTerrains)
-            {
-                Vector3 local = point - terrain.transform.position;
-                Vector3 size = terrain.terrainData ? terrain.terrainData.size : Vector3.zero;
-                if (local.x < 0f || local.z < 0f || local.x > size.x || local.z > size.z) continue;
-                point.y = terrain.SampleHeight(point) + terrain.transform.position.y;
-                break;
-            }
-            return point;
         }
     }
 }

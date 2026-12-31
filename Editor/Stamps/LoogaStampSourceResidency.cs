@@ -97,6 +97,9 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     sources.Add(height.TextureId);
                     Add(sources, height.Falloff);
                     break;
+                case LoogaStampPlace place:
+                    sources.Add(place.HeightTextureId);
+                    break;
                 case LoogaTextureStamp texture:
                     Add(sources, texture.Falloff);
                     break;

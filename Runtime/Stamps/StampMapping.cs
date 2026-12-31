@@ -80,6 +80,15 @@ namespace LoogaSoft.Terrain.Stamps
             return Rect.MinMaxRect(position.x - halfX, position.z - halfZ, position.x + halfX, position.z + halfZ);
         }
 
+        /// <summary>Draws the box of a stamp in the Scene view. Gizmo methods call it.</summary>
+        internal static void DrawBox(Transform stamp)
+        {
+            Vector3 scale = stamp.lossyScale;
+            Gizmos.color = new Color(0.3f, 0.8f, 1f, 1f);
+            Gizmos.matrix = Matrix4x4.TRS(stamp.position, Quaternion.Euler(0f, stamp.eulerAngles.y, 0f), Vector3.one);
+            Gizmos.DrawWireCube(new Vector3(0f, scale.y * 0.5f, 0f), scale);
+        }
+
         /// <summary>True when two rectangles overlap or touch (Bounds.Intersects rule).</summary>
         internal static bool Touches(Rect a, Rect b)
         {

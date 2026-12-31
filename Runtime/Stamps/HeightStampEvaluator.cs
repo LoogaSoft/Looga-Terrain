@@ -189,6 +189,8 @@ namespace LoogaSoft.Terrain.Stamps
         // limit. ReleaseSnapshots releases the copies.
         private readonly Dictionary<UnityEngine.Terrain, Dictionary<LoogaHeightSnapshot, RenderTexture>>
             _carriedSnapshots = new();
+        // The places of the current stamp.
+        private readonly List<LoogaStampPlace> _places = new();
         // The area of each modifier of the open pass, or null outside a pass. See BeginPass.
         private Dictionary<LoogaHeightModifier, Rect> _passAreas;
 
@@ -685,17 +687,18 @@ namespace LoogaSoft.Terrain.Stamps
                     continue;
                 }
                 if (!StampMapping.Touches(AreaOf(modifier), tileRect) || !modifier.ReachesRegion(tileRect)) continue;
-                if (modifier is LoogaHeightStamp stamp)
+                if (modifier is LoogaHeightStamp { ChildPlaces: true } manyPlaces)
                 {
-                    Matrix4x4 tileToStamp = StampMapping.TileToStamp(tile, stamp.transform);
-                    RectInt texels = StampMapping.StampTexels(tileToStamp, size);
-                    if (texels.width <= 0 || texels.height <= 0) continue;
-                    _computeTarget.Kernel = _applyKernel;
-                    _compute.SetTexture(_applyKernel, HeightsId, heights);
-                    _compute.SetInts(RectOffsetId, texels.x, texels.y);
-                    _compute.SetInts(RectSizeId, texels.width, texels.height);
-                    SetStampParameters(_computeTarget, tile, stamp, tileToStamp);
-                    Dispatch(_applyKernel, texels.width, texels.height);
+                    manyPlaces.GetPlaces(_places);
+                    foreach (LoogaStampPlace place in _places)
+                    {
+                        if (!StampMapping.Touches(place.Area, tileRect)) continue;
+                        ApplyStamp(tile, manyPlaces, place.transform, manyPlaces.EvaluatedTextureOf(place), heights);
+                    }
+                }
+                else if (modifier is LoogaHeightStamp stamp)
+                {
+                    if (!ApplyStamp(tile, stamp, stamp.transform, stamp.EvaluatedTexture, heights)) continue;
                 }
                 else if (modifier is LoogaHeightLayerStamp layers)
                 {
@@ -753,6 +756,23 @@ namespace LoogaSoft.Terrain.Stamps
                 }
                 LastStampCount++;
             }
+        }
+
+        // Applies a height stamp to the area of a transform: its own or the transform of a place. False when the area has
+        // no sample on the tile.
+        private bool ApplyStamp(in StampTile tile, LoogaHeightStamp stamp, Transform area, Texture texture,
+            RenderTexture heights)
+        {
+            Matrix4x4 tileToStamp = StampMapping.TileToStamp(tile, area);
+            RectInt texels = StampMapping.StampTexels(tileToStamp, tile.Resolution);
+            if (texels.width <= 0 || texels.height <= 0) return false;
+            _computeTarget.Kernel = _applyKernel;
+            _compute.SetTexture(_applyKernel, HeightsId, heights);
+            _compute.SetInts(RectOffsetId, texels.x, texels.y);
+            _compute.SetInts(RectSizeId, texels.width, texels.height);
+            SetStampParameters(_computeTarget, tile, stamp, area, texture, tileToStamp);
+            Dispatch(_applyKernel, texels.width, texels.height);
+            return true;
         }
 
         private void ApplyLayer(in StampTile tile, in HeightLayer layer, RenderTexture heights)
@@ -929,16 +949,14 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         private void SetStampParameters(IParameterTarget target, in StampTile tile, LoogaHeightStamp stamp,
-            Matrix4x4 tileToStamp)
+            Transform area, Texture texture, Matrix4x4 tileToStamp)
         {
             // Stamp heights in heightmap texture units. A flat stamp samples 0 and gives the bottom height.
-            Transform transform = stamp.transform;
-            float bottom = tile.WorldToLocal.MultiplyPoint3x4(transform.position).y;
-            float top = bottom + transform.lossyScale.y;
+            float bottom = tile.WorldToLocal.MultiplyPoint3x4(area.position).y;
+            float top = bottom + area.lossyScale.y;
             bool usePowerTilt = stamp.Power != 1f || stamp.Tilt != Vector2.zero;
 
             target.SetMatrix(TileToStampId, tileToStamp);
-            Texture texture = stamp.EvaluatedTexture;
             target.SetTexture(StampTextureId, texture ? texture : Texture2D.blackTexture);
             target.SetFloat(MipBiasId, stamp.MipBias);
             target.SetInt(UsePowerTiltId, usePowerTilt ? 1 : 0);

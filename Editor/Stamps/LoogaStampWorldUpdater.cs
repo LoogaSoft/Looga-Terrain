@@ -116,6 +116,20 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         }
 
         // Last state of a water source that a used water area lists.
+        // The state of one place of a stamp at the last capture.
+        private struct PlaceState
+        {
+            internal LoogaStampPlace Place;
+            internal int Revision;
+            internal Matrix4x4 Transform;
+            internal Rect Area;
+
+            internal bool Same(in PlaceState other)
+            {
+                return ReferenceEquals(Place, other.Place) && Revision == other.Revision && Transform == other.Transform;
+            }
+        }
+
         private sealed class SourceState
         {
             internal bool Active;
@@ -137,6 +151,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             internal readonly Dictionary<SplineContainer, ContainerState> Containers = new();
             // Last outlines of each spline area with child outlines.
             internal readonly Dictionary<LoogaSplineArea, Dictionary<SplineContainer, ContainerState>> Outlines = new();
+            // The places of each stamp with child places.
+            internal readonly Dictionary<MonoBehaviour, List<PlaceState>> Places = new();
             internal readonly List<MonoBehaviour> HeightOrder = new();
             internal readonly List<MonoBehaviour> TextureOrder = new();
             internal readonly List<MonoBehaviour> PlacementOrder = new();
@@ -206,6 +222,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         private static readonly Dictionary<LoogaSplineArea, Rect?> _outlineChanges = new();
         private static readonly List<SplineContainer> _outlines = new();
         private static readonly List<SplineContainer> _removedOutlines = new();
+        private static readonly List<LoogaStampPlace> _places = new();
+        private static readonly List<PlaceState> _placeStates = new();
         // Passes that read each water area in this tick, and the used areas of each source.
         private static readonly Dictionary<LoogaWaterArea, WaterUse> _waterUses = new();
         private static readonly Dictionary<LoogaWaterSource, List<LoogaWaterArea>> _sourceAreas = new();
@@ -898,6 +916,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             foreach (MonoBehaviour modifier in removed)
             {
                 state.Modifiers.Remove(modifier);
+                state.Places.Remove(modifier);
             }
             state.HeightOrder.Clear();
             state.HeightOrder.AddRange(_heightModifiers);
@@ -929,6 +948,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 current.Cull = GetCullRect(modifier);
                 state.Modifiers[modifier] = current;
                 SplineChange(state, modifier);
+                PlaceChange(state, modifier);
                 // A new modifier updates its whole area, which includes any region that its source reported.
                 SourceChange(modifier);
                 if (!first && current.Active)
@@ -949,8 +969,9 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
             bool ownChange = !Same(previous, current) || UsesChangedTexture(modifier);
             Rect? splineChange = SplineChange(state, modifier);
+            Rect? placeChange = PlaceChange(state, modifier);
             Rect? sourceChange = SourceChange(modifier);
-            if (!ownChange && !splineChange.HasValue && !sourceChange.HasValue) return null;
+            if (!ownChange && !splineChange.HasValue && !placeChange.HasValue && !sourceChange.HasValue) return null;
 
             if (!previous.Active && current.Active && state.WaitingAtLoad.Remove(modifier))
             {
@@ -1003,6 +1024,10 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 world.InvalidateDistanceFields(FieldOwner(modifier), reach);
                 if (current.Active) dirty = reach;
             }
+            if (placeChange.HasValue && current.Active)
+            {
+                dirty = Union(dirty, placeChange.Value);
+            }
             // A texture source reports only the area where its textures changed.
             if (sourceChange.HasValue && current.Active)
             {
@@ -1014,7 +1039,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 // Active also changes when a stamp waits for the result of its texture source or neighbourhood.
                 string reason = previous.Active != current.Active ? current.Active ? "became active" : "became inactive" :
                     !Same(previous, current) ? "settings or transform" : UsesChangedTexture(modifier) ? "texture" :
-                    cullChanged ? "bounds" : splineChange.HasValue ? "spline" : "texture source region";
+                    placeChange.HasValue ? "place" : cullChanged ? "bounds" : splineChange.HasValue ? "spline" : "texture source region";
                 NoteChange(world, Describe(modifier, reason, dirty.Value));
             }
             return dirty;
@@ -1127,7 +1152,15 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         {
             changed ??= _changedTextures;
             if (changed.Count == 0) return false;
-            if (modifier is LoogaHeightStamp height && Contains(changed, height.TextureId)) return true;
+            if (modifier is LoogaHeightStamp height)
+            {
+                if (Contains(changed, height.TextureId)) return true;
+                height.GetPlaces(_places);
+                foreach (LoogaStampPlace place in _places)
+                {
+                    if (Contains(changed, place.HeightTextureId)) return true;
+                }
+            }
             if (modifier is LoogaObjectStamp objects && (Contains(changed, objects.WeightNoise.TextureId) ||
                 Contains(changed, objects.Weight2Noise.TextureId)))
             {
@@ -1516,6 +1549,64 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 if ((use & WaterUse.Textures) != 0) textures = Union(textures, reach);
                 if ((use & WaterUse.Placements) != 0) placements.AddAll(reach);
             }
+        }
+        #endregion
+
+        #region Places
+        // World region of the places of a stamp that changed, came, went or got another order since the last capture, or
+        // null. The first call for a stamp only stores its places.
+        private static Rect? PlaceChange(WorldState state, MonoBehaviour modifier)
+        {
+            if (modifier is not LoogaHeightStamp { ChildPlaces: true } stamp)
+            {
+                state.Places.Remove(modifier);
+                return null;
+            }
+            bool first = !state.Places.TryGetValue(modifier, out List<PlaceState> previous);
+            stamp.GetPlaces(_places);
+            _placeStates.Clear();
+            foreach (LoogaStampPlace place in _places)
+            {
+                _placeStates.Add(new PlaceState
+                {
+                    Place = place, Revision = place.Revision, Transform = place.transform.localToWorldMatrix, Area = place.Area
+                });
+            }
+            if (first)
+            {
+                state.Places[modifier] = new List<PlaceState>(_placeStates);
+                return null;
+            }
+            Rect? region = CompareLists(previous, _placeStates);
+            if (region.HasValue)
+            {
+                previous.Clear();
+                previous.AddRange(_placeStates);
+            }
+            return region;
+        }
+
+        // The area of the places between the first and the last difference. With an equal number of places, a place that
+        // did not change is not in the area.
+        private static Rect? CompareLists(List<PlaceState> previous, List<PlaceState> current)
+        {
+            int shorter = Mathf.Min(previous.Count, current.Count);
+            int start = 0;
+            while (start < shorter && previous[start].Same(current[start])) start++;
+            int end = 0;
+            while (end < shorter - start && previous[previous.Count - 1 - end].Same(current[current.Count - 1 - end])) end++;
+
+            bool sameCount = previous.Count == current.Count;
+            Rect? region = null;
+            for (int i = start; i < previous.Count - end; i++)
+            {
+                if (!sameCount || !previous[i].Same(current[i])) region = Union(region, previous[i].Area);
+            }
+            for (int i = start; i < current.Count - end; i++)
+            {
+                if (!sameCount || !previous[i].Same(current[i])) region = Union(region, current[i].Area);
+            }
+            return region;
         }
         #endregion
 
