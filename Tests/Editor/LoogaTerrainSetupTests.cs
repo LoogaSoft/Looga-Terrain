@@ -1,8 +1,10 @@
+using System.Collections.Generic;
 using System.Linq;
 using LoogaSoft.Terrain.Editor;
 using LoogaSoft.Terrain.Stamps;
 using LoogaSoft.Terrain.Instances;
 using LoogaSoft.Terrain.Surface;
+using LoogaSoft.Terrain.Surface.Editor;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -206,6 +208,40 @@ namespace LoogaSoft.Terrain.Tests
         }
 
         [Test]
+        public void LayersTabShowsEachSetting()
+        {
+            var surface = ScriptableObject.CreateInstance<LoogaTerrainSurface>();
+            try
+            {
+                surface.SetLayers(new[] { new LoogaTerrainSurface.Layer() });
+                SerializedProperty layer = new SerializedObject(surface).FindProperty("_layers").GetArrayElementAtIndex(0);
+                var shown = new HashSet<string>();
+                foreach ((string _, string[] fields) in LoogaTerrainSurfaceEditor.LayerGroups)
+                {
+                    foreach (string field in fields)
+                    {
+                        Assert.That(layer.FindPropertyRelative(field), Is.Not.Null, field);
+                        shown.Add(layer.propertyPath + "." + field);
+                    }
+                }
+
+                SerializedProperty child = layer.Copy();
+                SerializedProperty end = layer.GetEndProperty();
+                child.NextVisible(true);
+                while (!SerializedProperty.EqualContents(child, end))
+                {
+                    bool isGroup = child.propertyPath.EndsWith("._sources");
+                    Assert.That(isGroup || shown.Contains(child.propertyPath), Is.True, child.propertyPath);
+                    child.NextVisible(isGroup);
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(surface);
+            }
+        }
+
+        [Test]
         public void VirtualTexturePagesFollowTheScreen()
         {
             var settings = ScriptableObject.CreateInstance<VirtualTextureSettings>();
@@ -217,6 +253,11 @@ namespace LoogaSoft.Terrain.Tests
                 Assert.That(settings.PagesForPixels(VirtualTextureSettings.ReferencePixels), Is.EqualTo(full));
                 Assert.That(settings.PagesForPixels(VirtualTextureSettings.ReferencePixels / 4), Is.EqualTo(full / 2));
                 Assert.That(settings.PagesForPixels(VirtualTextureSettings.ReferencePixels * 100), Is.EqualTo(VirtualTextureSettings.MaxResidentPages));
+
+                int revision = settings.Revision;
+                settings.CacheSize = VirtualTextureCacheSize.Pages256;
+                Assert.That(settings.PagesForPixels(VirtualTextureSettings.ReferencePixels), Is.EqualTo(256));
+                Assert.That(settings.Revision, Is.Not.EqualTo(revision));
                 settings.Configure(1024, 32);
                 Assert.That(settings.PagesForPixels(VirtualTextureSettings.ReferencePixels), Is.EqualTo(32));
             }
@@ -298,13 +339,14 @@ namespace LoogaSoft.Terrain.Tests
         }
 
         [Test]
-        public void InspectorDrawsEachTabAndASearch([Values("0", "1", "2", "3", "4", "shadow", "backlight")] string page,
+        public void InspectorDrawsEachTabAndASearch([Values("0", "1", "2", "3", "4", "5", "shadow", "backlight")] string page,
             [Values] bool stamps)
         {
             CreateTerrain(null);
             LoogaTerrain world = CreateWorld();
             world.UseVirtualTexture = true;
             world.Surface = ScriptableObject.CreateInstance<LoogaTerrainSurface>();
+            world.Surface.SetLayers(new[] { new LoogaTerrainSurface.Layer() });
             LoogaTerrainSetupUtility.Configure(world);
             if (stamps)
             {

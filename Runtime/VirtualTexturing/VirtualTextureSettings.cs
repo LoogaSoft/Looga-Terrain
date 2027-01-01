@@ -3,9 +3,21 @@ using UnityEngine;
 
 namespace LoogaSoft.Terrain
 {
+    /// <summary>The number of ground pages that the virtual texture keeps in GPU memory.</summary>
+    public enum VirtualTextureCacheSize
+    {
+        /// <summary>From the number of screen pixels.</summary>
+        Automatic = 0,
+        [InspectorName("256 Pages")] Pages256 = 256,
+        [InspectorName("512 Pages")] Pages512 = 512,
+        [InspectorName("1024 Pages")] Pages1024 = 1024,
+        [InspectorName("2048 Pages")] Pages2048 = 2048
+    }
+
     /// <summary>
-    /// The shaders of the runtime virtual texture, for player builds. The setup makes this asset. Worlds with the same asset
-    /// share one cache. All other values are fixed. Scripts can change some of them for tests. Those changes are not saved.
+    /// The cache size and the shaders of the runtime virtual texture, for player builds. The setup makes this asset. Worlds
+    /// with the same asset share one cache. All other values are fixed. Scripts can change some of them for tests. Those
+    /// changes are not saved.
     /// </summary>
     public sealed class VirtualTextureSettings : ScriptableObject
     {
@@ -41,12 +53,16 @@ namespace LoogaSoft.Terrain
         /// </summary>
         internal const float DirectShadingPageTexel = 0.15f;
 
+        [Tooltip("How many pieces of finished ground stay in GPU memory. Automatic follows the screen size. A smaller cache " +
+                 "uses less memory, but the ground gets less sharp when the view needs more pages. 2048 pages use about 110 MB, " +
+                 "or about 5 times more on a device that cannot compress them.")]
+        [SerializeField] private VirtualTextureCacheSize _cacheSize;
         [SerializeField] private Shader _feedbackShader;
         [SerializeField] private ComputeShader _compressionShader;
         [SerializeField] private ComputeShader _feedbackCompactionShader;
 
         [NonSerialized] private int _virtualResolution = 32768;
-        // 0 = from the screen.
+        // 0 = from the cache size.
         [NonSerialized] private int _fixedPages;
         [NonSerialized] private int _pageUpdatesPerFrame = 16;
         [NonSerialized] private int _feedbackInterval = 4;
@@ -55,6 +71,17 @@ namespace LoogaSoft.Terrain
 
         internal int Revision { get; private set; }
 
+        /// <summary>The cache size. A change makes the cache again.</summary>
+        public VirtualTextureCacheSize CacheSize
+        {
+            get => _cacheSize;
+            set
+            {
+                if (_cacheSize == value) return;
+                _cacheSize = value;
+                Revision++;
+            }
+        }
         /// <summary>The shader that finds the visible pages.</summary>
         public Shader FeedbackShader => _feedbackShader;
         /// <summary>The GPU encoder of the pages.</summary>
@@ -83,7 +110,8 @@ namespace LoogaSoft.Terrain
         /// <summary>Gets the page count for a camera with the given pixels. Steps of 64 pages limit cache rebuilds.</summary>
         public int PagesForPixels(long pixels)
         {
-            if (_fixedPages > 0) return Mathf.Clamp(_fixedPages, 16, MaxResidentPages);
+            int pageCount = _fixedPages > 0 ? _fixedPages : (int)_cacheSize;
+            if (pageCount > 0) return Mathf.Clamp(pageCount, 16, MaxResidentPages);
 
             int reference = CompressesPages ? MaxResidentPages : UncompressedPages;
             if (pixels <= 0) return reference;
@@ -103,7 +131,7 @@ namespace LoogaSoft.Terrain
         }
 
         /// <summary>Changes the cache for tests. Call it before the terrains use the cache. The values are not saved.</summary>
-        /// <param name="residentPages">The page count. 0 = from the screen.</param>
+        /// <param name="residentPages">The page count. 0 = from the cache size.</param>
         public void Configure(int virtualResolution, int residentPages, int pageUpdatesPerFrame = 16, int feedbackInterval = 4,
             bool compressCache = true, bool parallelFeedback = true)
         {

@@ -766,12 +766,10 @@ namespace LoogaSoft.Terrain.Surface
         {
             [SerializeField] private TerrainLayer _terrainLayer;
 
-            [Header("Source Maps")]
             [Tooltip("Empty source maps use the maps of the terrain layer. Off: empty maps get default values.")]
             [SerializeField] private bool _useTerrainLayerMaps = true;
             [SerializeField] private SourceMaps _sources = new();
 
-            [Header("UV")]
             [Tooltip("Texture repeats per world UV unit. Larger values make the texture smaller.")]
             [SerializeField] private Vector2 _uvScale = Vector2.one;
             [SerializeField] private Vector2 _uvOffset;
@@ -780,7 +778,6 @@ namespace LoogaSoft.Terrain.Surface
             [Tooltip("Use stochastic sampling on this layer when the global stochastic switch is on.")]
             [SerializeField] private bool _stochastic = true;
 
-            [Header("Color")]
             [SerializeField] private Color _tint = Color.white;
             [Tooltip("Value added to the color after the contrast. 0 = no change.")]
             [Range(-1f, 1f)]
@@ -792,7 +789,6 @@ namespace LoogaSoft.Terrain.Surface
             [Range(0f, 2f)]
             [SerializeField] private float _saturation = 1f;
 
-            [Header("Material")]
             [Range(0f, 3f)]
             [SerializeField] private float _normalStrength = 1f;
             [Tooltip("Value added to the texture smoothness. 0 = no change.")]
@@ -805,7 +801,6 @@ namespace LoogaSoft.Terrain.Surface
             [Range(0f, 1f)]
             [SerializeField] private float _metallic;
 
-            [Header("Height Blend")]
             [Tooltip("Raises or lowers the texture height. A higher layer wins the height blend.")]
             [Range(-1f, 1f)]
             [SerializeField] private float _heightOffset;
@@ -819,7 +814,6 @@ namespace LoogaSoft.Terrain.Surface
             [Range(0f, 2f)]
             [SerializeField] private float _parallaxDepth = 1f;
 
-            [Header("Anti-Tiling")]
             [Tooltip("Multiplier of the detail noise strength on this layer.")]
             [Range(0f, 2f)]
             [SerializeField] private float _detailNoiseStrength = 1f;
@@ -838,7 +832,6 @@ namespace LoogaSoft.Terrain.Surface
             [Min(0.01f)]
             [SerializeField] private float _resampleUVScale = 1f;
 
-            [Header("World Colour And Ground Cover")]
             [Tooltip("Multiplier of the world colour tint on this layer. 0 keeps the layer colour, for example on rock.")]
             [Range(0f, 1f)]
             [SerializeField] private float _worldColorStrength = 1f;
@@ -851,7 +844,6 @@ namespace LoogaSoft.Terrain.Surface
             [Range(0f, 1f)]
             [SerializeField] private float _bareFarCover;
 
-            [Header("Objects")]
             [Tooltip("Dust that this ground leaves on the base of rocks and other objects that blend into the terrain. " +
                      "Use 1 on sand and dry dirt. 0 = no dust, for example on grass and rock.")]
             [Range(0f, 1f)]
@@ -979,24 +971,22 @@ namespace LoogaSoft.Terrain.Surface
         private static readonly int NormalNoiseTex2Id = Shader.PropertyToID("_LoogaNormalNoiseTex2");
         private static readonly int NormalNoiseTex3Id = Shader.PropertyToID("_LoogaNormalNoiseTex3");
 
-        [Header("Layers")]
         [Tooltip("Terrain layers in control-map order. Every bound terrain must use the same order.")]
         [SerializeField] private List<Layer> _layers = new();
 
-        [Header("Texture Arrays")]
         [Tooltip("Packing layout of the arrays that the builder makes. Compact uses less memory. Quality keeps the " +
                  "normal, smoothness and occlusion closer to the source maps and adds a metallic map.")]
         [SerializeField] private PackingLayout _packing = PackingLayout.Compact;
         [Tooltip("Build the arrays again in the editor when an input of the build changes: a source map, a channel, " +
                  "the layer list, the layout or the resolution. Off: use Rebuild in the inspector.")]
         [SerializeField] private bool _autoRebuild = true;
-        [Tooltip("Albedo in rgb, height in alpha. One slice per layer.")]
-        [SerializeField] private Texture2DArray _albedoArray;
-        [Tooltip("Compact layout: normal x in alpha, normal y in green, smoothness in red, occlusion in blue. " +
-                 "Quality layout: normal x and y in red and green.")]
-        [SerializeField] private Texture2DArray _normalArray;
-        [Tooltip("Quality layout only: smoothness in red, occlusion in green, metallic in blue.")]
-        [SerializeField] private Texture2DArray _maskArray;
+        // The array builder assigns the arrays. Albedo in rgb, height in alpha. One slice per layer.
+        [SerializeField, HideInInspector] private Texture2DArray _albedoArray;
+        // Compact layout: normal x in alpha, normal y in green, smoothness in red, occlusion in blue.
+        // Quality layout: normal x and y in red and green.
+        [SerializeField, HideInInspector] private Texture2DArray _normalArray;
+        // Quality layout only: smoothness in red, occlusion in green, metallic in blue.
+        [SerializeField, HideInInspector] private Texture2DArray _maskArray;
         [HideInInspector]
         [SerializeField] private List<ArrayBuild> _arrayBuilds = new();
         // Mean linear albedo of each albedo array slice (alpha 1 when measured). The editor array builder measures it.
@@ -1004,7 +994,6 @@ namespace LoogaSoft.Terrain.Surface
         [HideInInspector]
         [SerializeField] private Color[] _albedoMeans = Array.Empty<Color>();
 
-        [Header("Array Build")]
         [Tooltip("Width and height of each array slice in pixels.")]
         [SerializeField] private int _arrayResolution = 1024;
         [Tooltip("Anisotropic filtering level of the built arrays. Higher values keep the ground sharp at low view angles.")]
@@ -1026,12 +1015,10 @@ namespace LoogaSoft.Terrain.Surface
                  "from the normal map, as MicroSplat does. Off: height 0.5 and occlusion 1.")]
         [SerializeField] private bool _generateMissingFromNormal;
 
-        [Header("Mapping")]
         [Tooltip("UV units per world meter on the top projection. A negative value mirrors the texture on that axis.")]
         [SerializeField] private Vector2 _worldUVScale = Vector2.one;
         [SerializeField] private Vector2 _worldUVOffset;
 
-        [Header("Blending")]
         [SerializeField] private BlendMode _blendMode = BlendMode.NormalizedLinear;
         [Tooltip("Number of the strongest layers blended per pixel. Fewer layers are faster but can show edges.")]
         [Range(2, 4)]
@@ -1059,19 +1046,11 @@ namespace LoogaSoft.Terrain.Surface
         [Range(1f, 2f)]
         [SerializeField] private float _varianceGainLimit = 1.5f;
 
-        [Header("Distance Fades")]
         [Tooltip("What all distance fades of the surface measure. Screen Footprint converts the size of a screen pixel " +
-                 "on the ground to the distance where the reference camera shows the same size. A cached surface " +
-                 "(virtual texturing) needs Screen Footprint.")]
+                 "on the ground to the distance where a 1440p camera with a field of view of 60 degrees shows the same " +
+                 "size. A cached surface (virtual texturing) needs Screen Footprint.")]
         [SerializeField] private FadeDistanceMode _fadeDistanceMode = FadeDistanceMode.CameraDistance;
-        [Tooltip("Vertical field of view in degrees of the reference camera for Screen Footprint.")]
-        [Range(10f, 120f)]
-        [SerializeField] private float _fadeReferenceFieldOfView = 60f;
-        [Tooltip("Screen height in pixels of the reference camera for Screen Footprint.")]
-        [Min(240f)]
-        [SerializeField] private float _fadeReferenceHeight = 1440f;
 
-        [Header("Stochastic")]
         [Tooltip("Offsets the texture randomly per triangle cell to hide repetition. It costs up to three samples.")]
         [SerializeField] private bool _stochastic = true;
         [Tooltip("Cell size relative to the texture. Larger values make smaller cells.")]
@@ -1081,47 +1060,39 @@ namespace LoogaSoft.Terrain.Surface
         [Range(0.001f, 0.999f)]
         [SerializeField] private float _stochasticContrast = 0.2f;
 
-        [Header("Triplanar")]
         [SerializeField] private TriplanarSettings _triplanar = new();
 
-        [Header("Parallax")]
         [SerializeField] private ParallaxSettings _parallax = new();
 
-        [Header("Anti-Tiling")]
         [SerializeField] private AntiTilingSettings _antiTiling = new();
 
-        [Header("Far Detail")]
         [SerializeField] private FarDetailSettings _farDetail = new();
 
-        [Header("Fields")]
         [SerializeField] private SurfaceFieldSettings _fields = new();
 
-        [Header("World Colour")]
         [SerializeField] private WorldColorSettings _worldColor = new();
 
-        [Header("Ground Cover")]
         [SerializeField] private GroundCoverSettings _groundCover = new();
 
-        [Header("Color")]
         [Tooltip("Luminance weights of the saturation adjustment. Rec. 709 is (0.2126, 0.7152, 0.0722).")]
         [SerializeField] private Vector3 _saturationLuminance = new(0.2126f, 0.7152f, 0.0722f);
 
-        [Header("Debug")]
         [SerializeField] private DebugView _debugView = DebugView.None;
 
-        [Header("Shaders")]
-        [SerializeField] private Shader _nativeShader;
-        [Tooltip("Shader of the Looga TerrainRenderer target. Bound terrains with a TerrainRenderer draw with it.")]
-        [SerializeField] private Shader _patchesShader;
-        // A player build has only the shaders that an asset refers to, so the name of the shader is not sufficient.
-        [Tooltip("Shader of the mesh target. Rock faces, caves and mesh ground covers show the terrain ground with it.")]
-        [SerializeField] private Shader _meshShader;
+        // The shaders of the Unity terrain, of the Looga TerrainRenderer, and of rock faces, caves and mesh ground covers.
+        // A player build has only the shaders that an asset refers to, so the names of the shaders are not sufficient.
+        [SerializeField, HideInInspector] private Shader _nativeShader;
+        [SerializeField, HideInInspector] private Shader _patchesShader;
+        [SerializeField, HideInInspector] private Shader _meshShader;
         // Saved materials with the keywords of the surface. A player build keeps only the shader feature variants that
         // saved materials use, and the surface creates its materials at runtime. Without them the terrain rendered
         // black in players. The editor writes them before each player build (LoogaTerrainSurfaceBuildVariants).
         [SerializeField, HideInInspector] private Material _nativeVariants;
         [SerializeField, HideInInspector] private Material _patchesVariants;
         [SerializeField, HideInInspector] private Material _meshVariants;
+
+        // Meters of fade distance per meter of screen footprint: a screen of 1440 pixels with a field of view of 60 degrees.
+        private static readonly float FadeDistancePerFootprint = 1440f / (2f * Mathf.Tan(0.5f * 60f * Mathf.Deg2Rad));
 
         private Material _nativeMaterial;
         private Material _patchesMaterial;
@@ -1168,9 +1139,6 @@ namespace LoogaSoft.Terrain.Surface
         public float VarianceGainLimit => _varianceGainLimit;
         public FadeDistanceMode FadeDistance { get => _fadeDistanceMode; set => _fadeDistanceMode = value; }
 
-        /// <summary>Meters of fade distance per meter of screen footprint, from the reference camera.</summary>
-        public float FadeDistancePerFootprint => Mathf.Max(_fadeReferenceHeight, 240f)
-            / (2f * Mathf.Tan(0.5f * Mathf.Clamp(_fadeReferenceFieldOfView, 10f, 120f) * Mathf.Deg2Rad));
         public bool Stochastic => _stochastic;
         public float StochasticCellScale => _stochasticCellScale;
         public float StochasticContrast => _stochasticContrast;
@@ -1198,6 +1166,9 @@ namespace LoogaSoft.Terrain.Surface
             get
             {
                 if (_nativeMaterial) return _nativeMaterial;
+#if UNITY_EDITOR
+                FindShaders();
+#endif
                 if (!_nativeShader || !_nativeShader.isSupported) return null;
                 _nativeMaterial = new Material(_nativeShader)
                 {
@@ -1220,15 +1191,7 @@ namespace LoogaSoft.Terrain.Surface
             {
                 if (_patchesMaterial) return _patchesMaterial;
 #if UNITY_EDITOR
-                // Surfaces made before the patch target have no shader reference yet.
-                if (!_patchesShader)
-                {
-                    _patchesShader = Shader.Find(PatchesShaderName);
-                    if (_patchesShader)
-                    {
-                        UnityEditor.EditorUtility.SetDirty(this);
-                    }
-                }
+                FindShaders();
 #endif
                 if (!_patchesShader || !_patchesShader.isSupported) return null;
                 _patchesMaterial = new Material(_patchesShader)
@@ -1254,7 +1217,7 @@ namespace LoogaSoft.Terrain.Surface
             {
                 if (_meshMaterial) return _meshMaterial;
 #if UNITY_EDITOR
-                FindMeshShader();
+                FindShaders();
 #endif
                 if (!_meshShader || !_meshShader.isSupported) return null;
                 _meshMaterial = new Material(_meshShader)
@@ -1617,7 +1580,7 @@ namespace LoogaSoft.Terrain.Surface
         /// </summary>
         public bool UpdateBuildVariants()
         {
-            FindMeshShader();
+            FindShaders();
             bool changed = UpdateBuildVariant(ref _nativeVariants, _nativeShader, " (Native Variants)");
             changed |= UpdateBuildVariant(ref _patchesVariants, _patchesShader, " (Patches Variants)");
             changed |= UpdateBuildVariant(ref _meshVariants, _meshShader, " (Mesh Variants)");
@@ -1625,12 +1588,20 @@ namespace LoogaSoft.Terrain.Surface
             return changed;
         }
 
-        // Surfaces made before this reference have no mesh shader yet.
-        private void FindMeshShader()
+        // A surface of an older version or of a script can have missing shaders.
+        private void FindShaders()
         {
-            if (_meshShader) return;
-            _meshShader = Shader.Find(MeshShaderName);
-            if (_meshShader) UnityEditor.EditorUtility.SetDirty(this);
+            bool found = FindShader(ref _nativeShader, NativeShaderName);
+            found |= FindShader(ref _patchesShader, PatchesShaderName);
+            found |= FindShader(ref _meshShader, MeshShaderName);
+            if (found) UnityEditor.EditorUtility.SetDirty(this);
+        }
+
+        private static bool FindShader(ref Shader shader, string shaderName)
+        {
+            if (shader) return false;
+            shader = Shader.Find(shaderName);
+            return shader;
         }
 
         private bool UpdateBuildVariant(ref Material variants, Shader shader, string suffix)

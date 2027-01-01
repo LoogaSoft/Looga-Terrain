@@ -35,8 +35,9 @@ namespace LoogaSoft.Terrain.Editor
 
         private const string StateKey = "LoogaSoft.Terrain.LoogaTerrainEditor.";
         internal const string TabKey = StateKey + "Tab";
+        private const string LayerSurfaceKey = StateKey + "LayerSurface";
         private const float ToggleColumn = 58f;
-        private static readonly string[] Tabs = { "Overview", "Stamps", "Ground", "Plants", "Rendering" };
+        private static readonly string[] Tabs = { "Overview", "Stamps", "Ground", "Layers", "Plants", "Rendering" };
         private static readonly string[] GroupToggles = { "Plants", "VirtualTexture", "CastShadows", "Collider" };
         private static readonly GUIContent[] GroupHeaders =
         {
@@ -74,12 +75,18 @@ namespace LoogaSoft.Terrain.Editor
                 new() { Tab = "Stamps", Title = "Stamps", Draw = DrawStamps,
                     Keywords = "live update rebuild add height texture objects clear spline path pads biome" },
                 new() { Tab = "Ground", Title = "Surface", Draw = DrawSurface,
-                    Keywords = "layers triplanar mapping steep slopes parallax occlusion mapping depth far detail" },
+                    Keywords = "layers textures resolution packing mip anisotropic tiling uv scale blending height contrast noise " +
+                        "triplanar mapping steep slopes parallax occlusion mapping depth far detail anti-tiling stochastic sampling " +
+                        "distance resample wetness wear world color ground cover fade debug view" },
                 new() { Tab = "Ground", Title = "Ground Tint", Toggle = "_useGroundTint",
                     Draw = () => DrawChildren(serializedObject.FindProperty("_groundTint")),
                     Keywords = "color map maps far plant canopy grass saturation scale" },
                 new() { Tab = "Ground", Title = "Virtual Texturing", Toggle = "_useVirtualTexture", Draw = DrawVirtualTexture,
-                    Keywords = "pages in use waiting memory cache" },
+                    Keywords = "pages in use waiting memory cache size" },
+                new() { Tab = "Layers", Title = "Layers", Plain = true, Draw = DrawLayers,
+                    Keywords = "texture maps albedo normal height smoothness roughness occlusion metallic channel tiling uv scale " +
+                        "offset rotation stochastic color tint brightness contrast saturation parallax depth height blend " +
+                        "anti-tiling noise resample strength world color ground cover object dust" },
                 new() { Tab = "Plants", Title = "Plants", Toggle = "_renderPlants", Draw = DrawPlants,
                     Keywords = "vegetation trees grass preview shadow distance material profile overrides" },
                 new() { Tab = "Plants", Title = "Placed Objects", Draw = DrawPlacedObjects,
@@ -110,6 +117,12 @@ namespace LoogaSoft.Terrain.Editor
             }
             _editors.Clear();
             _serialized.Clear();
+        }
+
+        public override bool RequiresConstantRepaint()
+        {
+            // The surface shows the progress of its texture build.
+            return _editors.Values.Any(editor => editor && editor.RequiresConstantRepaint());
         }
 
         public override void OnInspectorGUI()
@@ -401,17 +414,61 @@ namespace LoogaSoft.Terrain.Editor
             DrawGroupSurfaces();
             if (surface.objectReferenceValue is not LoogaTerrainSurface asset) return;
 
-            SerializedObject serialized = GetSerialized(asset);
-            serialized.Update();
-            DrawAssetFeature(serialized, "_triplanar", "Triplanar Mapping");
-            DrawAssetFeature(serialized, "_parallax", "Parallax Occlusion Mapping");
-            DrawAssetFeature(serialized, "_farDetail", "Far Detail");
-            serialized.ApplyModifiedProperties();
-            DrawFoldout("All Surface Settings", false, () =>
+            ((LoogaTerrainSurfaceEditor)GetEditor(asset)).DrawSurface();
+        }
+
+        private void DrawLayers()
+        {
+            List<LoogaTerrainSurface> surfaces = FindSurfaces();
+            if (surfaces.Count == 0)
             {
-                // The features above have their own foldouts.
-                ((LoogaTerrainSurfaceEditor)GetEditor(asset)).DrawProperties("_triplanar", "_parallax", "_farDetail");
-            });
+                EditorGUILayout.LabelField("Looga Terrain has no surface. Choose one in the Ground tab.",
+                    EditorStyles.wordWrappedMiniLabel);
+                return;
+            }
+
+            int index = Mathf.Clamp(SessionState.GetInt(LayerSurfaceKey, 0), 0, surfaces.Count - 1);
+            if (surfaces.Count > 1)
+            {
+                int next = LoogaGUI.Popup(EditorGUILayout.GetControlRect(),
+                    new GUIContent("Surface", "The surface that has the layers."), index,
+                    surfaces.Select(surface => surface.name).ToArray());
+                if (next != index)
+                {
+                    index = next;
+                    SessionState.SetInt(LayerSurfaceKey, index);
+                    GUIUtility.keyboardControl = 0;
+                }
+            }
+            ((LoogaTerrainSurfaceEditor)GetEditor(surfaces[index])).DrawLayer();
+        }
+
+        /// <summary>Opens the Layers tab with the main surface.</summary>
+        internal static void ShowLayers()
+        {
+            SessionState.SetInt(TabKey, Array.IndexOf(Tabs, "Layers"));
+            SessionState.SetInt(LayerSurfaceKey, 0);
+        }
+
+        // The main surface first, then the other surfaces of the terrain groups.
+        private List<LoogaTerrainSurface> FindSurfaces()
+        {
+            SerializedProperty groups = serializedObject.FindProperty("_groups");
+            var surfaces = new List<LoogaTerrainSurface>();
+            Add(serializedObject.FindProperty("_surface"));
+            for (int index = 0; index < groups.arraySize; index++)
+            {
+                Add(groups.GetArrayElementAtIndex(index).FindPropertyRelative("Surface"));
+            }
+            return surfaces;
+
+            void Add(SerializedProperty property)
+            {
+                if (property.objectReferenceValue is LoogaTerrainSurface surface && !surfaces.Contains(surface))
+                {
+                    surfaces.Add(surface);
+                }
+            }
         }
 
         private void DrawGroupSurfaces()
@@ -430,21 +487,6 @@ namespace LoogaSoft.Terrain.Editor
             }
         }
 
-        // A part of the surface asset with its own switch.
-        private static void DrawAssetFeature(SerializedObject serialized, string path, string title)
-        {
-            SerializedProperty feature = serialized.FindProperty(path);
-            SerializedProperty toggle = feature.FindPropertyRelative("_enabled");
-            string key = StateKey + title;
-            bool expanded = SessionState.GetBool(key, false);
-            bool next = LoogaGUILayout.ToggleFoldout(title, toggle.boolValue, expanded, () =>
-            {
-                DrawChildren(feature, "_enabled");
-            }, out bool enabled);
-            toggle.boolValue = enabled;
-            SaveState(key, expanded, next);
-        }
-
         private void DrawVirtualTexture()
         {
             if (!World.VirtualTextureSettings || !World.VirtualTextureSettings.HasShaders)
@@ -453,6 +495,11 @@ namespace LoogaSoft.Terrain.Editor
                     MessageType.Info);
                 return;
             }
+
+            SerializedObject settings = GetSerialized(World.VirtualTextureSettings);
+            settings.Update();
+            LoogaGUILayout.PropertyField(settings.FindProperty("_cacheSize"));
+            settings.ApplyModifiedProperties();
 
             LoogaTerrainTile tile = LoogaTerrainTile.ActiveTiles
                 .FirstOrDefault(item => item.World == World && item.VirtualTexture.IsActive);
@@ -615,11 +662,25 @@ namespace LoogaSoft.Terrain.Editor
             }
         }
 
-        private static void DrawFoldout(string state, bool open, Action content, string title = null)
+        internal static void DrawFoldout(string state, bool open, Action content, string title = null)
         {
             string key = StateKey + state;
             bool expanded = SessionState.GetBool(key, open);
             SaveState(key, expanded, LoogaGUILayout.Foldout(title ?? state, expanded, content));
+        }
+
+        // Draws a foldout with the switch of its feature.
+        internal static void DrawFeature(string title, SerializedProperty toggle, Action content)
+        {
+            string key = StateKey + title;
+            bool expanded = SessionState.GetBool(key, false);
+            bool next = LoogaGUILayout.ToggleFoldout(title, toggle.boolValue, expanded, content, out bool enabled);
+            // With more than one object, a write without a change would give all objects the same value.
+            if (enabled != toggle.boolValue)
+            {
+                toggle.boolValue = enabled;
+            }
+            SaveState(key, expanded, next);
         }
 
         private static void SaveState(string key, bool before, bool after)
@@ -631,7 +692,7 @@ namespace LoogaSoft.Terrain.Editor
         }
 
         // Draws the fields of a settings object without its own foldout.
-        private static void DrawChildren(SerializedProperty parent, params string[] skipped)
+        internal static void DrawChildren(SerializedProperty parent, params string[] skipped)
         {
             SerializedProperty child = parent.Copy();
             SerializedProperty end = parent.GetEndProperty();

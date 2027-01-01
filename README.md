@@ -188,7 +188,7 @@ Lighting, holes and geometry still update through the normal renderer.
 2. Press **Connect Scene** in the Overview tab. It makes the settings asset with the shaders. A player build needs this asset.
 3. In the Overview tab, choose the groups of terrains that use it (the VT column).
 4. For MicroSplat, follow the export steps below and assign the generated page producer to the `LoogaTerrainTile`.
-5. The Ground tab shows page use, memory, waiting pages and removed pages.
+5. The Ground tab shows page use, memory, waiting pages and removed pages. Cache Size sets the most pages in memory. Automatic follows the screen.
 
 Switch **Virtual Texturing** off for direct surface shading. Switch `LoogaTerrain` off for native terrain rendering.
 The feature is opt-in. The sample builder does not convert existing world terrain.
