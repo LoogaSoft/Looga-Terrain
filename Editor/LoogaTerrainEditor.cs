@@ -29,6 +29,9 @@ namespace LoogaSoft.Terrain.Editor
             public string Title;
             public string Toggle;
             public bool Plain;
+            public bool Open = true;
+            // The part of the surface settings that a feature belongs to.
+            public SurfacePart Part;
             public string Keywords = string.Empty;
             public Action Draw;
         }
@@ -37,7 +40,7 @@ namespace LoogaSoft.Terrain.Editor
         internal const string TabKey = StateKey + "Tab";
         private const string LayerSurfaceKey = StateKey + "LayerSurface";
         private const float ToggleColumn = 58f;
-        private static readonly string[] Tabs = { "Overview", "Stamps", "Ground", "Layers", "Plants", "Rendering" };
+        private static readonly string[] Tabs = { "Overview", "Stamps", "Textures", "Shading", "Layers", "Plants", "Rendering" };
         private static readonly string[] GroupToggles = { "Plants", "VirtualTexture", "CastShadows", "Collider" };
         private static readonly GUIContent[] GroupHeaders =
         {
@@ -74,18 +77,24 @@ namespace LoogaSoft.Terrain.Editor
             {
                 new() { Tab = "Stamps", Title = "Stamps", Draw = DrawStamps,
                     Keywords = "live update rebuild add height texture objects clear spline path pads biome" },
-                new() { Tab = "Ground", Title = "Surface", Draw = DrawSurface,
-                    Keywords = "layers textures resolution packing mip anisotropic tiling uv scale blending height contrast noise " +
-                        "triplanar mapping steep slopes parallax occlusion mapping depth far detail anti-tiling stochastic sampling " +
-                        "distance resample wetness wear world color ground cover fade debug view" },
-                new() { Tab = "Ground", Title = "Ground Tint", Toggle = "_useGroundTint",
+                new() { Tab = "Textures", Title = "Surface", Plain = true, Draw = DrawSurfaceField, Keywords = "asset" },
+                CreatePart("Textures", SurfacePart.Textures, "resolution packing mip anisotropic contrast bias tiling uv scale offset " +
+                    "compression rebuild"),
+                CreatePart("Textures", SurfacePart.Blending, "blend mode layers per pixel height contrast reach hybrid crisp edge noise width " +
+                    "triplanar mapping steep slopes control noise"),
+                CreatePart("Shading", SurfacePart.Bumps, "displacement mapping parallax occlusion mapping height depth relief"),
+                CreatePart("Shading", SurfacePart.Detail, "fade distance mode stochastic sampling distance resample far detail strata " +
+                    "curvature noise normal anti-tiling repetition"),
+                CreatePart("Shading", SurfacePart.Color, "world color ground cover wetness wear saturation luminance"),
+                new() { Tab = "Shading", Title = "Debug View", Plain = true, Draw = () => FindSurfaceEditor()?.DrawDebugView() },
+                new() { Tab = "Shading", Title = "Ground Tint", Toggle = "_useGroundTint", Open = false, Part = SurfacePart.Color,
                     Draw = () => DrawChildren(serializedObject.FindProperty("_groundTint")),
                     Keywords = "color map maps far plant canopy grass saturation scale" },
-                new() { Tab = "Ground", Title = "Virtual Texturing", Toggle = "_useVirtualTexture", Draw = DrawVirtualTexture,
-                    Keywords = "pages in use waiting memory cache size" },
+                new() { Tab = "Textures", Title = "Virtual Texturing", Toggle = "_useVirtualTexture", Open = false,
+                    Part = SurfacePart.Textures, Draw = DrawVirtualTexture, Keywords = "pages in use waiting memory cache size" },
                 new() { Tab = "Layers", Title = "Layers", Plain = true, Draw = DrawLayers,
-                    Keywords = "texture maps albedo normal height smoothness roughness occlusion metallic channel tiling uv scale " +
-                        "offset rotation stochastic color tint brightness contrast saturation parallax depth height blend " +
+                    Keywords = "add remove move order texture maps albedo normal height smoothness roughness occlusion metallic channel tiling uv scale " +
+                        "offset rotation stochastic color tint brightness contrast saturation displacement scale parallax height blend " +
                         "anti-tiling noise resample strength world color ground cover object dust" },
                 new() { Tab = "Plants", Title = "Plants", Toggle = "_renderPlants", Draw = DrawPlants,
                     Keywords = "vegetation trees grass preview shadow distance material profile overrides" },
@@ -154,6 +163,15 @@ namespace LoogaSoft.Terrain.Editor
             else if (Tabs[next] == "Stamps")
             {
                 DrawStamps();
+            }
+            else if (Tabs[next] == "Textures")
+            {
+                DrawSurfaceField();
+                DrawSurfaceParts(LoogaTerrainSurfaceEditor.TextureParts);
+            }
+            else if (Tabs[next] == "Shading")
+            {
+                DrawSurfaceParts(LoogaTerrainSurfaceEditor.ShadingParts);
             }
             else
             {
@@ -407,14 +425,56 @@ namespace LoogaSoft.Terrain.Editor
         #endregion
 
         #region Ground
-        private void DrawSurface()
+        private void DrawSurfaceParts(SurfacePart[] parts)
         {
-            SerializedProperty surface = serializedObject.FindProperty("_surface");
+            LoogaTerrainSurfaceEditor editor = FindSurfaceEditor();
+            if (editor)
+            {
+                editor.DrawParts(parts, DrawWorldSections);
+                return;
+            }
+            DrawMissingSurface();
+            foreach (SurfacePart part in parts)
+            {
+                DrawWorldSections(part);
+            }
+        }
+
+        private static void DrawMissingSurface()
+        {
+            EditorGUILayout.LabelField("Looga Terrain has no surface. Choose one in the Textures tab.",
+                EditorStyles.wordWrappedMiniLabel);
+        }
+
+        private void DrawSurfaceField()
+        {
             Draw("_surface", "Surface", "The layers and the look of the ground.");
             DrawGroupSurfaces();
-            if (surface.objectReferenceValue is not LoogaTerrainSurface asset) return;
+        }
 
-            ((LoogaTerrainSurfaceEditor)GetEditor(asset)).DrawSurface();
+        // The features of Looga Terrain that belong to a part of the surface settings.
+        private void DrawWorldSections(SurfacePart part)
+        {
+            foreach (Section section in _sections)
+            {
+                if (section.Toggle != null && (section.Tab is "Textures" or "Shading") && section.Part == part)
+                {
+                    DrawSection(section);
+                }
+            }
+        }
+
+        // The search shows a part without the features of Looga Terrain, which are sections of their own.
+        private Section CreatePart(string tab, SurfacePart part, string keywords)
+        {
+            return new Section { Tab = tab, Title = part.ToString(), Plain = true, Keywords = keywords, Part = part,
+                Draw = () => FindSurfaceEditor()?.DrawPart(part) };
+        }
+
+        private LoogaTerrainSurfaceEditor FindSurfaceEditor()
+        {
+            var surface = serializedObject.FindProperty("_surface").objectReferenceValue as LoogaTerrainSurface;
+            return surface ? (LoogaTerrainSurfaceEditor)GetEditor(surface) : null;
         }
 
         private void DrawLayers()
@@ -422,8 +482,7 @@ namespace LoogaSoft.Terrain.Editor
             List<LoogaTerrainSurface> surfaces = FindSurfaces();
             if (surfaces.Count == 0)
             {
-                EditorGUILayout.LabelField("Looga Terrain has no surface. Choose one in the Ground tab.",
-                    EditorStyles.wordWrappedMiniLabel);
+                DrawMissingSurface();
                 return;
             }
 
@@ -441,13 +500,6 @@ namespace LoogaSoft.Terrain.Editor
                 }
             }
             ((LoogaTerrainSurfaceEditor)GetEditor(surfaces[index])).DrawLayer();
-        }
-
-        /// <summary>Opens the Layers tab with the main surface.</summary>
-        internal static void ShowLayers()
-        {
-            SessionState.SetInt(TabKey, Array.IndexOf(Tabs, "Layers"));
-            SessionState.SetInt(LayerSurfaceKey, 0);
         }
 
         // The main surface first, then the other surfaces of the terrain groups.
@@ -622,7 +674,9 @@ namespace LoogaSoft.Terrain.Editor
                 if (!Matches(section, text)) continue;
 
                 found = true;
-                EditorGUILayout.LabelField(section.Tab, EditorStyles.miniLabel);
+                // A plain section does not show its title.
+                EditorGUILayout.LabelField(section.Plain && section.Title != section.Tab
+                    ? section.Tab + " > " + section.Title : section.Tab, EditorStyles.miniLabel);
                 DrawSection(section);
             }
             found |= _stamps != null && _stamps.DrawMatches(text);
@@ -652,7 +706,7 @@ namespace LoogaSoft.Terrain.Editor
             }
             SerializedProperty toggle = serializedObject.FindProperty(section.Toggle);
             string key = StateKey + section.Title;
-            bool expanded = SessionState.GetBool(key, true);
+            bool expanded = SessionState.GetBool(key, section.Open);
             bool next = LoogaGUILayout.ToggleFoldout(section.Title, toggle.boolValue, expanded, section.Draw, out bool enabled);
             toggle.boolValue = enabled;
             // A feature that turns on again shows its settings as before.
@@ -670,10 +724,10 @@ namespace LoogaSoft.Terrain.Editor
         }
 
         // Draws a foldout with the switch of its feature.
-        internal static void DrawFeature(string title, SerializedProperty toggle, Action content)
+        internal static void DrawFeature(string title, SerializedProperty toggle, Action content, bool open = false)
         {
             string key = StateKey + title;
-            bool expanded = SessionState.GetBool(key, false);
+            bool expanded = SessionState.GetBool(key, open);
             bool next = LoogaGUILayout.ToggleFoldout(title, toggle.boolValue, expanded, content, out bool enabled);
             // With more than one object, a write without a change would give all objects the same value.
             if (enabled != toggle.boolValue)

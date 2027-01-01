@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using LoogaSoft.Inspector.Editor;
 using LoogaSoft.Terrain.Editor;
 using UnityEditor;
@@ -7,15 +9,29 @@ using Status = LoogaSoft.Terrain.Surface.Editor.LoogaTerrainSurfaceArrayBuilder.
 
 namespace LoogaSoft.Terrain.Surface.Editor
 {
+    /// <summary>A group of the surface settings below one heading.</summary>
+    internal enum SurfacePart
+    {
+        Textures,
+        Blending,
+        Bumps,
+        Detail,
+        Color
+    }
+
     /// <summary>
-    /// Inspector of a Looga terrain surface. The Ground and Layers tabs of Looga Terrain show the same two parts. In the
-    /// surface part, each feature has a section, and a mode shows only its own values. The layer part shows one layer at a
-    /// time. The array builder owns the texture arrays, so the inspector shows only their build state, a progress bar while a
+    /// Inspector of a Looga terrain surface. Looga Terrain shows the same three tabs: Textures, Shading and Layers. A mode
+    /// shows only its own values. The Layers tab shows one layer at a time. The array builder owns the texture arrays, so the inspector shows only their build state, a progress bar while a
     /// build runs, and a Rebuild button.
     /// </summary>
     [CustomEditor(typeof(LoogaTerrainSurface))]
     internal sealed class LoogaTerrainSurfaceEditor : UnityEditor.Editor
     {
+        /// <summary>The parts of the Textures tab.</summary>
+        internal static readonly SurfacePart[] TextureParts = { SurfacePart.Textures, SurfacePart.Blending };
+        /// <summary>The parts of the Shading tab.</summary>
+        internal static readonly SurfacePart[] ShadingParts = { SurfacePart.Bumps, SurfacePart.Detail, SurfacePart.Color };
+
         /// <summary>The settings of a layer below their headings.</summary>
         internal static readonly (string Title, string[] Fields)[] LayerGroups =
         {
@@ -40,10 +56,11 @@ namespace LoogaSoft.Terrain.Surface.Editor
 
         private const string StateKey = "LoogaSoft.Terrain.LoogaTerrainSurfaceEditor.";
         private const string TabKey = StateKey + "Tab";
-        private const int LayersTab = 1;
+        private const int ShadingTab = 1;
+        private const int LayersTab = 2;
         private const float PreviewSize = 160f;
         private const float ArrowWidth = 28f;
-        private static readonly string[] Tabs = { "Surface", "Layers" };
+        private static readonly string[] Tabs = { "Textures", "Shading", "Layers" };
         private static readonly int[] Resolutions = { 256, 512, 1024, 2048, 4096 };
         private static readonly GUIContent[] ResolutionLabels =
         {
@@ -51,6 +68,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
         };
 
         private bool _needsWork;
+        private int _lockedLayers;
 
         // The auto build checks only loaded surfaces. A surface that only this inspector loads is checked now.
         private void OnEnable()
@@ -79,49 +97,77 @@ namespace LoogaSoft.Terrain.Surface.Editor
             }
             else
             {
-                DrawSurface();
+                DrawParts(next == ShadingTab ? ShadingParts : TextureParts);
             }
         }
 
-        /// <summary>Selects a layer and the tab with its settings.</summary>
-        internal static void SelectLayer(LoogaTerrainSurface surface, int index)
-        {
-            SessionState.SetInt(LayerKey(surface), index);
-            SessionState.SetInt(TabKey, LayersTab);
-            GUIUtility.keyboardControl = 0;
-        }
-
-        /// <summary>Draws the layer list and the settings of the surface.</summary>
-        internal void DrawSurface()
+        /// <summary>Draws parts of the surface settings below their headings, and the debug view.</summary>
+        /// <param name="parts">The parts of the tab.</param>
+        /// <param name="drawWorld">Draws the settings of Looga Terrain that belong to a part, or null.</param>
+        internal void DrawParts(SurfacePart[] parts, Action<SurfacePart> drawWorld = null)
         {
             serializedObject.Update();
             DrawProblem();
-            Draw("_layers");
-            LoogaTerrainEditor.DrawFoldout("Textures", false, () =>
+            foreach (SurfacePart part in parts)
             {
-                DrawTextures();
-                if (!_needsWork)
+                // The Textures tab already has the name of its first part.
+                if (part != SurfacePart.Textures)
                 {
-                    DrawArrayState((LoogaTerrainSurface)target);
+                    EditorGUILayout.Space();
+                    EditorGUILayout.LabelField(part.ToString(), EditorStyles.boldLabel);
                 }
-            });
-            LoogaTerrainEditor.DrawFoldout("Tiling", false, () => Draw("_worldUVScale", "_worldUVOffset"));
-            LoogaTerrainEditor.DrawFoldout("Blending", false, DrawBlending);
-            DrawFeature("_triplanar", "Triplanar Mapping", DrawTriplanar);
-            DrawFeature("_displacement", "Displacement Mapping");
-            DrawFeature("_parallax", "Parallax Occlusion Mapping");
-            DrawFeature("_farDetail", "Far Detail");
-            LoogaTerrainEditor.DrawFoldout("Anti-Tiling", false, DrawAntiTiling);
-            DrawFeature("_fields", "Wetness And Wear");
-            LoogaTerrainEditor.DrawFoldout("World Color", false, DrawWorldColor);
-            DrawFeature("_groundCover", "Ground Cover");
-            DrawGroundTintNote();
-            Draw("_fadeDistanceMode", "_saturationLuminance", "_debugView");
+                DrawContent(part, drawWorld);
+            }
+            EditorGUILayout.Space();
+            Draw("_debugView");
             serializedObject.ApplyModifiedProperties();
         }
 
+        /// <summary>Draws one part of the surface settings without its heading.</summary>
+        internal void DrawPart(SurfacePart part)
+        {
+            serializedObject.Update();
+            DrawProblem();
+            DrawContent(part, null);
+            serializedObject.ApplyModifiedProperties();
+        }
+
+        /// <summary>Draws the selector of the debug view.</summary>
+        internal void DrawDebugView()
+        {
+            serializedObject.Update();
+            Draw("_debugView");
+            serializedObject.ApplyModifiedProperties();
+        }
+
+        private void DrawContent(SurfacePart part, Action<SurfacePart> drawWorld)
+        {
+            switch (part)
+            {
+                case SurfacePart.Textures:
+                    DrawTextures();
+                    drawWorld?.Invoke(part);
+                    break;
+                case SurfacePart.Blending:
+                    DrawBlending();
+                    break;
+                case SurfacePart.Bumps:
+                    DrawFeature("_displacement", "Displacement Mapping");
+                    DrawFeature("_parallax", "Parallax Occlusion Mapping");
+                    break;
+                case SurfacePart.Detail:
+                    DrawDetail();
+                    break;
+                case SurfacePart.Color:
+                    Draw("_saturationLuminance");
+                    drawWorld?.Invoke(part);
+                    DrawColor();
+                    break;
+            }
+        }
+
         #region Layer
-        /// <summary>Draws the preview and the settings of one layer.</summary>
+        /// <summary>Draws the preview, the list commands and the settings of one layer.</summary>
         internal void DrawLayer()
         {
             serializedObject.Update();
@@ -130,8 +176,8 @@ namespace LoogaSoft.Terrain.Surface.Editor
             SerializedProperty layers = serializedObject.FindProperty("_layers");
             if (layers.arraySize == 0)
             {
-                EditorGUILayout.LabelField("The surface has no layers. Add them to the layer list of the surface.",
-                    EditorStyles.wordWrappedMiniLabel);
+                EditorGUILayout.LabelField("The surface has no layers.", EditorStyles.wordWrappedMiniLabel);
+                DrawLayerCommands(surface, 0);
                 return;
             }
 
@@ -143,6 +189,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 GUIUtility.keyboardControl = 0;
             }
 
+            DrawLayerCommands(surface, next);
             SerializedProperty layer = layers.GetArrayElementAtIndex(next);
             foreach ((string title, string[] fields) in LayerGroups)
             {
@@ -204,6 +251,88 @@ namespace LoogaSoft.Terrain.Surface.Editor
             return chosen != index ? chosen : next;
         }
 
+        // Adds, removes and moves layers. The paint of a terrain refers to its layers by number, so the layers that a
+        // terrain uses keep their places.
+        private void DrawLayerCommands(LoogaTerrainSurface surface, int index)
+        {
+            if (Event.current.type == EventType.Layout)
+            {
+                _lockedLayers = CountLockedLayers(surface);
+            }
+            int count = surface.Layers.Count;
+            bool isLocked = index < _lockedLayers;
+            const string locked = "The terrains use this layer, and their paint refers to its number.";
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                if (DrawCommand("Add", count < LoogaTerrainSurface.MaxLayers, "Adds a layer at the end.",
+                        "A surface has at most " + LoogaTerrainSurface.MaxLayers + " layers."))
+                {
+                    ChangeLayers(surface, "Add Layer", count, layers => layers.Add(new LoogaTerrainSurface.Layer()));
+                }
+                if (DrawCommand("Remove", index < count && !isLocked, "Removes this layer.", isLocked ? locked : string.Empty))
+                {
+                    ChangeLayers(surface, "Remove Layer", Mathf.Min(index, count - 2), layers => layers.RemoveAt(index));
+                }
+                if (DrawCommand("Move Up", index > _lockedLayers, "Gives this layer the number before.",
+                        isLocked ? locked : index > 0 ? "The terrains use the layer before this one." : string.Empty))
+                {
+                    ChangeLayers(surface, "Move Layer", index - 1, layers => Swap(layers, index, index - 1));
+                }
+                if (DrawCommand("Move Down", index < count - 1 && !isLocked, "Gives this layer the number after.",
+                        isLocked ? locked : string.Empty))
+                {
+                    ChangeLayers(surface, "Move Layer", index + 1, layers => Swap(layers, index, index + 1));
+                }
+            }
+        }
+
+        private static bool DrawCommand(string label, bool enabled, string tooltip, string disabledTooltip)
+        {
+            using (new EditorGUI.DisabledScope(!enabled))
+            {
+                return GUILayout.Button(new GUIContent(label, enabled ? tooltip : disabledTooltip), EditorStyles.miniButton);
+            }
+        }
+
+        private static void Swap(List<LoogaTerrainSurface.Layer> layers, int first, int second)
+        {
+            (layers[first], layers[second]) = (layers[second], layers[first]);
+        }
+
+        private static void ChangeLayers(LoogaTerrainSurface surface, string command, int selected,
+            Action<List<LoogaTerrainSurface.Layer>> change)
+        {
+            var layers = new List<LoogaTerrainSurface.Layer>(surface.Layers);
+            change(layers);
+            Undo.RecordObject(surface, command);
+            surface.SetLayers(layers);
+            EditorUtility.SetDirty(surface);
+            SessionState.SetInt(LayerKey(surface), Mathf.Max(selected, 0));
+            // The number of controls changed.
+            GUIUtility.ExitGUI();
+        }
+
+        /// <summary>
+        /// Counts the first layers that the loaded terrains use. A terrain that does not match the surface does not count,
+        /// so that the order can be corrected.
+        /// </summary>
+        internal static int CountLockedLayers(LoogaTerrainSurface surface)
+        {
+            int locked = 0;
+            foreach (LoogaTerrainTile tile in LoogaTerrainTile.ActiveTiles)
+            {
+                if (tile.Surface.Surface != surface || !tile.TryGetComponent(out UnityEngine.Terrain terrain) ||
+                    !terrain.terrainData) continue;
+
+                TerrainLayer[] layers = terrain.terrainData.terrainLayers;
+                if (layers.Length > locked && surface.MatchesLayers(layers, out _))
+                {
+                    locked = layers.Length;
+                }
+            }
+            return locked;
+        }
+
         // The albedo that the array builder uses.
         private static Texture2D FindAlbedo(LoogaTerrainSurface.Layer layer)
         {
@@ -217,18 +346,23 @@ namespace LoogaSoft.Terrain.Surface.Editor
         }
         #endregion
 
-        #region Sections
+        #region Parts
         private void DrawTextures()
         {
             SerializedProperty packing = serializedObject.FindProperty("_packing");
             LoogaGUILayout.PropertyField(packing);
             EditorGUILayout.IntPopup(serializedObject.FindProperty("_arrayResolution"), ResolutionLabels, Resolutions);
+            Draw("_worldUVScale", "_worldUVOffset");
             Draw("_arrayAnisoLevel", "_mipContrast", "_mipBias");
             if (Shows(packing, LoogaTerrainSurface.PackingLayout.Quality))
             {
                 Draw("_compressionQuality");
             }
             Draw("_generateMissingFromNormal", "_autoRebuild");
+            if (!_needsWork)
+            {
+                DrawArrayState((LoogaTerrainSurface)target);
+            }
         }
 
         // Each mode shows only the values that the shader reads for it (LoogaBlendWeights).
@@ -252,14 +386,22 @@ namespace LoogaSoft.Terrain.Surface.Editor
             }
             if (Shows(mode, LoogaTerrainSurface.BlendMode.CrispEdge))
             {
-                Draw("_edgeWidth", "_edgeNoiseSize", "_edgeNoiseStrength");
+                Draw("_edgeWidth");
             }
             if (Shows(mode, LoogaTerrainSurface.BlendMode.VariancePreserving))
             {
                 Draw("_varianceGainLimit");
             }
-            DrawFeature("_antiTiling._noiseHeight", "Noise Height");
-            DrawFeature("_antiTiling._controlNoise", "Control Noise");
+            DrawFeature("_triplanar", "Triplanar Mapping", DrawTriplanar);
+            LoogaTerrainEditor.DrawFoldout("Edge Noise", false, () =>
+            {
+                if (Shows(mode, LoogaTerrainSurface.BlendMode.CrispEdge))
+                {
+                    Draw("_edgeNoiseSize", "_edgeNoiseStrength");
+                }
+                DrawFeature("_antiTiling._noiseHeight", "Noise Height");
+                DrawFeature("_antiTiling._controlNoise", "Control Noise");
+            });
         }
 
         private void DrawTriplanar(SerializedProperty triplanar)
@@ -268,16 +410,21 @@ namespace LoogaSoft.Terrain.Surface.Editor
             LoogaTerrainEditor.DrawChildren(triplanar, "_enabled", blendsHeight ? null : "_heightBlendContrast");
         }
 
-        private void DrawAntiTiling()
+        private void DrawDetail()
         {
+            Draw("_fadeDistanceMode");
             LoogaTerrainEditor.DrawFeature("Stochastic Sampling", serializedObject.FindProperty("_stochastic"),
                 () => Draw("_stochasticCellScale", "_stochasticContrast"));
             DrawFeature("_antiTiling._distanceResample", "Distance Resample", DrawDistanceResample);
-            DrawFeature("_antiTiling._detailNoise", "Detail Noise");
-            DrawFeature("_antiTiling._distanceNoise", "Distance Noise");
-            DrawFeature("_antiTiling._normalNoise1", "Normal Noise 1");
-            DrawFeature("_antiTiling._normalNoise2", "Normal Noise 2");
-            DrawFeature("_antiTiling._normalNoise3", "Normal Noise 3");
+            DrawFeature("_farDetail", "Far Detail");
+            LoogaTerrainEditor.DrawFoldout("Noise", false, () =>
+            {
+                DrawFeature("_antiTiling._detailNoise", "Detail Noise");
+                DrawFeature("_antiTiling._distanceNoise", "Distance Noise");
+                DrawFeature("_antiTiling._normalNoise1", "Normal Noise 1");
+                DrawFeature("_antiTiling._normalNoise2", "Normal Noise 2");
+                DrawFeature("_antiTiling._normalNoise3", "Normal Noise 3");
+            });
         }
 
         private static void DrawDistanceResample(SerializedProperty resample)
@@ -320,6 +467,14 @@ namespace LoogaSoft.Terrain.Surface.Editor
             }
         }
 
+        private void DrawColor()
+        {
+            LoogaTerrainEditor.DrawFoldout("World Color", false, DrawWorldColor);
+            DrawFeature("_groundCover", "Ground Cover");
+            DrawGroundTintNote();
+            DrawFeature("_fields", "Wetness And Wear");
+        }
+
         private void DrawWorldColor()
         {
             SerializedProperty color = serializedObject.FindProperty("_worldColor");
@@ -350,7 +505,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
             }
         }
 
-        private void DrawFeature(string path, string title, System.Action<SerializedProperty> content = null)
+        private void DrawFeature(string path, string title, Action<SerializedProperty> content = null)
         {
             SerializedProperty feature = serializedObject.FindProperty(path);
             LoogaTerrainEditor.DrawFeature(title, feature.FindPropertyRelative("_enabled"), () =>
@@ -365,10 +520,10 @@ namespace LoogaSoft.Terrain.Surface.Editor
         }
 
         // True when the property has one of the values. Different values of more than one object show all settings.
-        private static bool Shows<T>(SerializedProperty property, params T[] values) where T : System.Enum
+        private static bool Shows<T>(SerializedProperty property, params T[] values) where T : Enum
         {
-            return property.hasMultipleDifferentValues || System.Array.Exists(values, value =>
-                System.Convert.ToInt32(value) == property.intValue);
+            return property.hasMultipleDifferentValues || Array.Exists(values, value =>
+                Convert.ToInt32(value) == property.intValue);
         }
         #endregion
 

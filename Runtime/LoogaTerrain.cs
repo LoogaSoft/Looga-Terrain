@@ -40,7 +40,6 @@ namespace LoogaSoft.Terrain
 
         [SerializeField] private List<Group> _groups = new();
 
-        [Header("Ground")]
         [SerializeField] private LoogaTerrainSurface _surface;
         [SerializeField] private bool _useVirtualTexture;
         // The setup makes this asset. A player build needs its shaders.

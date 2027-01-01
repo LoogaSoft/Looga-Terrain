@@ -339,7 +339,7 @@ namespace LoogaSoft.Terrain.Tests
         }
 
         [Test]
-        public void InspectorDrawsEachTabAndASearch([Values("0", "1", "2", "3", "4", "5", "shadow", "backlight")] string page,
+        public void InspectorDrawsEachTabAndASearch([Values("0", "1", "2", "3", "4", "5", "6", "shadow", "backlight", "noise")] string page,
             [Values] bool stamps)
         {
             CreateTerrain(null);
@@ -377,6 +377,60 @@ namespace LoogaSoft.Terrain.Tests
                 window.Close();
                 SessionState.EraseInt(LoogaTerrainEditor.TabKey);
                 Object.DestroyImmediate(world.Surface);
+            }
+        }
+
+        [Test]
+        public void SurfaceTabsDrawWithoutASurface([Values(2, 3, 4)] int tab)
+        {
+            CreateTerrain(null);
+            LoogaTerrain world = CreateWorld();
+            world.Surface = null;
+            LoogaTerrainSetupUtility.Configure(world);
+            SessionState.SetInt(LoogaTerrainEditor.TabKey, tab);
+            var window = ScriptableObject.CreateInstance<InspectorWindow>();
+            try
+            {
+                window.Inspector = UnityEditor.Editor.CreateEditor(world);
+                window.Show();
+                window.SendEvent(new Event { type = EventType.Layout });
+                window.SendEvent(new Event { type = EventType.Repaint });
+                Assert.That(window.Draws, Is.GreaterThan(0));
+            }
+            finally
+            {
+                Object.DestroyImmediate(window.Inspector);
+                window.Close();
+                SessionState.EraseInt(LoogaTerrainEditor.TabKey);
+            }
+        }
+
+        [Test]
+        public void LayersThatTheTerrainsUseKeepTheirPlaces()
+        {
+            var layers = new[] { new TerrainLayer(), new TerrainLayer(), new TerrainLayer() };
+            var surface = ScriptableObject.CreateInstance<LoogaTerrainSurface>();
+            try
+            {
+                surface.SetLayers(layers.Select(layer => new LoogaTerrainSurface.Layer(layer)));
+                CreateTerrain(null);
+                LoogaTerrain world = CreateWorld();
+                world.Surface = surface;
+                LoogaTerrainSetupUtility.Configure(world);
+                _terrainData.terrainLayers = new[] { layers[0], layers[1] };
+                Assert.That(LoogaTerrainSurfaceEditor.CountLockedLayers(surface), Is.EqualTo(2));
+
+                // A wrong order must stay possible to correct.
+                _terrainData.terrainLayers = new[] { layers[1], layers[0] };
+                Assert.That(LoogaTerrainSurfaceEditor.CountLockedLayers(surface), Is.Zero);
+            }
+            finally
+            {
+                Object.DestroyImmediate(surface);
+                foreach (TerrainLayer layer in layers)
+                {
+                    Object.DestroyImmediate(layer);
+                }
             }
         }
 
