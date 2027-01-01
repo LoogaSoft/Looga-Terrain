@@ -111,11 +111,11 @@ namespace LoogaSoft.Terrain.Editor
                     Keywords = "vegetation preview material profile asset" },
                 new() { Tab = "Plants", Title = "Grass And Small Plants", Group = PlantGroup, Draw = () => DrawKind(VegetationKind.Detail),
                     Tooltip = "The details of the terrains.", Keywords = PlantKeywords },
-                new() { Tab = "Plants", Title = "Trees", Group = PlantGroup, Draw = () => DrawKind(VegetationKind.Tree),
-                    Tooltip = "The trees of the terrains.", Keywords = PlantKeywords },
-                new() { Tab = "Plants", Title = "Objects", Group = PlantGroup, Draw = () => DrawKind(VegetationKind.Object),
-                    Tooltip = "The objects that stamps and instance sets place.",
-                    Keywords = PlantKeywords + " placed stamps rocks instances count colliders" },
+                new() { Tab = "Plants", Title = "Trees And Objects", Group = PlantGroup,
+                    Draw = () => DrawKind(VegetationKind.Tree, VegetationKind.Object),
+                    Tooltip = "The trees, bushes, rocks and other objects that stamps and instance sets place, and the painted trees " +
+                        "of the terrains.",
+                    Keywords = PlantKeywords + " painted placed stamps bushes rocks instances count colliders" },
                 new() { Tab = "Plants", Title = "Wind", Group = EffectGroup, Toggle = "_useWind", Draw = DrawWind,
                     Tooltip = "The direction and the strength of the wind for all plants.",
                     Keywords = "direction strength gust lean waves" },
@@ -623,17 +623,15 @@ namespace LoogaSoft.Terrain.Editor
         }
 
         // The settings asset has the distances of each kind. The distances of this component apply while it has none.
-        private void DrawKind(VegetationKind kind)
+        private void DrawKind(params VegetationKind[] kinds)
         {
-            bool isObject = kind == VegetationKind.Object;
             HierarchySafeUndo.Apply(serializedObject);
-            _plants.Draw(kind, isObject ? World.ObjectDrawDistance : 0f,
-                isObject ? World.ObjectShadowDistance : World.PlantSettings.ShadowDistance);
+            VegetationKind kind = _plants.Draw(kinds);
             serializedObject.Update();
             if (World.VegetationSettings) return;
 
             EditorGUILayout.LabelField(PlantCatalogPanel.GetAllName(kind), EditorStyles.boldLabel);
-            if (isObject)
+            if (kind == VegetationKind.Object)
             {
                 Draw("_objectDrawDistance", "Draw Distance", "No placed object draws beyond this distance, in meters.");
                 Draw("_objectShadowDistance", "Shadow Distance", "No placed object casts a shadow beyond this distance, in meters.");

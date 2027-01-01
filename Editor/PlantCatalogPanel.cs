@@ -11,8 +11,8 @@ using UnityEngine;
 namespace LoogaSoft.Terrain.Editor
 {
     /// <summary>
-    /// Shows the plants and the placed objects of a world as tiles. The first tile has the settings of the whole kind, and each
-    /// other tile has the settings of one plant.
+    /// Shows the plants and the placed objects of a world as tiles. The first tile of a kind has the settings of the whole kind,
+    /// and each other tile has the settings of one plant.
     /// </summary>
     internal sealed class PlantCatalogPanel
     {
@@ -26,6 +26,7 @@ namespace LoogaSoft.Terrain.Editor
         private readonly HashSet<UnityEngine.Object> _pendingPreviews = new();
         // Null selects the settings of the whole kind.
         private VegetationCatalog.Entry _selected;
+        private VegetationKind _selectedKind;
         private string _error;
         private GUIStyle _tileLabelStyle;
         private GUIStyle _selectedLabelStyle;
@@ -170,27 +171,40 @@ namespace LoogaSoft.Terrain.Editor
             DrawError();
         }
 
-        /// <summary>Draws the plants of one kind, and the settings of the selected plant or of the whole kind.</summary>
-        /// <param name="viewDistance">The draw distance that applies while the settings have none, or 0 when it is not known.</param>
-        /// <param name="shadowDistance">The shadow distance that applies while the settings have none.</param>
-        public void Draw(VegetationKind kind, float viewDistance, float shadowDistance)
+        /// <summary>Draws the plants of some kinds, and the settings of the selected plant or of its whole kind.</summary>
+        /// <param name="kinds">The kinds. A kind without plants shows only while all of them have none.</param>
+        /// <returns>The kind of the settings.</returns>
+        public VegetationKind Draw(params VegetationKind[] kinds)
         {
             if (Event.current.type == EventType.Layout)
             {
                 FollowChanges();
             }
             VegetationSettings profile = _world.VegetationSettings;
-            var entries = _catalog.Where(entry => entry.Kind == kind && entry.Source).ToList();
-            EditorGUILayout.LabelField(GetSummary(kind, entries), EditorStyles.wordWrappedMiniLabel);
-            if (kind == VegetationKind.Object)
+            var entries = _catalog.Where(entry => kinds.Contains(entry.Kind) && entry.Source).ToList();
+            List<VegetationKind> shown = kinds.Where(item => entries.Count == 0 || entries.Any(entry => entry.Kind == item)).ToList();
+            VegetationCatalog.Entry selected = entries.Contains(_selected) ? _selected : null;
+            VegetationKind kind = selected?.Kind ?? (shown.Contains(_selectedKind) ? _selectedKind : shown[0]);
+
+            foreach (VegetationKind item in shown)
+            {
+                EditorGUILayout.LabelField(GetSummary(item, entries.Where(entry => entry.Kind == item).ToList()),
+                    EditorStyles.wordWrappedMiniLabel);
+            }
+            if (kinds.Contains(VegetationKind.Object))
             {
                 DrawObjectOwnerStatus(profile);
             }
-            DrawTiles(kind, entries);
+            DrawTiles(shown, entries, selected, kind);
             EditorGUILayout.Space();
-            if (_selected != null && _selected.Source && _selected.Kind == kind)
+
+            bool isObject = kind == VegetationKind.Object;
+            // These distances apply while the settings have none. The draw distance of a terrain plant is not known here.
+            float viewDistance = isObject ? _world.ObjectDrawDistance : 0f;
+            float shadowDistance = isObject ? _world.ObjectShadowDistance : _world.PlantSettings.ShadowDistance;
+            if (selected != null)
             {
-                DrawSelected(profile, viewDistance, shadowDistance);
+                DrawSelected(profile, selected, viewDistance, shadowDistance);
             }
             else if (profile)
             {
@@ -199,6 +213,7 @@ namespace LoogaSoft.Terrain.Editor
                 DrawDefaults(profile, kind, ref _error, viewDistance, shadowDistance);
             }
             DrawError();
+            return kind;
         }
 
         private void DrawError()
@@ -216,9 +231,9 @@ namespace LoogaSoft.Terrain.Editor
                 case VegetationKind.Detail:
                     return "All Small Plants";
                 case VegetationKind.Tree:
-                    return "All Trees";
+                    return "All Painted Trees";
                 default:
-                    return "All Objects";
+                    return "All Placed Objects";
             }
         }
 
@@ -380,7 +395,7 @@ namespace LoogaSoft.Terrain.Editor
         {
             if (kind != VegetationKind.Object)
             {
-                return Count(entries.Count, kind == VegetationKind.Tree ? "tree" : "plant") + " on " +
+                return Count(entries.Count, kind == VegetationKind.Tree ? "painted tree" : "plant") + " on " +
                     Count(_providers.Length, "terrain");
             }
             return Count(entries.Count, "object") + ", " + Count(entries.Sum(entry => entry.PlacementCount), "placement") + ", " +
@@ -392,16 +407,25 @@ namespace LoogaSoft.Terrain.Editor
             return number.ToString("N0") + " " + noun + (number == 1 ? string.Empty : "s");
         }
 
-        private void DrawTiles(VegetationKind kind, IReadOnlyList<VegetationCatalog.Entry> entries)
+        private void DrawTiles(IReadOnlyList<VegetationKind> kinds, IReadOnlyList<VegetationCatalog.Entry> entries,
+            VegetationCatalog.Entry selected, VegetationKind selectedKind)
         {
-            int count = entries.Count + 1;
+            // Without an entry, a tile has the settings of the whole kind.
+            var tiles = new List<(VegetationKind Kind, VegetationCatalog.Entry Entry)>();
+            foreach (VegetationKind kind in kinds)
+            {
+                tiles.Add((kind, null));
+                tiles.AddRange(entries.Where(entry => entry.Kind == kind).Select(entry => (kind, entry)));
+            }
+            int count = tiles.Count;
             int columns = Mathf.Max(1, Mathf.FloorToInt((EditorGUIUtility.currentViewWidth - 48f) / (TileSize + TileGap)));
             for (int start = 0; start < count; start += columns)
             {
                 EditorGUILayout.BeginHorizontal();
                 for (int index = start; index < Mathf.Min(start + columns, count); index++)
                 {
-                    DrawTile(kind, index == 0 ? null : entries[index - 1]);
+                    (VegetationKind kind, VegetationCatalog.Entry entry) = tiles[index];
+                    DrawTile(kind, entry, entry == selected && kind == selectedKind);
                     GUILayout.Space(TileGap);
                 }
                 GUILayout.FlexibleSpace();
@@ -410,11 +434,9 @@ namespace LoogaSoft.Terrain.Editor
             }
         }
 
-        // Without an entry, the tile selects the settings of the whole kind.
-        private void DrawTile(VegetationKind kind, VegetationCatalog.Entry entry)
+        private void DrawTile(VegetationKind kind, VegetationCatalog.Entry entry, bool selected)
         {
             Rect tile = GUILayoutUtility.GetRect(TileSize, TileSize, GUILayout.Width(TileSize), GUILayout.Height(TileSize));
-            bool selected = entry == null ? _selected == null || _selected.Kind != kind : _selected == entry;
             string title = entry == null ? GetAllName(kind) : entry.Source.name;
             GUI.Box(tile, GUIContent.none, EditorStyles.helpBox);
             if (selected)
@@ -438,6 +460,7 @@ namespace LoogaSoft.Terrain.Editor
             if (GUI.Button(tile, new GUIContent(string.Empty, title), GUIStyle.none))
             {
                 _selected = entry;
+                _selectedKind = kind;
                 GUIUtility.keyboardControl = 0;
             }
         }
@@ -461,9 +484,9 @@ namespace LoogaSoft.Terrain.Editor
             }
         }
 
-        private void DrawSelected(VegetationSettings profile, float viewDistance, float shadowDistance)
+        private void DrawSelected(VegetationSettings profile, VegetationCatalog.Entry entry, float viewDistance,
+            float shadowDistance)
         {
-            VegetationCatalog.Entry entry = _selected;
             EditorGUILayout.LabelField(entry.Source.name, EditorStyles.boldLabel);
             // A click on a disabled field still shows the asset in the Project window.
             using (new EditorGUI.DisabledScope(true))

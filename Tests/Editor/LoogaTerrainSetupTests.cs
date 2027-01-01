@@ -444,7 +444,7 @@ namespace LoogaSoft.Terrain.Tests
                 window.Show();
                 IReadOnlyList<TerrainFeature> features = ((LoogaTerrainEditor)window.Inspector).PlantFeatures;
                 Assert.That(features.Select(feature => feature.Title), Is.Unique);
-                Assert.That(features.Count, Is.EqualTo(7));
+                Assert.That(features.Count, Is.EqualTo(6));
                 foreach (TerrainFeature feature in features)
                 {
                     SessionState.SetString(LoogaTerrainEditor.PlantFeatureKey, feature.Title);
