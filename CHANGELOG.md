@@ -19,6 +19,9 @@
 - Added: `LoogaGroundMaps`, an asset with the world color map and the plant maps of the ground tint. A tool can replace its maps in memory
   (`LoogaTerrain.GroundTintPart`). It and `GroundTint` replace `LoogaTerrainSurfaceGlobals`.
 - Changed: the ground tint takes the color of the procedural grass by itself (`ILoogaGroundCoverComposer.TryGetColorMapShade`).
+- Changed: the inspectors show facts and counts as plain text. A box shows only a problem or a step that you must do.
+- Changed: the Overview tab has an Edit button on each feature. The column of virtual texturing in the terrain groups has the name VT. The VT
+  and Plants columns are gray while their main switch is off.
 - Fixed: a change of the far plant color did not reach the stored ground pages.
 - Changed: `LoogaTerrainSetupUtility` and `LoogaTerrainSetupExtension` replace the world setup classes. The ground cache assembly is part of the
   runtime assembly.

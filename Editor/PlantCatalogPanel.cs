@@ -396,7 +396,7 @@ namespace LoogaSoft.Terrain.Editor
         {
             if (entries.Count == 0)
             {
-                EditorGUILayout.HelpBox("No sources in this category.", MessageType.None);
+                EditorGUILayout.LabelField("No sources in this category.", EditorStyles.wordWrappedMiniLabel);
                 return;
             }
 
@@ -498,8 +498,8 @@ namespace LoogaSoft.Terrain.Editor
                 }
             }
             if (!profile) return;
-            EditorGUILayout.LabelField("Source overrides", EditorStyles.boldLabel);
-            EditorGUILayout.HelpBox("Check a field to override it. Unchecked fields show the inherited value. Overrides follow this source asset across terrain tiles and prototype reordering.", MessageType.None);
+            EditorGUILayout.LabelField(new GUIContent("Source overrides", "Check a field to override it. Unchecked fields show " +
+                "the inherited value. The overrides apply to this source on all terrains."), EditorStyles.boldLabel);
             try
             {
                 var saved = profile.Overrides.FirstOrDefault(o => o != null && o.Kind == entry.Kind && o.Source == entry.Source);

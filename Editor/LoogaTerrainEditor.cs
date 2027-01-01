@@ -36,7 +36,9 @@ namespace LoogaSoft.Terrain.Editor
         private static readonly string[] GroupToggles = { "Plants", "VirtualTexture", "CastShadows", "Collider" };
         private static readonly GUIContent[] GroupHeaders =
         {
-            new("Plants"), new("Stored", "Virtual texturing: the ground is stored in pages."), new("Shadows"), new("Collider")
+            new("Plants"),
+            new("VT", "Virtual texturing: the finished ground is kept in pages and used again, not calculated for each frame."),
+            new("Shadows"), new("Collider")
         };
 
         private readonly Dictionary<UnityEngine.Object, UnityEditor.Editor> _editors = new();
@@ -174,7 +176,7 @@ namespace LoogaSoft.Terrain.Editor
             EditorGUILayout.EndHorizontal();
             if (!string.IsNullOrEmpty(_report))
             {
-                EditorGUILayout.HelpBox(_report, MessageType.Info);
+                EditorGUILayout.LabelField(_report, EditorStyles.wordWrappedMiniLabel);
             }
         }
 
@@ -212,8 +214,9 @@ namespace LoogaSoft.Terrain.Editor
             }
             else
             {
-                EditorGUILayout.HelpBox(terrains + " terrains use these settings." +
-                    (_stamps == null ? string.Empty : " " + _stamps.ActiveStamps + " stamps make the ground."), MessageType.None);
+                EditorGUILayout.LabelField(terrains + (terrains == 1 ? " terrain" : " terrains") +
+                    (_stamps == null ? string.Empty : ", " + _stamps.ActiveStamps + " active stamps"),
+                    EditorStyles.wordWrappedMiniLabel);
             }
         }
 
@@ -230,9 +233,18 @@ namespace LoogaSoft.Terrain.Editor
         private void DrawGroups(SerializedProperty groups)
         {
             Rect header = EditorGUILayout.GetControlRect();
+            var notes = new string[GroupToggles.Length];
             for (int column = 0; column < GroupHeaders.Length; column++)
             {
-                GUI.Label(ToggleRect(header, column), GroupHeaders[column], EditorStyles.centeredGreyMiniLabel);
+                string off = FindOffSwitch(GroupToggles[column]);
+                notes[column] = off == null ? null : "No effect while " + off + " is off.";
+                using (new EditorGUI.DisabledScope(off != null))
+                {
+                    GUI.Label(ToggleRect(header, column), off == null
+                        ? GroupHeaders[column]
+                        : new GUIContent(GroupHeaders[column].text, (notes[column] + " " + GroupHeaders[column].tooltip).Trim()),
+                        EditorStyles.centeredGreyMiniLabel);
+                }
             }
             int removed = -1;
             for (int index = 0; index < groups.arraySize; index++)
@@ -249,7 +261,12 @@ namespace LoogaSoft.Terrain.Editor
                     cell.x += cell.width * 0.5f - 7f;
                     cell.width = 16f;
                     EditorGUI.BeginChangeCheck();
-                    bool enabled = EditorGUI.Toggle(cell, toggle.boolValue);
+                    bool enabled;
+                    using (new EditorGUI.DisabledScope(notes[column] != null))
+                    {
+                        enabled = EditorGUI.Toggle(cell, toggle.boolValue);
+                    }
+                    GUI.Label(cell, new GUIContent(string.Empty, notes[column]));
                     if (!EditorGUI.EndChangeCheck()) continue;
 
                     toggle.boolValue = enabled;
@@ -281,6 +298,26 @@ namespace LoogaSoft.Terrain.Editor
             }
         }
 
+        // The main switch that makes a column of the groups do nothing, or null. The checkboxes keep their values.
+        private string FindOffSwitch(string toggle)
+        {
+            switch (toggle)
+            {
+                case "Plants":
+                    return IsOn("_renderPlants") ? null : "Plants";
+                case "VirtualTexture":
+                    if (!IsOn("_useVirtualTexture")) return "Virtual Texturing";
+                    return IsOn("_renderTerrain") ? null : "Terrain Detail";
+                default:
+                    return null;
+            }
+        }
+
+        private bool IsOn(string path)
+        {
+            return serializedObject.FindProperty(path).boolValue;
+        }
+
         private static Rect ToggleRect(Rect row, int column)
         {
             float start = row.xMax - 22f - ToggleColumn * (GroupToggles.Length - column);
@@ -308,7 +345,8 @@ namespace LoogaSoft.Terrain.Editor
                 SerializedProperty toggle = serializedObject.FindProperty(section.Toggle);
                 EditorGUILayout.BeginHorizontal();
                 toggle.boolValue = EditorGUILayout.ToggleLeft(section.Title, toggle.boolValue);
-                if (GUILayout.Button(section.Tab, EditorStyles.linkLabel, GUILayout.ExpandWidth(false)))
+                if (GUILayout.Button(new GUIContent("Edit", "Opens " + section.Title + " in the " + section.Tab + " tab."),
+                        EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
                 {
                     SessionState.SetInt(TabKey, Array.IndexOf(Tabs, section.Tab));
                     SessionState.SetBool(StateKey + section.Title, true);
@@ -341,8 +379,8 @@ namespace LoogaSoft.Terrain.Editor
                 _stamps.Draw();
                 return;
             }
-            EditorGUILayout.HelpBox("Stamps make the heights, layers, plants and objects of the terrains below this object. " +
-                "A terrain with content changes only after you add it to the stamps.", MessageType.Info);
+            EditorGUILayout.LabelField("Stamps make the heights, layers, plants and objects of the terrains below this object. " +
+                "A terrain with content changes only after you add it to the stamps.", EditorStyles.wordWrappedMiniLabel);
             if (!GUILayout.Button("Use Stamps")) return;
 
             Undo.AddComponent<LoogaStampWorld>(_owner);

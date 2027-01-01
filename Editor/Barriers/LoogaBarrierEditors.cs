@@ -24,7 +24,9 @@ namespace LoogaSoft.Terrain.Barriers.Editor
 
             EditorGUILayout.Space();
             EditorGUILayout.BeginHorizontal();
-            if (GUILayout.Button("Rebuild"))
+            if (GUILayout.Button(new GUIContent("Rebuild", "Builds all pieces again. Each spline in the container is one " +
+                    "section, and the space between sections is an opening. Drag a gate handle in the Scene view to move " +
+                    "the gate along its spline.")))
             {
                 foreach (Object item in targets)
                 {
@@ -47,12 +49,9 @@ namespace LoogaSoft.Terrain.Barriers.Editor
             }
             else if (run.PieceCount > 0)
             {
-                EditorGUILayout.HelpBox(run.PieceCount + " pieces, " + run.PostCount + " posts, " + run.GateCount + " gates.",
-                    MessageType.None);
+                EditorGUILayout.LabelField(run.PieceCount + " pieces, " + run.PostCount + " posts, " + run.GateCount + " gates",
+                    EditorStyles.wordWrappedMiniLabel);
             }
-            EditorGUILayout.HelpBox("Each spline in the container is one section. Add a spline to start a separate section; " +
-                                    "the space between sections is an opening. Drag a gate handle in the Scene view " +
-                                    "to move the gate along its spline.", MessageType.Info);
         }
 
         // Each gate has a handle. The handle moves the gate to the nearest point of its spline.

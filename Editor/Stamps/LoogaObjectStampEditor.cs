@@ -21,8 +21,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             var stamp = (LoogaObjectStamp)target;
             if (stamp && LoogaBiome.Of(stamp) is { } biome)
             {
-                EditorGUILayout.HelpBox($"Under biome '{biome.name}': its area replaces the Falloff of this stamp, and its " +
-                    "ground layers limit the Texture Filter.", MessageType.Info);
+                EditorGUILayout.LabelField($"Under biome '{biome.name}': its area replaces the Falloff of this stamp, and its " +
+                    "ground layers limit the Texture Filter.", EditorStyles.wordWrappedMiniLabel);
             }
             if (stamp && stamp.FieldSource != PlacementFieldSource.None &&
                 TerrainFieldMaps.UsesPlacements(stamp.FieldFilter, stamp.FieldFilter2))

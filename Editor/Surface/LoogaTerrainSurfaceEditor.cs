@@ -81,7 +81,15 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 EditorGUILayout.HelpBox("Cannot check the arrays. " + error, MessageType.Warning);
                 return;
             }
-            EditorGUILayout.HelpBox(Describe(surface, status), Type(surface, status));
+            bool failed = LoogaTerrainSurfaceAutoBuild.HasFailed(surface);
+            if (status.State == ArrayState.UpToDate && !failed)
+            {
+                EditorGUILayout.LabelField(Describe(surface, status), EditorStyles.wordWrappedMiniLabel);
+            }
+            else
+            {
+                EditorGUILayout.HelpBox(Describe(surface, status), failed ? MessageType.Error : MessageType.Warning);
+            }
             using (new EditorGUILayout.HorizontalScope())
             {
                 GUILayout.FlexibleSpace();
@@ -115,12 +123,6 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 default:
                     return status.Layout + " arrays do not exist (" + memory + " when built). " + work + " " + next;
             }
-        }
-
-        private static MessageType Type(LoogaTerrainSurface surface, Status status)
-        {
-            if (LoogaTerrainSurfaceAutoBuild.HasFailed(surface)) return MessageType.Error;
-            return status.State == ArrayState.UpToDate ? MessageType.Info : MessageType.Warning;
         }
     }
 }

@@ -11,10 +11,6 @@ namespace LoogaSoft.Terrain.Editor
     {
         public override void OnInspectorGUI()
         {
-            EditorGUILayout.HelpBox(
-                "Shape the entire arch with the Unity Spline tool. The component extrudes one continuous, closed basalt column along that spline; moving or inserting knots rebuilds the mesh automatically.",
-                MessageType.Info);
-
             serializedObject.Update();
             DrawPropertiesExcluding(serializedObject, "m_Script");
             bool changed = serializedObject.ApplyModifiedProperties();
@@ -27,7 +23,8 @@ namespace LoogaSoft.Terrain.Editor
             EditorGUILayout.Space();
             using (new EditorGUILayout.HorizontalScope())
             {
-                if (GUILayout.Button("Rebuild From Spline"))
+                if (GUILayout.Button(new GUIContent("Rebuild From Spline", "Makes the arch again. Shape the arch with the " +
+                        "Unity Spline tool. An edit of the spline also makes the arch again.")))
                 {
                     arch.RebuildNow();
                     SceneView.RepaintAll();

@@ -40,8 +40,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         private static void Draw()
         {
             EditorGUILayout.Space(4f);
-            EditorGUILayout.HelpBox("GPU memory that the terrain stamps use on this computer. More memory makes edits near " +
-                "roads and rivers faster. The result is the same.", MessageType.Info);
+            EditorGUILayout.LabelField("GPU memory that the terrain stamps use on this computer. More memory makes edits near " +
+                "roads and rivers faster. The result is the same.", EditorStyles.wordWrappedMiniLabel);
             EditorGUIUtility.labelWidth = 220f;
             LoogaStampWorld.DistanceFieldBudget = DrawSize(DistanceKey, "Spline Distance Cache",
                 "Cached distances to roads, paths and area edges.", LoogaStampWorld.DistanceFieldBudget);

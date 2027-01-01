@@ -195,8 +195,8 @@ namespace LoogaSoft.Terrain.Editor
         {
             if (graph.Crests.Count == 0)
             {
-                EditorGUILayout.HelpBox("A Looga Water Fall with the Body Crest source marks a lip line where an " +
-                    "area body spills over its edge.", MessageType.Info);
+                EditorGUILayout.LabelField("A Looga Water Fall with the Body Crest source marks a lip line where an " +
+                    "area body spills over its edge.", EditorStyles.wordWrappedMiniLabel);
             }
             foreach (WaterNetworkCrest crest in graph.Crests)
             {
@@ -261,20 +261,19 @@ namespace LoogaSoft.Terrain.Editor
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     string name = issue.Element >= 0 ? elements[issue.Element].Name + ": " : string.Empty;
-                    EditorGUILayout.HelpBox(name + issue.Message, MessageTypeOf(issue.Severity));
+                    if (issue.Severity == WaterIssueSeverity.Info)
+                    {
+                        EditorGUILayout.LabelField(name + issue.Message, EditorStyles.wordWrappedMiniLabel);
+                    }
+                    else
+                    {
+                        EditorGUILayout.HelpBox(name + issue.Message, issue.Severity == WaterIssueSeverity.Error
+                            ? MessageType.Error
+                            : MessageType.Warning);
+                    }
                     if (GUILayout.Button("Frame", GUILayout.Width(50f))) Frame(issue.Position);
                 }
             }
-        }
-
-        private static MessageType MessageTypeOf(WaterIssueSeverity severity)
-        {
-            return severity switch
-            {
-                WaterIssueSeverity.Error => MessageType.Error,
-                WaterIssueSeverity.Warning => MessageType.Warning,
-                _ => MessageType.Info
-            };
         }
 
         private static void Frame(Vector3 position)

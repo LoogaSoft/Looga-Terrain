@@ -18,7 +18,8 @@ namespace LoogaSoft.Terrain.Integrations.Editor
 
         private void OnGUI()
         {
-            EditorGUILayout.HelpBox("Use the existing Looga Terrain page producer and its matching native MicroSplat material.", MessageType.Info);
+            EditorGUILayout.LabelField("Use the existing Looga Terrain page producer and its matching native MicroSplat material.",
+                EditorStyles.wordWrappedMiniLabel);
             _pageProducer = (Material)EditorGUILayout.ObjectField("Page Producer", _pageProducer, typeof(Material), false);
             _nativeMaterial = (Material)EditorGUILayout.ObjectField("Native Material", _nativeMaterial, typeof(Material), false);
             using (new EditorGUI.DisabledScope(!_pageProducer || !_nativeMaterial))

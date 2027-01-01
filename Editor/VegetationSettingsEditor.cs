@@ -49,8 +49,8 @@ namespace LoogaSoft.Terrain.Editor
             _objects = EditorGUILayout.Foldout(_objects, "Object defaults", true);
             if (_objects) PlantCatalogPanel.DrawDefaults(profile, VegetationKind.Object, ref _error);
             EditorGUILayout.Space();
-            EditorGUILayout.LabelField("Source overrides", EditorStyles.boldLabel);
-            EditorGUILayout.HelpBox("Select Looga World in the scene to inspect the source catalog and edit individual override fields.", MessageType.Info);
+            EditorGUILayout.LabelField(new GUIContent("Source overrides", "The Plants tab of Looga Terrain shows all plants and " +
+                "changes their overrides."), EditorStyles.boldLabel);
             foreach (var entry in profile.Overrides)
             {
                 if (entry == null) continue;

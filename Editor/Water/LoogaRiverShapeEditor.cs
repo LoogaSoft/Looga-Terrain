@@ -33,8 +33,8 @@ namespace LoogaSoft.Terrain.Editor
             }
             if (!shape.HasValley)
             {
-                EditorGUILayout.HelpBox("No valley widths for this centre line. The drop is shared evenly.",
-                    MessageType.Info);
+                EditorGUILayout.LabelField("No valley widths for this centre line. The drop is shared evenly.",
+                    EditorStyles.wordWrappedMiniLabel);
             }
             Summary(shape.Profile);
         }
@@ -75,7 +75,7 @@ namespace LoogaSoft.Terrain.Editor
                 text += (RiverReach)kind + ": " + counts[kind] + " (" + lengths[kind].ToString("F0") + " m)\n";
             }
             text += "Highest drop: " + highest.ToString("F2") + " m";
-            EditorGUILayout.HelpBox(text, MessageType.None);
+            EditorGUILayout.LabelField(text, EditorStyles.wordWrappedMiniLabel);
         }
     }
 }

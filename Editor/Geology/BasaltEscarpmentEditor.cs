@@ -19,10 +19,6 @@ namespace LoogaSoft.Terrain.Editor
         public override void OnInspectorGUI()
         {
             serializedObject.Update();
-            EditorGUILayout.HelpBox("The spline marks the top edge of the wall. Pillars fill rows on the right of " +
-                                    "the spline direction. Enabling the component builds only the preview window.",
-                MessageType.Info);
-
             LoogaGUILayout.Foldout("Spline", FoldoutKey + "Spline", true, DrawSpline);
             LoogaGUILayout.Foldout("Pillars", FoldoutKey + "Pillars", true, DrawPillars);
             LoogaGUILayout.Foldout("Height", FoldoutKey + "Height", true, DrawHeight);
@@ -37,8 +33,9 @@ namespace LoogaSoft.Terrain.Editor
         #region Sections
         private void DrawSpline()
         {
-            Field("_spline");
-            Field("_autoPreviewOnEnable", "Preview On Enable");
+            Field("_spline", "Spline", "The top edge of the wall. Pillars fill rows on the right of the spline direction.");
+            Field("_autoPreviewOnEnable", "Preview On Enable", "Build the pillars of the preview part when the component " +
+                "turns on.");
             Field("_generateWholeSpline", "Always Whole Spline");
             using (new EditorGUI.DisabledScope(serializedObject.FindProperty("_generateWholeSpline").boolValue))
             {
@@ -124,7 +121,7 @@ namespace LoogaSoft.Terrain.Editor
         #endregion
 
         #region Fields
-        private void Field(string path, string label = null)
+        private void Field(string path, string label = null, string tooltip = null)
         {
             SerializedProperty property = serializedObject.FindProperty(path);
             if (property == null) return;
@@ -135,7 +132,7 @@ namespace LoogaSoft.Terrain.Editor
             }
             else
             {
-                LoogaGUILayout.PropertyField(property, new GUIContent(label, property.tooltip), true);
+                LoogaGUILayout.PropertyField(property, new GUIContent(label, tooltip ?? property.tooltip), true);
             }
         }
 
