@@ -450,18 +450,7 @@ namespace LoogaSoft.Terrain.Editor
             return new TerrainPlantSettings
             {
                 ShadowDistance = plants._shadowDistance,
-                MinimumShadowLod = plants._minimumShadowLod,
-                Streaming = plants._streaming,
-                PrefetchMargin = plants._prefetchMargin,
-                CellsPerUpdate = plants._cellsPerUpdate,
-                ResidentCellLimit = plants._residentCellLimit,
-                InstanceLimit = plants._instanceLimit,
-                Budget = plants._streamingBudget,
-                VisibilityMode = plants._visibilityMode,
-                MaterialProfile = plants._materialProfile,
-                GeneratedDetails = plants._generatedDetails,
-                DetailBackend = plants._detailGenerationBackend,
-                GeneratedDetailLimit = plants._generatedDetailLimit
+                MaterialProfile = plants._materialProfile
             };
         }
 

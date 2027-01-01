@@ -119,7 +119,7 @@ Source update contracts:
 Detail paint has no general native TerrainCallbacks event. Custom tools must use the explicit invalidation API.
 A local detail edit regenerates only its intersecting native patches, across all detail layers.
 The default fully resident path extracts all placements synchronously. The optional streaming path extracts detail placements by cell.
-Instance Limit bounds admitted resident instances, with a default of 250,000. It does not include shared meshes or textures.
+Instance Limit bounds admitted resident instances, with a default of 3,500,000 for each terrain. It does not include shared meshes or textures.
 In streaming, required cells that do not fit Instance Limit or the resident cell limit stay missing. Loaded cells keep
 drawing, and the missing cells load when evictions free space. The diagnostic reports this state.
 Streaming requires detail cells by 3D observer distance, so observers high above the terrain load fewer details.
@@ -171,7 +171,8 @@ Transitions can reverse continuously. Reused slots reset their history. Large tr
 SpeedTree fade mode requires SpeedTreeMaterialProfile.
 Inactive child renderers are excluded. Root activation does not change the captured prototype.
 
-InstanceRenderer exposes ShadowDistance and MinimumShadowLod. Containers and terrain providers expose the same controls in their Inspector.
+InstanceRenderer exposes ShadowDistance and MinimumShadowLod. Containers expose the same controls in their Inspector.
+For terrain plants, the vegetation settings have a minimum shadow LOD for each plant.
 The camera distance remains an upper limit for shadows. Zero minimum LOD keeps normal LOD selection.
 These controls apply per light view. Advanced per-cascade settings remain separate work.
 
@@ -217,7 +218,8 @@ The replacement is not yet feature-complete; the limits below still apply.
 
 ## Bounded terrain vegetation residency
 
-Streaming is opt-in; the default remains fully resident. In code:
+`LoogaTerrain` always streams its plants around the game cameras, with fixed limits that fit a large world. For a provider without a
+`LoogaTerrain`, streaming is opt-in and the default remains fully resident. In code:
 
 ```csharp
 provider.ConfigureStreaming(new[] { gameCamera.transform }, cellsPerUpdate: 4,

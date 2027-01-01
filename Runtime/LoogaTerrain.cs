@@ -127,6 +127,7 @@ namespace LoogaSoft.Terrain
             set => _previewPlantsInEditor = value;
         }
 
+        /// <summary>Shadow range and shader support of the plants.</summary>
         public TerrainPlantSettings PlantSettings
         {
             get => _plantSettings;
@@ -347,6 +348,7 @@ namespace LoogaSoft.Terrain
                 (surface || data.PageProducer);
 
             tile.Plants.Configure(_plantSettings);
+            tile.Plants.SetObservers(TerrainCameras.GetObservers());
             tile.Plants.SetVegetationSettings(_vegetationSettings);
             tile.Plants.Enabled = _renderPlants && group.Plants;
 

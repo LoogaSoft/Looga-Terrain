@@ -80,7 +80,7 @@ namespace LoogaSoft.Terrain.Editor
                 new() { Tab = "Ground", Title = "Virtual Texturing", Toggle = "_useVirtualTexture", Draw = DrawVirtualTexture,
                     Keywords = "share with plants pages resident compress cache" },
                 new() { Tab = "Plants", Title = "Plants", Toggle = "_renderPlants", Draw = DrawPlants,
-                    Keywords = "vegetation trees grass preview shadow distance streaming limits overrides" },
+                    Keywords = "vegetation trees grass preview shadow distance material profile overrides" },
                 new() { Tab = "Plants", Title = "Placed Objects", Draw = DrawPlacedObjects,
                     Keywords = "object stamps trees rocks instances count colliders draw distance shadow distance" },
                 new() { Tab = "Plants", Title = "Wind", Toggle = "_useWind", Draw = DrawWind,
@@ -486,11 +486,11 @@ namespace LoogaSoft.Terrain.Editor
             Draw("_previewPlantsInEditor", "Preview In Editor", "Draw the Looga plants in the Scene view while you edit.");
             EditorGUILayout.LabelField(TerrainVegetationPreview.GetStatus(World), EditorStyles.wordWrappedMiniLabel);
             Draw("_plantSettings.ShadowDistance", "Shadow Distance", "No plant casts a shadow beyond this distance, in meters.");
+            Draw("_plantSettings.MaterialProfile", "Material Profile", "Support for plant shaders that need more data, for example " +
+                "SpeedTree. Leave it empty if your plants draw correctly.");
             HierarchySafeUndo.Apply(serializedObject);
             _plants.Draw();
             serializedObject.Update();
-            DrawFoldout("Plants Advanced", false, () =>
-                DrawChildren(serializedObject.FindProperty("_plantSettings"), "ShadowDistance"), "Advanced");
         }
 
         // The distances are settings of Looga Terrain, not of the instance set: an undo of the set would copy all its

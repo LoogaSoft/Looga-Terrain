@@ -27,6 +27,11 @@
   `SetSurfaceBatching` turn them off from code for debugging.
 - Changed: Looga Terrain finds the cameras by itself. Plants load around each enabled game camera that draws the terrain, also a camera that a script
   makes later. Before, a camera that came later did not count. Without a camera, the loaded plants stay.
+- Changed: the Plants tab of Looga Terrain has no Advanced foldout. The plants always load around the cameras, with fixed loading limits that fit a
+  large world. Before, the limits were lower, for example 250,000 plants for each terrain in place of 3.5 million.
+- Removed: all values of `TerrainPlantSettings` except `ShadowDistance` and `MaterialProfile`. For debugging, scripts can use the methods of
+  `tile.Plants`, for example `InstanceLimit`, `SetStreamingBudget` and `ConfigureGeneratedDetails`. An old scene with Generated Details uses the
+  placements of Unity after the change, or GPU Resident Details from the vegetation settings.
 - Changed: Looga water asks the cameras for the depth and color textures by itself.
 - Removed: `TerrainOcclusionCamera` and `TerrainWaterCamera`. Old scenes remove them from the cameras when they open. Also removed: `Cameras`,
   `HideBehindHills`, `WaterDepthForCameras` and `RendererData` of `LoogaTerrain`, and the patch count, culling and batching values of

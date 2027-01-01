@@ -79,6 +79,33 @@ namespace LoogaSoft.Terrain.Tests
         }
 
         [Test]
+        public void PlantsOfAWorldWaitForACameraAndKeepTheirSettings()
+        {
+            var world = new GameObject("Looga Terrain");
+            SceneManager.MoveGameObjectToScene(world, _scene);
+            _terrain.transform.SetParent(world.transform);
+            var settings = world.AddComponent<LoogaTerrain>();
+            settings.Apply(_terrain.GetComponent<LoogaTerrainTile>());
+
+            _provider.SetObservers(new Transform[] { null });
+            Assert.IsFalse(_provider.ProcessChanges());
+            Assert.That(_provider.Diagnostic, Does.Contain("wait for a camera"), "The plants of a world must stream.");
+
+            // Equal settings keep a limit that a script changed.
+            _provider.InstanceLimit = 7;
+            settings.Apply(_terrain.GetComponent<LoogaTerrainTile>());
+            Assert.AreEqual(7, _provider.InstanceLimit);
+
+            _provider.SetObservers(new[] { world.transform });
+            _provider.InstanceLimit = 1000;
+            for (int step = 0; step < 50 && !_provider.ProcessChanges(); step++)
+            {
+            }
+            Assert.IsFalse(_terrain.drawTreesAndFoliage, _provider.Diagnostic);
+            Assert.GreaterOrEqual(_provider.InstanceCount, 2);
+        }
+
+        [Test]
         public void UnsupportedTerrainPrototypeNeverHidesNativePopulation()
         {
             _data.treePrototypes = new[] { new TreePrototype { prefab = _prototype, bendFactor = 1 } };

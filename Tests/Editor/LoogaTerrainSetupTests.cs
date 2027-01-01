@@ -221,7 +221,7 @@ namespace LoogaSoft.Terrain.Tests
                 binding._surface = surface;
                 binding._restoreBasemapDistance = 512f;
                 var plants = near.AddComponent<LegacyVegetationProvider>();
-                plants._instanceLimit = 1234;
+                plants._shadowDistance = 123f;
                 plants._worldSourceId = "saved id";
                 backdrop.AddComponent<LegacyTerrainRenderer>()._castShadows = false;
                 var controller = new GameObject("Looga World").AddComponent<LegacyWorldController>();
@@ -236,7 +236,7 @@ namespace LoogaSoft.Terrain.Tests
                 Assert.That(world.isActiveAndEnabled, Is.True);
                 Assert.That(world.Surface, Is.SameAs(surface));
                 Assert.That(world.Detail.ErrorPixels, Is.EqualTo(3f));
-                Assert.That(world.PlantSettings.InstanceLimit, Is.EqualTo(1234));
+                Assert.That(world.PlantSettings.ShadowDistance, Is.EqualTo(123f));
                 Assert.That(world.VegetationSettings, Is.SameAs(plantSettings));
                 Assert.That(world.PreviewPlantsInEditor, Is.False);
                 Assert.That(world.Groups.Select(group => group.Root), Is.EqualTo(new[] { root, backdrop.transform }));

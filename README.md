@@ -34,7 +34,7 @@ Terrain patch Hi-Z uses the shared camera visibility context of Graphics Pro Ins
 - **Stamps**: all stamps in their folders with a switch for each stamp and folder, Live Update, new stamps, and the rebuild. A click on a name
   selects the stamp. The stamp world (`LoogaStampWorld`) on the same object holds these settings, and the Inspector does not show it a second time.
 - **Ground**: the surface, the color that the ground takes from its plants (Ground Tint), and virtual texturing.
-- **Plants**: the plant settings, the preview in the Scene view and the streaming limits, the distances of the objects that the stamps place
+- **Plants**: the plant settings, the preview in the Scene view, the distances of the objects that the stamps place
   (Placed Objects), and the features of all plants: Wind, Color Grades, Moss And Snow, and Canopy Shade.
 - **Rendering**: the detail of the ground and its shadows.
 
