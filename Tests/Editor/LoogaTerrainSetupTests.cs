@@ -1,5 +1,6 @@
 using System.Linq;
 using LoogaSoft.Terrain.Editor;
+using LoogaSoft.Terrain.Stamps;
 using LoogaSoft.Terrain.Instances;
 using LoogaSoft.Terrain.Surface;
 using NUnit.Framework;
@@ -206,13 +207,21 @@ namespace LoogaSoft.Terrain.Tests
         }
 
         [Test]
-        public void InspectorDrawsEachTabAndASearch([Values("0", "1", "2", "3", "shadow")] string page)
+        public void InspectorDrawsEachTabAndASearch([Values("0", "1", "2", "3", "4", "shadow", "hill")] string page,
+            [Values] bool stamps)
         {
             CreateTerrain(null);
             LoogaTerrain world = CreateWorld();
             world.UseVirtualTexture = true;
             world.Surface = ScriptableObject.CreateInstance<LoogaTerrainSurface>();
             LoogaTerrainSetupUtility.Configure(world);
+            if (stamps)
+            {
+                world.gameObject.AddComponent<LoogaStampWorld>();
+                var hill = new GameObject("Hill");
+                hill.transform.SetParent(world.transform, false);
+                hill.AddComponent<LoogaClearStamp>();
+            }
             bool search = !int.TryParse(page, out int tab);
             SessionState.SetInt(LoogaTerrainEditor.TabKey, tab);
             var window = ScriptableObject.CreateInstance<InspectorWindow>();

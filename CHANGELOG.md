@@ -9,6 +9,10 @@
 - Added: Ground Tint, Wind, Color Grades, Moss And Snow and Canopy Shade are parts of `LoogaTerrain`, each with its own switch. Old scenes move
   the separate components (Vegetation Wind Field, Vegetation Grade Field, Vegetation Covering Field, Canopy Sky Occlusion and Looga Terrain Surface
   Globals) to it when they open. A scene without a Looga Terrain can still use the separate components of Graphics Pro.
+- Added: the Stamps tab of Looga Terrain. It shows all stamps in their folders with a switch for each one, finds them by name, adds new stamps at the
+  center of the Scene view, and has Live Update and Rebuild Stamps. The Inspector hides the stamp world on the same object.
+- Changed: **GameObject > Looga > Stamp** makes all kinds of stamps. It replaces the Pads and Stamp World commands. To start with stamps, use
+  **Use Stamps** in the Stamps tab.
 - Added: `LoogaGroundMaps`, an asset with the world color map and the plant maps of the ground tint. A tool can replace its maps in memory
   (`LoogaTerrain.GroundTintPart`). It and `GroundTint` replace `LoogaTerrainSurfaceGlobals`.
 - Changed: the ground tint takes the color of the procedural grass by itself (`ILoogaGroundCoverComposer.TryGetColorMapShade`).

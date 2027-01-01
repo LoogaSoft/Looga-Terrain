@@ -7,7 +7,7 @@ using UnityEngine.Splines;
 
 namespace LoogaSoft.Terrain.Stamps.Editor
 {
-    /// <summary>Shows the pad count of a pad stamp and adds pads. The menu item makes a complete pad object.</summary>
+    /// <summary>Shows the pad count of a pad stamp and adds pads. A new stamp gets a complete pad object.</summary>
     [CustomEditor(typeof(LoogaPadStamp))]
     internal sealed class LoogaPadStampEditor : LoogaEditor
     {
@@ -37,12 +37,10 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             }
         }
 
-        [MenuItem("GameObject/Looga/Pads", false, 10)]
-        private static void Create(MenuCommand command)
+        /// <summary>Adds a pad stamp with its texture, its clear and one pad to a new object.</summary>
+        internal static void Build(GameObject pads)
         {
-            if (command.context && command.context != Selection.activeObject) return;
-            var pads = new GameObject("Pads");
-            GameObjectUtility.SetParentAndAlign(pads, command.context as GameObject);
+            pads.transform.localScale = Vector3.one;
             var area = pads.AddComponent<LoogaSplineArea>();
             area.Set(null, 1024, 12f, false);
             area.SetChildOutlines(true);
@@ -53,9 +51,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             var clear = pads.AddComponent<LoogaClearStamp>();
             clear.Falloff.SetShape(FalloffShape.SplineArea, new Vector2(0.8f, 1f), FalloffEasing.Linear);
             clear.Falloff.SetSplineArea(area, 2f, 4f);
-            Undo.RegisterCreatedObjectUndo(pads, "Create pads");
             AddPad(pads.transform);
-            Selection.activeGameObject = pads;
         }
 
         private static GameObject AddPad(Transform parent)

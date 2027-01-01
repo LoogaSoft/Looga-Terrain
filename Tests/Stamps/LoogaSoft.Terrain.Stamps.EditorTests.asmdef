@@ -9,6 +9,7 @@
     "Unity.Mathematics",
     "Unity.Splines",
     "LoogaSoft.Terrain.Stamps.Editor",
+    "LoogaSoft.Inspector.Editor",
     "LoogaSoft.Terrain.Roads",
     "LoogaSoft.Terrain.Roads.Editor"
   ],

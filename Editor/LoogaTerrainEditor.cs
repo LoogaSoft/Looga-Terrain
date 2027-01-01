@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using LoogaSoft.Inspector.Editor;
+using LoogaSoft.Terrain.Stamps;
 using LoogaSoft.Terrain.Stamps.Editor;
 using LoogaSoft.Terrain.Surface;
 using UnityEditor;
@@ -30,7 +31,7 @@ namespace LoogaSoft.Terrain.Editor
         private const string StateKey = "LoogaSoft.Terrain.LoogaTerrainEditor.";
         internal const string TabKey = StateKey + "Tab";
         private const float ToggleColumn = 58f;
-        private static readonly string[] Tabs = { "Overview", "Ground", "Plants", "Rendering" };
+        private static readonly string[] Tabs = { "Overview", "Stamps", "Ground", "Plants", "Rendering" };
         private static readonly string[] GroupToggles = { "Plants", "VirtualTexture", "CastShadows", "Collider" };
         private static readonly GUIContent[] GroupHeaders =
         {
@@ -41,6 +42,9 @@ namespace LoogaSoft.Terrain.Editor
         private readonly Dictionary<UnityEngine.Object, SerializedObject> _serialized = new();
         private List<Section> _sections;
         private PlantCatalogPanel _plants;
+        // Null when the terrain has no stamps.
+        private StampsPanel _stamps;
+        private GameObject _owner;
         private string _search = string.Empty;
         private string _report;
 
@@ -56,8 +60,12 @@ namespace LoogaSoft.Terrain.Editor
         {
             _plants = new PlantCatalogPanel(World, Repaint);
             _plants.Open();
+            _owner = World.gameObject;
+            FindStamps();
             _sections = new List<Section>
             {
+                new() { Tab = "Stamps", Title = "Stamps", Draw = DrawStamps,
+                    Keywords = "live update rebuild add height texture objects clear spline path pads biome" },
                 new() { Tab = "Ground", Title = "Surface", Draw = DrawSurface,
                     Keywords = "layers steep slopes depth near camera far detail pack controls" },
                 new() { Tab = "Ground", Title = "Ground Tint", Toggle = "_useGroundTint",
@@ -87,6 +95,9 @@ namespace LoogaSoft.Terrain.Editor
         private void OnDisable()
         {
             _plants.Close();
+            _stamps?.Close();
+            // Without Looga Terrain, the Inspector must show the stamp world again.
+            LoogaStampWorldEditor.UpdateVisibility(_owner);
             foreach (UnityEditor.Editor editor in _editors.Values)
             {
                 DestroyImmediate(editor);
@@ -99,6 +110,10 @@ namespace LoogaSoft.Terrain.Editor
         {
             LoogaBanner.DrawFor(target.GetType());
             serializedObject.Update();
+            if (Event.current.type == EventType.Layout)
+            {
+                FindStamps();
+            }
             _search = EditorGUILayout.TextField(_search, EditorStyles.toolbarSearchField);
             int tab = SessionState.GetInt(TabKey, 0);
             int next = LoogaGUILayout.Tabs(tab, Tabs, StateKey + "Tabs");
@@ -116,6 +131,10 @@ namespace LoogaSoft.Terrain.Editor
             else if (next == 0)
             {
                 DrawOverview();
+            }
+            else if (Tabs[next] == "Stamps")
+            {
+                DrawStamps();
             }
             else
             {
@@ -168,7 +187,7 @@ namespace LoogaSoft.Terrain.Editor
         private void DrawStatus()
         {
             int terrains = 0;
-            string problem = World.GroundCache?.Diagnostic;
+            string problem = _stamps?.FindProblem() ?? World.GroundCache?.Diagnostic;
             foreach (LoogaTerrainTile tile in LoogaTerrainTile.ActiveTiles)
             {
                 if (tile.World != World) continue;
@@ -190,7 +209,8 @@ namespace LoogaSoft.Terrain.Editor
             }
             else
             {
-                EditorGUILayout.HelpBox(terrains + " terrains use these settings.", MessageType.None);
+                EditorGUILayout.HelpBox(terrains + " terrains use these settings." +
+                    (_stamps == null ? string.Empty : " " + _stamps.ActiveStamps + " stamps make the ground."), MessageType.None);
             }
         }
 
@@ -292,6 +312,41 @@ namespace LoogaSoft.Terrain.Editor
                 }
                 EditorGUILayout.EndHorizontal();
             }
+        }
+        #endregion
+
+        #region Stamps
+        // A stamp world can come or go while the inspector is open, for example by an undo.
+        private void FindStamps()
+        {
+            if (_stamps is { HasWorld: true }) return;
+
+            _stamps?.Close();
+            _stamps = null;
+            var world = World.GetComponentInChildren<LoogaStampWorld>(true);
+            if (!world) return;
+
+            _stamps = new StampsPanel(world, Repaint);
+            _stamps.Open();
+            LoogaStampWorldEditor.UpdateVisibility(_owner);
+        }
+
+        private void DrawStamps()
+        {
+            if (_stamps != null)
+            {
+                _stamps.Draw();
+                return;
+            }
+            EditorGUILayout.HelpBox("Stamps make the heights, layers, plants and objects of the terrains below this object. " +
+                "A terrain with content changes only after you add it to the stamps.", MessageType.Info);
+            if (!GUILayout.Button("Use Stamps")) return;
+
+            Undo.AddComponent<LoogaStampWorld>(_owner);
+            var folder = new GameObject("Stamps");
+            folder.transform.SetParent(_owner.transform, false);
+            Undo.RegisterCreatedObjectUndo(folder, "Use Stamps");
+            GUIUtility.ExitGUI();
         }
         #endregion
 
@@ -486,6 +541,7 @@ namespace LoogaSoft.Terrain.Editor
                 EditorGUILayout.LabelField(section.Tab, EditorStyles.miniLabel);
                 DrawSection(section);
             }
+            found |= _stamps != null && _stamps.DrawMatches(text);
             if (!found)
             {
                 EditorGUILayout.LabelField("No setting has this name.", EditorStyles.wordWrappedMiniLabel);

@@ -188,6 +188,29 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(PlacementsOn(1), Is.Zero);
         }
 
+        [UnityTest]
+        public IEnumerator EditsWaitWhileLiveUpdateIsOff()
+        {
+            AddStamps();
+            _world.SetTerrains(_tiles);
+            _world.RequestUpdate();
+            yield return Settle();
+            float[,] before = _data[1].GetHeights(0, 0, 33, 33);
+
+            _world.SetUpdateInEditor(false);
+            var hill = Add<LoogaHeightStamp>("Hill", new Vector3(150f, 120f, 50f), new Vector3(60f, 40f, 60f));
+            hill.SetHeight(HeightCombineMode.Max, null, 0f, 1f, Vector2.zero);
+            double end = EditorApplication.timeSinceStartup + 1.5;
+            while (EditorApplication.timeSinceStartup < end) yield return null;
+            Assert.That(_data[1].GetHeights(0, 0, 33, 33), Is.EqualTo(before), "The edit waits");
+            Assert.That(LoogaStampWorldUpdater.IsSettled(_world), Is.False, "The world knows that an edit waits");
+
+            _world.SetUpdateInEditor(true);
+            yield return Settle();
+            Assert.That(_data[1].GetHeights(0, 0, 33, 33), Is.Not.EqualTo(before), "The edit shows");
+            yield return AssertEqualsRebuild("live again");
+        }
+
         // A height, a texture and an object stamp over all tiles, and a texture stamp over the edge of the last tiles.
         private LoogaObjectStamp AddStamps()
         {
