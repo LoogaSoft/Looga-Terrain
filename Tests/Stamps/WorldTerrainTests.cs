@@ -283,7 +283,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
                     changes.Clear();
                     Undo.IncrementCurrentGroup();
                     var serialized = new SerializedObject(settings);
-                    SerializedProperty field = serialized.FindProperty("_hideBehindHills");
+                    SerializedProperty field = serialized.FindProperty("_shareGroundWithPlants");
                     field.boolValue = !field.boolValue;
                     serialized.ApplyModifiedProperties();
                     yield return Settle();
@@ -307,18 +307,18 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             child.transform.SetParent(_world.transform, false);
             child.AddComponent<LoogaSplineConnection>();
             var serialized = new SerializedObject(settings);
-            SerializedProperty field = serialized.FindProperty("_hideBehindHills");
-            SerializedProperty cameras = serialized.FindProperty("_cameras");
+            SerializedProperty field = serialized.FindProperty("_shareGroundWithPlants");
+            SerializedProperty groups = serialized.FindProperty("_groups");
             bool before = field.boolValue;
-            Camera camera = new GameObject("Camera").AddComponent<Camera>();
+            Transform root = new GameObject("Root").transform;
             int switches = 0;
             System.Action<LoogaSplineConnection> count = _ => switches++;
             LoogaSplineConnection.Changed += count;
             try
             {
                 Undo.IncrementCurrentGroup();
-                cameras.InsertArrayElementAtIndex(0);
-                cameras.GetArrayElementAtIndex(0).objectReferenceValue = camera;
+                groups.InsertArrayElementAtIndex(0);
+                groups.GetArrayElementAtIndex(0).FindPropertyRelative("Root").objectReferenceValue = root;
                 HierarchySafeUndo.Apply(serialized);
                 Undo.IncrementCurrentGroup();
                 field.boolValue = !before;
@@ -328,21 +328,21 @@ namespace LoogaSoft.Terrain.Stamps.Tests
                 Undo.PerformUndo();
                 serialized.Update();
                 Assert.That(field.boolValue, Is.EqualTo(before));
-                Assert.That(cameras.GetArrayElementAtIndex(0).objectReferenceValue, Is.EqualTo(camera));
+                Assert.That(settings.Groups[0].Root, Is.EqualTo(root));
                 Undo.PerformUndo();
                 serialized.Update();
-                Assert.That(cameras.arraySize, Is.Zero);
+                Assert.That(groups.arraySize, Is.Zero);
                 Undo.PerformRedo();
                 Undo.PerformRedo();
                 serialized.Update();
                 Assert.That(field.boolValue, Is.EqualTo(!before));
-                Assert.That(cameras.GetArrayElementAtIndex(0).objectReferenceValue, Is.EqualTo(camera));
+                Assert.That(settings.Groups[0].Root, Is.EqualTo(root));
                 Assert.That(switches, Is.Zero);
             }
             finally
             {
                 LoogaSplineConnection.Changed -= count;
-                Object.DestroyImmediate(camera.gameObject);
+                Object.DestroyImmediate(root.gameObject);
             }
         }
 

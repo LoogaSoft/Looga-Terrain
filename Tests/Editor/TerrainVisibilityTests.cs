@@ -96,8 +96,6 @@ namespace LoogaSoft.Terrain.Tests
                 camera.backgroundColor = Color.magenta;
                 target.Create();
                 camera.targetTexture = target;
-                var occlusion = cameraObject.AddComponent<TerrainOcclusionCamera>();
-                occlusion.Configure(AssetDatabase.LoadAssetAtPath<Shader>(Package + "Shaders/TerrainOcclusionDepth.shader"), depth);
                 for (int view = 0; view < 5; view++)
                 {
                     if (view == 4)
@@ -105,7 +103,7 @@ namespace LoogaSoft.Terrain.Tests
                         data.SetHoles(120, 80, new bool[16, 16]);
                     }
                     camera.transform.SetPositionAndRotation(new Vector3(100 + view * 8, 24 + view * 8, 10 + view * 11), Quaternion.Euler(view * 3, view * 5, 0));
-                    occlusion.enabled = false;
+                    TerrainRenderer.OcclusionCulling = false;
                     Draw(camera, target);
                     Color32[] baseline = Pixels(target, read);
                     if (view == 0)
@@ -114,7 +112,7 @@ namespace LoogaSoft.Terrain.Tests
                         Assert.That(submissions, Is.InRange(1, 3), "Two compatible surfaces should share one surface submission.");
                     }
                     uint before = Count(renderer, camera);
-                    occlusion.enabled = true;
+                    TerrainRenderer.OcclusionCulling = depth;
                     Draw(camera, target);
                     Draw(camera, target);
                     Color32[] actual = Pixels(target, read);
@@ -124,15 +122,15 @@ namespace LoogaSoft.Terrain.Tests
                     {
                         if (view == 0)
                         {
-                            Assert.That(occlusion.DepthSize.x, Is.GreaterThan(0), "The stable view must consume shared depth.");
-                            Assert.That(occlusion.DepthSize.y, Is.GreaterThan(0), "The stable view must consume shared depth.");
+                            Assert.That(TerrainOcclusion.DepthSize.x, Is.GreaterThan(0), "The stable view must consume shared depth.");
+                            Assert.That(TerrainOcclusion.DepthSize.y, Is.GreaterThan(0), "The stable view must consume shared depth.");
                         }
                         else
                         {
                             // SubmitRenderRequest does not advance Time.frameCount. The camera moves farther
                             // than the two-meter history limit, so the prior capture must fail visible until
                             // the next frame can publish a new pyramid.
-                            Assert.That(occlusion.DepthSize, Is.EqualTo(Vector2Int.zero));
+                            Assert.That(TerrainOcclusion.DepthSize, Is.EqualTo(Vector2Int.zero));
                         }
                     }
                     double error = 0;
@@ -156,11 +154,12 @@ namespace LoogaSoft.Terrain.Tests
                 buffer.GetData(full);
                 CollectionAssert.AreEqual(full, partial, "Localized metadata must equal a complete rebuild.");
                 Assert.That(renderer.LastMetadataNodeCount, Is.EqualTo(5461));
-                occlusion.enabled = false;
-                Assert.That(occlusion.DepthSize, Is.EqualTo(Vector2Int.zero));
+                TerrainRenderer.OcclusionCulling = false;
+                Assert.That(TerrainOcclusion.DepthSize, Is.EqualTo(Vector2Int.zero));
             }
             finally
             {
+                TerrainRenderer.OcclusionCulling = true;
                 AsyncGPUReadback.WaitAllRequests();
                 EditorSceneManager.ClosePreviewScene(scene);
                 GraphicsSettings.defaultRenderPipeline = AssetDatabase.LoadAssetAtPath<RenderPipelineAsset>(previous);

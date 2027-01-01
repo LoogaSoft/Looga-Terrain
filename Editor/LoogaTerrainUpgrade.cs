@@ -11,6 +11,7 @@ using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.SceneManagement;
 
 namespace LoogaSoft.Terrain.Editor
@@ -76,6 +77,13 @@ namespace LoogaSoft.Terrain.Editor
         {
             GameObject[] roots = scene.GetRootGameObjects();
             bool upgraded = UpgradeTerrains(scene, roots, out report);
+            int cameras = RemoveCameraComponents(roots);
+            if (cameras > 0)
+            {
+                report = (report + " Removed the terrain and water components of " + cameras + (cameras == 1 ? " camera" : " cameras") +
+                    ". Looga Terrain finds the cameras now.").Trim();
+                upgraded = true;
+            }
             // A new Looga Terrain gives its settings to the set, so the set moves before the features.
             foreach (LoogaStampWorld stamps in Find<LoogaStampWorld>(roots))
             {
@@ -93,6 +101,35 @@ namespace LoogaSoft.Terrain.Editor
             string moved = MoveFeatures(world, false);
             report = (report + (moved.Length > 0 ? " Moved " + moved + " to Looga Terrain on " + world.name + "." : "")).Trim();
             return upgraded || moved.Length > 0;
+        }
+
+        // Returns the number of cameras that had one.
+        private static int RemoveCameraComponents(GameObject[] roots)
+        {
+            var cameras = new HashSet<GameObject>();
+            foreach (LegacyWaterCamera water in Find<LegacyWaterCamera>(roots))
+            {
+                cameras.Add(water.gameObject);
+                if (water._captured && water.TryGetComponent(out UniversalAdditionalCameraData data))
+                {
+                    // An option that is not On is a choice of the user.
+                    if (data.requiresDepthOption == CameraOverrideOption.On)
+                    {
+                        data.requiresDepthOption = water._previousDepth;
+                    }
+                    if (data.requiresColorOption == CameraOverrideOption.On)
+                    {
+                        data.requiresColorOption = water._previousColor;
+                    }
+                }
+                Object.DestroyImmediate(water);
+            }
+            foreach (LegacyOcclusionCamera occlusion in Find<LegacyOcclusionCamera>(roots))
+            {
+                cameras.Add(occlusion.gameObject);
+                Object.DestroyImmediate(occlusion);
+            }
+            return cameras.Count;
         }
 
         // Earlier versions kept the instance set of the stamps on an object of its own. The placements are relative to the
@@ -308,16 +345,7 @@ namespace LoogaSoft.Terrain.Editor
             if (controller)
             {
                 world.PreviewPlantsInEditor = controller._previewVegetationInEditor;
-                world.HideBehindHills = controller._configureVisibility && controller._useHiZ;
-                world.WaterDepthForCameras = controller._configureWaterCameras;
-                world.RendererData = controller._rendererData;
-                world.Cameras = controller._cameras;
                 world.GeneratedAssetFolder = controller._generatedAssetFolder;
-            }
-            if (world.Cameras.Length == 0 && plants)
-            {
-                world.Cameras = plants._observers.Where(item => item).Select(item => item.GetComponent<Camera>())
-                    .Where(item => item).ToArray();
             }
         }
 
@@ -408,11 +436,7 @@ namespace LoogaSoft.Terrain.Editor
             return new TerrainDetailSettings
             {
                 ErrorPixels = shared ? shared.ErrorPixels : renderer._errorPixels,
-                PatchCount = shared ? shared.PatchCount : renderer._patchCount,
-                FrustumCulling = shared ? shared.FrustumCulling : renderer._frustumCulling,
-                ShadowErrorTexels = shared ? shared.ShadowErrorTexels : renderer._shadowErrorTexels,
-                BatchSurfaceDraws = shared ? shared.BatchSurfaceDraws : renderer._batchSurfaceDraws,
-                MinimumBatchTiles = shared ? shared.MinimumSurfaceBatchTiles : renderer._minimumSurfaceBatchTiles
+                ShadowErrorTexels = shared ? shared.ShadowErrorTexels : renderer._shadowErrorTexels
             };
         }
 

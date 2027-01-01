@@ -145,6 +145,7 @@ namespace LoogaSoft.Terrain.Water
         #region Built-in
         private void OnEnable()
         {
+            WaterCameraTextures.Request();
             ActiveFalls.Add(this);
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
             RenderPipelineManager.beginCameraRendering += OnBeginCameraRendering;
@@ -156,6 +157,7 @@ namespace LoogaSoft.Terrain.Water
 
         private void OnDisable()
         {
+            WaterCameraTextures.Release();
             ActiveFalls.Remove(this);
             UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
             RenderPipelineManager.beginCameraRendering -= OnBeginCameraRendering;

@@ -1,4 +1,3 @@
-using System;
 using LoogaSoft.Instancing;
 using LoogaSoft.Terrain.Instances;
 using UnityEngine;
@@ -20,7 +19,6 @@ namespace LoogaSoft.Terrain
         public float _shadowDistance = 1000f;
         public int _minimumShadowLod;
         public bool _streaming;
-        public Transform[] _observers = Array.Empty<Transform>();
         public float _prefetchMargin = 32f;
         public int _cellsPerUpdate = 4;
         public int _residentCellLimit = 256;

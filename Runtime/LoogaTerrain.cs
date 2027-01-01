@@ -4,7 +4,6 @@ using LoogaSoft.Instancing;
 using LoogaSoft.Terrain.Instances;
 using LoogaSoft.Terrain.Surface;
 using UnityEngine;
-using UnityEngine.Rendering.Universal;
 
 namespace LoogaSoft.Terrain
 {
@@ -67,23 +66,14 @@ namespace LoogaSoft.Terrain
         [Header("Rendering")]
         [SerializeField] private bool _renderTerrain = true;
         [SerializeField] private TerrainDetailSettings _detail = TerrainDetailSettings.Default;
-        [Tooltip("Do not draw terrain that other terrain hides.")]
-        [SerializeField] private bool _hideBehindHills = true;
-        [Tooltip("The game cameras. Plants load around them. Empty: all base cameras of the scene.")]
-        [SerializeField] private Camera[] _cameras = Array.Empty<Camera>();
-        [Tooltip("Give the water the depth and color textures of the cameras.")]
-        [SerializeField] private bool _waterDepthForCameras = true;
 
         // The setup assigns these. A player build needs the references.
         [SerializeField, HideInInspector] private ComputeShader _selectionCompute;
         [SerializeField, HideInInspector] private Shader _shadowShader;
-        [SerializeField, HideInInspector] private ScriptableRendererData _rendererData;
         [Tooltip("Folder for the assets that the setup makes.")]
         [SerializeField, HideInInspector] private string _generatedAssetFolder = "Assets/Looga/Generated/Terrain";
 
         [NonSerialized] private TerrainGroundCache _groundCache;
-        // Plants load around these. Apply finds the cameras again.
-        [NonSerialized] private Transform[] _observers = Array.Empty<Transform>();
         [NonSerialized] private bool _applyQueued;
 
         /// <summary>The groups. Call <see cref="Apply()"/> after a change.</summary>
@@ -169,33 +159,6 @@ namespace LoogaSoft.Terrain
             set => _detail = value.Normalized();
         }
 
-        /// <summary>True when terrain behind other terrain does not draw.</summary>
-        public bool HideBehindHills
-        {
-            get => _hideBehindHills;
-            set => _hideBehindHills = value;
-        }
-
-        /// <summary>The assigned cameras. Empty: all base cameras of the scene.</summary>
-        public Camera[] Cameras
-        {
-            get => _cameras;
-            set => _cameras = value == null ? Array.Empty<Camera>() : (Camera[])value.Clone();
-        }
-
-        public bool WaterDepthForCameras
-        {
-            get => _waterDepthForCameras;
-            set => _waterDepthForCameras = value;
-        }
-
-        /// <summary>The renderer that holds the depth feature of <see cref="HideBehindHills"/>.</summary>
-        public ScriptableRendererData RendererData
-        {
-            get => _rendererData;
-            set => _rendererData = value;
-        }
-
         /// <summary>The folder for the assets that the setup makes. It must be below Assets.</summary>
         public string GeneratedAssetFolder
         {
@@ -223,7 +186,6 @@ namespace LoogaSoft.Terrain
             {
                 ApplyToInstanceSources(_vegetationSettings, new List<Action>());
             }
-            ApplyCameras();
             ApplyFeatures(true);
             ApplyPlacedObjects();
             ConnectTiles();
@@ -294,7 +256,6 @@ namespace LoogaSoft.Terrain
         {
             if (!isActiveAndEnabled) return;
 
-            ApplyCameras();
             ApplyFeatures(true);
             UpdateFeatures();
             ApplyPlacedObjects();
@@ -351,28 +312,6 @@ namespace LoogaSoft.Terrain
             }
         }
 
-        /// <summary>Gets the game cameras: the assigned cameras, or all base cameras of the scene.</summary>
-        public List<Camera> ResolveCameras()
-        {
-            var cameras = new List<Camera>();
-            foreach (Camera camera in _cameras)
-            {
-                if (camera && !cameras.Contains(camera))
-                {
-                    cameras.Add(camera);
-                }
-            }
-            if (cameras.Count > 0) return cameras;
-
-            foreach (Camera camera in FindInScene<Camera>())
-            {
-                if (camera.TryGetComponent(out UniversalAdditionalCameraData data) &&
-                    data.renderType != CameraRenderType.Base) continue;
-                cameras.Add(camera);
-            }
-            return cameras;
-        }
-
         /// <summary>Finds the components of a type in the scene of this object, including inactive objects.</summary>
         public List<T> FindInScene<T>() where T : Component
         {
@@ -407,7 +346,7 @@ namespace LoogaSoft.Terrain
             tile.VirtualTexture.Enabled = _renderTerrain && _useVirtualTexture && group.VirtualTexture &&
                 (surface || data.PageProducer);
 
-            tile.Plants.Configure(_plantSettings, _observers);
+            tile.Plants.Configure(_plantSettings);
             tile.Plants.SetVegetationSettings(_vegetationSettings);
             tile.Plants.Enabled = _renderPlants && group.Plants;
 
@@ -425,25 +364,6 @@ namespace LoogaSoft.Terrain
             for (int index = 0; index < tiles.Count; index++)
             {
                 tiles[index].Connect();
-            }
-        }
-
-        private void ApplyCameras()
-        {
-            List<Camera> cameras = ResolveCameras();
-            _observers = new Transform[cameras.Count];
-            for (int index = 0; index < _observers.Length; index++)
-            {
-                Camera camera = cameras[index];
-                _observers[index] = camera.transform;
-                if (camera.TryGetComponent(out TerrainOcclusionCamera occlusion) && occlusion.enabled != _hideBehindHills)
-                {
-                    occlusion.enabled = _hideBehindHills;
-                }
-                if (camera.TryGetComponent(out TerrainWaterCamera water) && water.enabled != _waterDepthForCameras)
-                {
-                    water.enabled = _waterDepthForCameras;
-                }
             }
         }
 

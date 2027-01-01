@@ -13,12 +13,8 @@ namespace LoogaSoft.Terrain
         public Material _surfaceMaterial;
         public Shader _shadowShader;
         public TerrainRendererSettings _settings;
-        public int _patchCount = 64;
         public float _errorPixels = 2f;
-        public bool _frustumCulling = true;
         public bool _castShadows = true;
-        public bool _batchSurfaceDraws = true;
-        public int _minimumSurfaceBatchTiles = 4;
         public float _shadowErrorTexels = 1f;
     }
 }

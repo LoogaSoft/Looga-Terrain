@@ -6,6 +6,28 @@ namespace LoogaSoft.Terrain
 {
     public sealed partial class TerrainRenderer
     {
+        private static bool _occlusionCulling = true;
+
+        /// <summary>
+        /// True when terrain patches behind hills do not draw in game cameras. Turn it off only for debugging and
+        /// measurements. The editor does not save it.
+        /// </summary>
+        public static bool OcclusionCulling
+        {
+            get => _occlusionCulling;
+            set
+            {
+                if (_occlusionCulling == value) return;
+
+                _occlusionCulling = value;
+                TerrainOcclusion.Stop();
+                if (Active.Count > 0)
+                {
+                    TerrainOcclusion.Start();
+                }
+            }
+        }
+
         // Material holes can differ from TerrainData holes. Unknown depth contracts retain their normal material passes.
         internal bool SupportsNativeDepth => ActiveSurfaceMaterial
             && InstanceShaderInspection.GetTag(ActiveSurfaceMaterial, "LoogaTerrainDepth") == "NativeHeightsAndHoles";

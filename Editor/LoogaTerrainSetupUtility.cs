@@ -3,18 +3,16 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using LoogaSoft.Instancing;
-using LoogaSoft.Instancing.Universal;
 using LoogaSoft.Terrain.Stamps.Editor;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
-using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using UnityEngine.SceneManagement;
 
 namespace LoogaSoft.Terrain.Editor
 {
-    /// <summary>Connects the terrains and cameras of a scene to its <see cref="LoogaTerrain"/>.</summary>
+    /// <summary>Connects the terrains of a scene to its <see cref="LoogaTerrain"/>.</summary>
     public static class LoogaTerrainSetupUtility
     {
         private const string PackagePath = "Packages/com.loogasoft.loogaterrain";
@@ -66,42 +64,24 @@ namespace LoogaSoft.Terrain.Editor
             {
                 ConfigureTerrain(terrain, extensions, context);
             }
-            int cameras = ConfigureCameras(world, context);
+            if (UniversalRenderPipeline.asset)
+            {
+                TerrainDepthFeature.AddMissing();
+            }
+            else
+            {
+                context.AddWarning("The project has no active URP asset. Terrain behind hills still draws.");
+            }
             world.Apply();
 
             EditorSceneManager.MarkSceneDirty(world.gameObject.scene);
             Undo.CollapseUndoOperations(undoGroup);
-            string summary = terrains.Count + " terrains and " + cameras + " cameras use Looga Terrain.";
+            string summary = terrains.Count + (terrains.Count == 1 ? " terrain uses" : " terrains use") + " Looga Terrain.";
             if (moved.Length > 0)
             {
                 summary += " Moved from other objects: " + moved + ".";
             }
             return context.Messages.Count == 0 ? summary : summary + "\n\n" + string.Join("\n", context.Messages);
-        }
-
-        /// <summary>
-        /// Adds the camera components and the renderer feature that the enabled camera options need. Disabled options keep
-        /// their components, switched off.
-        /// </summary>
-        internal static int ConfigureCameras(LoogaTerrain world, LoogaTerrainSetupContext context)
-        {
-            List<Camera> cameras = world.ResolveCameras();
-            foreach (Camera camera in cameras)
-            {
-                if (world.HideBehindHills)
-                {
-                    LoogaTerrainSetupContext.GetOrAdd<TerrainOcclusionCamera>(camera.gameObject);
-                }
-                if (world.WaterDepthForCameras)
-                {
-                    LoogaTerrainSetupContext.GetOrAdd<TerrainWaterCamera>(camera.gameObject);
-                }
-            }
-            if (world.HideBehindHills)
-            {
-                AddDepthFeature(world, cameras, context);
-            }
-            return cameras.Count;
         }
 
         /// <summary>
@@ -221,60 +201,6 @@ namespace LoogaSoft.Terrain.Editor
             }
             extensions.Sort((left, right) => left.Order.CompareTo(right.Order));
             return extensions;
-        }
-
-        private static void AddDepthFeature(LoogaTerrain world, List<Camera> cameras, LoogaTerrainSetupContext context)
-        {
-            ScriptableRendererData rendererData = ResolveRendererData(world, cameras, context);
-            if (!rendererData) return;
-
-            if (world.RendererData != rendererData)
-            {
-                world.RendererData = rendererData;
-                EditorUtility.SetDirty(world);
-            }
-            if (rendererData.rendererFeatures.OfType<InstanceOcclusionRendererFeature>().Any()) return;
-
-            Undo.RecordObject(rendererData, "Add Looga Visibility Feature");
-            var feature = ScriptableObject.CreateInstance<InstanceOcclusionRendererFeature>();
-            feature.name = "Looga Temporal Hi-Z";
-            AssetDatabase.AddObjectToAsset(feature, rendererData);
-            rendererData.rendererFeatures.Add(feature);
-            feature.Create();
-            EditorUtility.SetDirty(rendererData);
-            EditorUtility.SetDirty(feature);
-            AssetDatabase.SaveAssetIfDirty(rendererData);
-        }
-
-        private static ScriptableRendererData ResolveRendererData(LoogaTerrain world, List<Camera> cameras,
-            LoogaTerrainSetupContext context)
-        {
-            if (world.RendererData) return world.RendererData;
-
-            var pipeline = QualitySettings.renderPipeline as UniversalRenderPipelineAsset;
-            pipeline ??= GraphicsSettings.defaultRenderPipeline as UniversalRenderPipelineAsset;
-            if (!pipeline)
-            {
-                context.AddWarning("The project has no active URP asset. Terrain behind hills still draws.");
-                return null;
-            }
-            var serialized = new SerializedObject(pipeline);
-            SerializedProperty list = serialized.FindProperty("m_RendererDataList");
-            int index = serialized.FindProperty("m_DefaultRendererIndex")?.intValue ?? 0;
-            if (cameras.Count > 0 && cameras[0].TryGetComponent(out UniversalAdditionalCameraData cameraData))
-            {
-                SerializedProperty cameraIndex = new SerializedObject(cameraData).FindProperty("m_RendererIndex");
-                if (cameraIndex != null && cameraIndex.intValue >= 0)
-                {
-                    index = cameraIndex.intValue;
-                }
-            }
-            if (list == null || index < 0 || index >= list.arraySize)
-            {
-                context.AddWarning("The URP renderer of the camera was not found. Assign the renderer in the Rendering tab.");
-                return null;
-            }
-            return list.GetArrayElementAtIndex(index).objectReferenceValue as ScriptableRendererData;
         }
 
         private static Material GetOrCreateSurface(string folder)

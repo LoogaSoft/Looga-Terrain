@@ -6,6 +6,7 @@
     "LoogaSoft.Terrain.Editor",
     "LoogaSoft.Terrain.Water",
     "LoogaSoft.Terrain.Stamps",
+    "Unity.RenderPipelines.Core.Runtime",
     "Unity.RenderPipelines.Universal.Runtime",
     "Unity.Collections",
     "LoogaSoft.Terrain.Instances",

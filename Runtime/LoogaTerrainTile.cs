@@ -137,6 +137,10 @@ namespace LoogaSoft.Terrain
 
         private void LateUpdate()
         {
+            if (_world)
+            {
+                _plants.SetObservers(TerrainCameras.GetObservers());
+            }
             _plants.Update();
         }
 

@@ -7,6 +7,7 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 
@@ -17,10 +18,12 @@ namespace LoogaSoft.Terrain.Tests
         private const string OutputFolder = "Assets/Tests/LoogaTerrain/WorldSetupGenerated";
         private Scene _scene;
         private TerrainData _terrainData;
+        private TemporaryPipeline _pipeline;
 
         [SetUp]
         public void SetUp()
         {
+            _pipeline = new TemporaryPipeline();
             _scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             _terrainData = new TerrainData { heightmapResolution = 33, size = new Vector3(32, 10, 32) };
         }
@@ -31,15 +34,16 @@ namespace LoogaSoft.Terrain.Tests
             AssetDatabase.DeleteAsset(OutputFolder);
             if (_terrainData) Object.DestroyImmediate(_terrainData);
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            _pipeline.Dispose();
         }
 
         [Test]
-        public void ConfigureConnectsTerrainsAndCamerasOnce()
+        public void ConfigureConnectsTerrainsOnce()
         {
             GameObject terrain = CreateTerrain(null);
             var camera = new GameObject("Camera", typeof(Camera));
             LoogaTerrain world = CreateWorld();
-            world.HideBehindHills = false;
+            Assert.That(TerrainDepthFeature.FindMissing().Count, Is.EqualTo(1));
 
             LoogaTerrainSetupUtility.Configure(world);
             LoogaTerrainSetupUtility.Configure(world);
@@ -50,8 +54,60 @@ namespace LoogaSoft.Terrain.Tests
             Assert.That(tile.Renderer.IsReady, Is.True, tile.Renderer.Diagnostic);
             Assert.That(tile.Plants.Enabled, Is.True);
             Assert.That(tile.VirtualTexture.Enabled, Is.False);
-            Assert.That(camera.GetComponents<TerrainWaterCamera>().Length, Is.EqualTo(1));
-            Assert.That(camera.GetComponent<TerrainOcclusionCamera>(), Is.Null);
+            Assert.That(camera.GetComponents<MonoBehaviour>(), Is.Empty, "The camera needs no terrain component.");
+            Assert.That(TerrainDepthFeature.FindMissing(), Is.Empty);
+        }
+
+        [Test]
+        public void UpgradeRemovesTheOldCameraComponents()
+        {
+            var camera = new GameObject("Camera", typeof(Camera));
+            camera.AddComponent<LegacyOcclusionCamera>();
+            var data = camera.AddComponent<UniversalAdditionalCameraData>();
+            data.requiresDepthOption = CameraOverrideOption.On;
+            data.requiresColorOption = CameraOverrideOption.Off;
+            var water = camera.AddComponent<LegacyWaterCamera>();
+            water._captured = true;
+            water._previousDepth = CameraOverrideOption.UsePipelineSettings;
+            water._previousColor = CameraOverrideOption.UsePipelineSettings;
+
+            Assert.That(LoogaTerrainUpgrade.Upgrade(_scene, out string report), Is.True, report);
+
+            Assert.That(camera.GetComponents<MonoBehaviour>(), Is.EqualTo(new MonoBehaviour[] { data }));
+            Assert.That(data.requiresDepthOption, Is.EqualTo(CameraOverrideOption.UsePipelineSettings));
+            // The user changed this option while the component was there.
+            Assert.That(data.requiresColorOption, Is.EqualTo(CameraOverrideOption.Off));
+            Assert.That(LoogaTerrainUpgrade.Upgrade(_scene, out _), Is.False, "A second run has nothing to do.");
+        }
+
+        [Test]
+        public void TerrainsShareThePatchCountOfTheFinestHeightmap()
+        {
+            TerrainRenderer first = CreateTerrain(null).AddComponent<LoogaTerrainTile>().Renderer;
+            LoogaTerrain world = CreateWorld();
+            LoogaTerrainSetupUtility.Configure(world);
+            Assert.That(first.PatchCount, Is.EqualTo(8));
+
+            var fine = new TerrainData { heightmapResolution = 2049, size = new Vector3(32, 10, 32) };
+            try
+            {
+                GameObject second = UnityEngine.Terrain.CreateTerrainGameObject(fine);
+                second.transform.position = new Vector3(32, 0, 0);
+                LoogaTerrainSetupUtility.Configure(world);
+                Camera camera = new GameObject("Camera").AddComponent<Camera>();
+                camera.targetTexture = new RenderTexture(64, 64, 24);
+                camera.Render();
+                Assert.That(second.GetComponent<LoogaTerrainTile>().Renderer.PatchCount, Is.EqualTo(64));
+                Assert.That(first.PatchCount, Is.EqualTo(64));
+                RenderTexture target = camera.targetTexture;
+                camera.targetTexture = null;
+                Object.DestroyImmediate(target);
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Object.DestroyImmediate(fine);
+            }
         }
 
         [Test]
@@ -160,7 +216,6 @@ namespace LoogaSoft.Terrain.Tests
             {
                 var renderer = near.AddComponent<LegacyTerrainRenderer>();
                 renderer._errorPixels = 3f;
-                renderer._patchCount = 64;
                 renderer._surfaceMaterial = material;
                 var binding = near.AddComponent<LegacySurfaceBinding>();
                 binding._surface = surface;
@@ -181,7 +236,6 @@ namespace LoogaSoft.Terrain.Tests
                 Assert.That(world.isActiveAndEnabled, Is.True);
                 Assert.That(world.Surface, Is.SameAs(surface));
                 Assert.That(world.Detail.ErrorPixels, Is.EqualTo(3f));
-                Assert.That(world.Detail.PatchCount, Is.EqualTo(64));
                 Assert.That(world.PlantSettings.InstanceLimit, Is.EqualTo(1234));
                 Assert.That(world.VegetationSettings, Is.SameAs(plantSettings));
                 Assert.That(world.PreviewPlantsInEditor, Is.False);
@@ -207,7 +261,7 @@ namespace LoogaSoft.Terrain.Tests
         }
 
         [Test]
-        public void InspectorDrawsEachTabAndASearch([Values("0", "1", "2", "3", "4", "shadow", "hill")] string page,
+        public void InspectorDrawsEachTabAndASearch([Values("0", "1", "2", "3", "4", "shadow", "backlight")] string page,
             [Values] bool stamps)
         {
             CreateTerrain(null);

@@ -21,7 +21,7 @@ namespace LoogaSoft.Terrain
             // Only for tuning and comparisons.
             LoogaGraphicsOptions.MarkDeveloperSettings("LoogaOceanWaves.PauseWhenHidden", "LoogaWaterReflectionFeature.MergeDepthDraws",
                 "LoogaWaterReflectionFeature.SkipHiddenWater", "TerrainGroundShading.TileDistance",
-                "TerrainRenderer.ShadowBindingReuse", "TerrainVirtualTexture.ShadeDirectly");
+                "TerrainRenderer.OcclusionCulling", "TerrainRenderer.ShadowBindingReuse", "TerrainVirtualTexture.ShadeDirectly");
             LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.small-plant-density", LoogaQualityGroup.Foliage,
                 "Grass And Small Plants",
                 "The share of the grass, flowers and small plants that draws. Trees and bushes do not change.",

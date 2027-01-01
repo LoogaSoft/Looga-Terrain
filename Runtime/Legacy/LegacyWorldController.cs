@@ -1,7 +1,6 @@
 using System;
 using LoogaSoft.Terrain.Instances;
 using UnityEngine;
-using UnityEngine.Rendering.Universal;
 
 namespace LoogaSoft.Terrain
 {
@@ -28,11 +27,6 @@ namespace LoogaSoft.Terrain
         public bool _previewVegetationInEditor;
         public bool _useTerrainVirtualTexturing;
         public VirtualTextureSettings _virtualTextureSettings;
-        public bool _configureVisibility = true;
-        public bool _useHiZ = true;
-        public bool _configureWaterCameras = true;
         public string _generatedAssetFolder = "Assets/Looga/Generated/Terrain";
-        public Camera[] _cameras = Array.Empty<Camera>();
-        public ScriptableRendererData _rendererData;
     }
 }

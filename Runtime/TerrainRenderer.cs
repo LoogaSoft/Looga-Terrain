@@ -36,6 +36,12 @@ namespace LoogaSoft.Terrain
         private Material _surfaceMaterial;
         private Shader _shadowShader;
         private TerrainDetailSettings _settings = TerrainDetailSettings.Default;
+        // 0 = the shared number, which follows the heightmaps.
+        private int _patchCount;
+        // These are always on. Scripts turn them off for comparisons (SetLodQuality and SetSurfaceBatching).
+        private bool _frustumCulling = true;
+        private bool _batchSurfaceDraws = true;
+        private int _minimumSurfaceBatchTiles = 4;
         private bool _castShadows = true;
         // Patch size of controlled comparisons (SetProjectedQuality). The height error selects patches otherwise.
         private float _targetPatchPixels = 128f;
@@ -95,7 +101,7 @@ namespace LoogaSoft.Terrain
         internal TerrainVirtualTexture VirtualTexture { get; set; }
         internal int SurfaceVersion => _sourceVersion;
         internal bool SupportsVirtualTexturing => ActiveSurfaceMaterial && ActiveSurfaceMaterial.HasProperty("_LoogaVirtualTextureSurface");
-        internal bool SupportsSurfaceBatching => BatchSurfaceDraws && ActiveSurfaceMaterial
+        internal bool SupportsSurfaceBatching => _batchSurfaceDraws && ActiveSurfaceMaterial
             && IsLitShader(ActiveSurfaceMaterial.shader)
             && !_materialSource && _bindMaterialProperties == null && _bindDynamicMaterialProperties == null
             && !VirtualTexture;
@@ -160,20 +166,17 @@ namespace LoogaSoft.Terrain
         internal float EffectiveTargetPatchPixels => Mathf.Clamp(_targetPatchPixels / _adaptiveQualityScale, 32, 512);
         internal float EffectiveErrorPixels => Mathf.Clamp(ErrorPixels / _adaptiveQualityScale, 0.25f, 16);
         private float ErrorPixels => _settings.ErrorPixels;
-        internal bool FrustumCulling => _settings.FrustumCulling;
+        internal bool FrustumCulling => _frustumCulling;
         internal bool CastShadows => _castShadows;
         internal float ShadowErrorTexels => _settings.ShadowErrorTexels;
-        private bool BatchSurfaceDraws => _settings.BatchSurfaceDraws;
-        internal int MinimumSurfaceBatchTiles => _settings.MinimumBatchTiles;
+        internal int MinimumSurfaceBatchTiles => _minimumSurfaceBatchTiles;
         internal int Layer => Owner.gameObject.layer;
 
         public TerrainRenderer(MonoBehaviour owner) : base(owner)
         {
         }
 
-        /// <summary>
-        /// Detail, culling and batching values. A change of the patch count builds the renderer resources again.
-        /// </summary>
+        /// <summary>Detail of the surface and the shadows.</summary>
         public TerrainDetailSettings Settings
         {
             get => _settings;
@@ -189,17 +192,13 @@ namespace LoogaSoft.Terrain
                     RefreshShadowGroup();
                 }
                 NotifyShadowCastersChanged();
-                if (IsReady && _activePatchCount != _settings.PatchCount)
-                {
-                    Rebuild();
-                }
             }
         }
 
         /// <summary>
-        /// Gets the number of minimum patches along each tile edge.
+        /// Gets the largest number of patches along each tile edge, or 0 while the renderer is not ready.
         /// </summary>
-        public int PatchCount => IsReady ? _activePatchCount : _settings.PatchCount;
+        public int PatchCount => IsReady ? _activePatchCount : 0;
 
         /// <summary>
         /// Gets whether the renderer owns active GPU resources.
@@ -243,6 +242,7 @@ namespace LoogaSoft.Terrain
             if (Active.Count == 0)
             {
                 RenderPipelineManager.beginCameraRendering += OnBeginCameraRendering;
+                TerrainOcclusion.Start();
             }
             Active.Add(this);
             RefreshShadowGroup();
@@ -263,6 +263,8 @@ namespace LoogaSoft.Terrain
             if (Active.Count == 0)
             {
                 RenderPipelineManager.beginCameraRendering -= OnBeginCameraRendering;
+                TerrainOcclusion.Stop();
+                _sharedPatchCount = 0;
                 Prepared.Clear();
                 TileLookup.Clear();
                 foreach (SelectionCommands commands in _cameraCommands.Values)
@@ -289,7 +291,8 @@ namespace LoogaSoft.Terrain
         /// Assigns rendering assets and rebuilds resources. The source terrain data remains unchanged. Player builds
         /// use the default shadow shader of the package (Resources/TerrainBatchedShadows.shader) when shadowShader is null.
         /// </summary>
-        public void Configure(ComputeShader selection, Material surface, int patchCount = 64, Shader shadowShader = null)
+        /// <param name="patchCount">The patches along each tile edge, from 8 to 128. 0 takes them from the heightmap.</param>
+        public void Configure(ComputeShader selection, Material surface, int patchCount = 0, Shader shadowShader = null)
         {
             _selectionCompute = selection;
             _surfaceMaterial = surface;
@@ -297,7 +300,7 @@ namespace LoogaSoft.Terrain
             {
                 _shadowShader = shadowShader;
             }
-            _settings.PatchCount = Mathf.Clamp(Mathf.ClosestPowerOfTwo(patchCount), 8, 128);
+            _patchCount = patchCount > 0 ? Mathf.Clamp(Mathf.ClosestPowerOfTwo(patchCount), 8, 128) : 0;
             Rebuild();
         }
 
@@ -331,7 +334,7 @@ namespace LoogaSoft.Terrain
             if (float.IsNaN(errorPixels) || float.IsInfinity(errorPixels)) throw new ArgumentOutOfRangeException(nameof(errorPixels));
             _settings.ErrorPixels = Mathf.Clamp(errorPixels, 0.25f, 16f);
             _useGeometricError = true;
-            _settings.FrustumCulling = frustumCulling;
+            _frustumCulling = frustumCulling;
             _selectionVersion++;
         }
 
@@ -341,7 +344,7 @@ namespace LoogaSoft.Terrain
             if (!float.IsFinite(targetPatchPixels)) throw new ArgumentOutOfRangeException(nameof(targetPatchPixels));
             _targetPatchPixels = Mathf.Clamp(targetPatchPixels, 32f, 512f);
             _useGeometricError = false;
-            _settings.FrustumCulling = frustumCulling;
+            _frustumCulling = frustumCulling;
             _selectionVersion++;
         }
 
@@ -364,8 +367,8 @@ namespace LoogaSoft.Terrain
         /// </summary>
         public void SetSurfaceBatching(bool enabled, int minimumTiles = 4)
         {
-            _settings.BatchSurfaceDraws = enabled;
-            _settings.MinimumBatchTiles = Mathf.Clamp(minimumTiles, 2, 16);
+            _batchSurfaceDraws = enabled;
+            _minimumSurfaceBatchTiles = Mathf.Clamp(minimumTiles, 2, 16);
         }
 
         /// <summary>Apply derived terrain quality without changing TerrainData or authored quality values.</summary>
@@ -503,7 +506,8 @@ namespace LoogaSoft.Terrain
 
             try
             {
-                _activePatchCount = _settings.PatchCount;
+                RaiseSharedPatchCount(_terrain.terrainData);
+                _activePatchCount = _patchCount > 0 ? _patchCount : _sharedPatchCount;
                 _compute = UnityEngine.Object.Instantiate(_selectionCompute);
                 _compute.hideFlags = HideFlags.HideAndDontSave;
                 _cameraParameters ??= new GraphicsBuffer(GraphicsBuffer.Target.Constant, 8, 16);
@@ -622,6 +626,7 @@ namespace LoogaSoft.Terrain
             SubmissionMarker.Begin();
             try
             {
+                ApplySharedPatchCount();
                 Prepared.Clear();
                 TileLookup.Clear();
                 GeometryUtility.CalculateFrustumPlanes(camera, Planes);
@@ -661,9 +666,9 @@ namespace LoogaSoft.Terrain
                 {
                     renderer.Bind(camera, renderer._cameras[camera]);
                 }
-                if (camera.TryGetComponent(out TerrainOcclusionCamera occlusion) && occlusion.isActiveAndEnabled)
+                if (Prepared.Count > 0)
                 {
-                    occlusion.Cull(camera, Prepared);
+                    TerrainOcclusion.Cull(camera);
                 }
                 SubmitSurfaceBatches(camera);
                 TerrainGroundShading groundShading = TerrainGroundShading.Begin(camera);
@@ -746,6 +751,7 @@ namespace LoogaSoft.Terrain
                 _heightTexture = height;
                 _heightResolution = data.heightmapResolution;
                 _heightTextureRevision = height.updateCount;
+                RaiseSharedPatchCount(data);
                 _metadataDirty = true;
                 // A height callback already gave the changed region to the shadows.
                 if (!_notifiedHeight || layoutChanged)

@@ -284,6 +284,7 @@ namespace LoogaSoft.Terrain.Water
         #region Built-in
         private void OnEnable()
         {
+            WaterCameraTextures.Request();
             UnityEngine.Splines.Spline.Changed += OnSplineChanged;
             LoogaWaterFlow.Changed += OnFlowChanged;
 #if UNITY_EDITOR
@@ -317,6 +318,7 @@ namespace LoogaSoft.Terrain.Water
 
         private void OnDisable()
         {
+            WaterCameraTextures.Release();
             UnityEngine.Splines.Spline.Changed -= OnSplineChanged;
             LoogaWaterFlow.Changed -= OnFlowChanged;
 #if UNITY_EDITOR

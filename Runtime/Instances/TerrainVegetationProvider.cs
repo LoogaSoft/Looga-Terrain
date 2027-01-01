@@ -39,16 +39,13 @@ namespace LoogaSoft.Terrain.Instances
         public TerrainPlantSettings Settings => _settings;
 
         /// <summary>
-        /// Assigns the loading limits and the observers of runtime streaming. Without an observer all plants stay loaded.
-        /// Values that did not change keep the loaded plants.
+        /// Assigns the loading limits. <see cref="SetObservers"/> gives the places to load around. Values that did not change
+        /// keep the loaded plants.
         /// </summary>
-        public void Configure(TerrainPlantSettings settings, Transform[] observers)
+        public void Configure(TerrainPlantSettings settings)
         {
             settings = settings.Normalized();
-            observers ??= Array.Empty<Transform>();
-            settings.Streaming &= observers.Length > 0;
-            bool sameObservers = SameObservers(_observers, observers);
-            if (sameObservers && _settings.Equals(settings)) return;
+            if (_settings.Equals(settings)) return;
 
             if (_settings.MaterialProfile != settings.MaterialProfile)
             {
@@ -56,21 +53,26 @@ namespace LoogaSoft.Terrain.Instances
             }
             _generatedPageSource = null;
             _settings = settings;
-            if (!sameObservers)
-            {
-                _observers = (Transform[])observers.Clone();
-            }
             InvalidateAll();
         }
 
-        private static bool SameObservers(Transform[] first, Transform[] second)
+        /// <summary>
+        /// Assigns the cameras that the plants load around. Loaded plants stay. While no observer is left, the loaded plants
+        /// wait for the next one. The provider keeps the array and does not change it.
+        /// </summary>
+        public void SetObservers(Transform[] observers)
         {
-            bool same = first.Length == second.Length;
-            for (int i = 0; same && i < first.Length; i++)
+            _observers = observers ?? throw new ArgumentNullException(nameof(observers));
+            _waitsForObservers = true;
+        }
+
+        private bool HasObserver()
+        {
+            foreach (Transform observer in _observers)
             {
-                same = first[i] == second[i];
+                if (observer) return true;
             }
-            return same;
+            return false;
         }
 
 #if UNITY_EDITOR
@@ -272,6 +274,8 @@ namespace LoogaSoft.Terrain.Instances
         private Population _population;
         private TerrainVegetationStream _stream;
         private Transform[] _observers = Array.Empty<Transform>();
+        // True for the cameras of a world, which come and go. Without it, streaming needs its observers at all times.
+        private bool _waitsForObservers;
         /// <summary>Currently resident native tree cells and detail patches.</summary>
         public int ResidentCells => _stream?.ResidentCells ?? 0;
         /// <summary>Cells loaded in the most recent streaming update.</summary>
@@ -516,6 +520,7 @@ namespace LoogaSoft.Terrain.Instances
             }
             Release();
             _observers = (Transform[])observers.Clone();
+            _waitsForObservers = false;
             _settings.CellsPerUpdate = cellsPerUpdate;
             _settings.PrefetchMargin = prefetchMargin;
             _settings.ResidentCellLimit = residentCells;
@@ -673,6 +678,14 @@ namespace LoogaSoft.Terrain.Instances
                     observers = _editorObservers;
                 }
 #endif
+                if (streaming && _waitsForObservers && observers == _observers && !HasObserver())
+                {
+                    if (!IsRendering)
+                    {
+                        Diagnostic = "The plants wait for a camera that draws the terrain.";
+                    }
+                    return false;
+                }
                 if (streaming)
                 {
                     // GPU-resident details replace generated and native detail pages. An explicit page source wins.

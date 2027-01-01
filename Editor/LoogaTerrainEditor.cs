@@ -9,6 +9,7 @@ using LoogaSoft.Terrain.Surface;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Rendering.Universal;
 
 namespace LoogaSoft.Terrain.Editor
 {
@@ -19,12 +20,14 @@ namespace LoogaSoft.Terrain.Editor
     [CustomEditor(typeof(LoogaTerrain))]
     internal sealed class LoogaTerrainEditor : UnityEditor.Editor
     {
-        // One foldout in a tab. A section with a switch turns its feature on or off.
+        // One foldout in a tab. A section with a switch turns its feature on or off. A plain section has no foldout, and only
+        // the Overview tab shows its switch.
         private sealed class Section
         {
             public string Tab;
             public string Title;
             public string Toggle;
+            public bool Plain;
             public string Keywords = string.Empty;
             public Action Draw;
         }
@@ -83,17 +86,14 @@ namespace LoogaSoft.Terrain.Editor
                 new() { Tab = "Plants", Title = "Wind", Toggle = "_useWind", Draw = DrawWind,
                     Keywords = "direction strength gust lean waves" },
                 new() { Tab = "Plants", Title = "Color Grades", Toggle = "_useGrades", Draw = DrawGrades,
-                    Keywords = "shades hue saturation region backlight subsurface" },
+                    Keywords = "shades hue saturation region subsurface grade backlight share" },
                 new() { Tab = "Plants", Title = "Moss And Snow", Toggle = "_useCovering", Draw = DrawCovering,
                     Keywords = "covering region mask layers amount noise" },
                 new() { Tab = "Plants", Title = "Canopy Shade", Toggle = "_useCanopyShade",
                     Draw = () => DrawChildren(serializedObject.FindProperty("_canopyShade")),
                     Keywords = "sky occlusion darkest distance observer" },
-                new() { Tab = "Rendering", Title = "Terrain Detail", Toggle = "_renderTerrain", Draw = DrawDetail,
-                    Keywords = "error pixels patch count batch" },
-                new() { Tab = "Rendering", Title = "Culling", Draw = DrawCulling, Keywords = "outside the view behind hills occlusion" },
-                new() { Tab = "Rendering", Title = "Shadows", Draw = DrawShadows, Keywords = "shadow error texels" },
-                new() { Tab = "Rendering", Title = "Cameras", Draw = DrawCameras, Keywords = "water depth for camera renderer" }
+                new() { Tab = "Rendering", Title = "Terrain Rendering", Toggle = "_renderTerrain", Plain = true, Draw = DrawDetail,
+                    Keywords = "terrain detail pixel error pixels shadow texel error shadow error texels shadows" }
             };
         }
 
@@ -157,6 +157,7 @@ namespace LoogaSoft.Terrain.Editor
         private void DrawOverview()
         {
             DrawStatus();
+            DrawMissingDepth();
             SerializedProperty groups = serializedObject.FindProperty("_groups");
             DrawFoldout("Terrains", true, () => DrawGroups(groups));
             DrawFoldout("Features", true, DrawFeatures);
@@ -165,7 +166,7 @@ namespace LoogaSoft.Terrain.Editor
             {
                 Run(LoogaTerrainSetupUtility.AddTerrain);
             }
-            if (GUILayout.Button(new GUIContent("Connect Scene", "Connects all terrains and cameras of the scene.")))
+            if (GUILayout.Button(new GUIContent("Connect Scene", "Connects all terrains of the scene.")))
             {
                 Run(LoogaTerrainSetupUtility.Configure);
             }
@@ -307,7 +308,7 @@ namespace LoogaSoft.Terrain.Editor
                     return IsOn("_renderPlants") ? null : "Plants";
                 case "VirtualTexture":
                     if (!IsOn("_useVirtualTexture")) return "Virtual Texturing";
-                    return IsOn("_renderTerrain") ? null : "Terrain Detail";
+                    return IsOn("_renderTerrain") ? null : "Terrain Rendering";
                 default:
                     return null;
             }
@@ -518,7 +519,7 @@ namespace LoogaSoft.Terrain.Editor
             {
                 EditorGUILayout.HelpBox("The color grades are off: " + problem, MessageType.Warning);
             }
-            Draw("_grades.SubsurfaceGrade", "Backlight Share", "Share of the grade that the light through the leaves takes.");
+            Draw("_grades.SubsurfaceGrade", "Subsurface Grade", "How much of the recolor the light that shines through the leaves takes.");
             Draw("_grades.Shades", "Shades", "The recolors. A Vegetation Grade Group on a stamp gives its plants some of them.");
             DrawFoldout("Color Grades By Region", false, () =>
                 DrawChildren(serializedObject.FindProperty("_grades"), "SubsurfaceGrade", "Shades"), "By Region");
@@ -542,44 +543,34 @@ namespace LoogaSoft.Terrain.Editor
         #region Rendering
         private void DrawDetail()
         {
-            Draw("_detail.ErrorPixels", "Error Pixels", "Largest visible height error, in pixels. Lower is sharper and costs more.");
-            Draw("_detail.PatchCount", "Patch Count", "Smallest number of patches along each terrain edge.");
-            Draw("_detail.BatchSurfaceDraws", "Draw Together", "Draw terrains with the same surface together.");
-            Draw("_detail.MinimumBatchTiles", "Smallest Batch", "Fewer terrains than this draw one by one.");
+            bool on = IsOn("_renderTerrain");
+            if (on)
+            {
+                DrawMissingDepth();
+            }
+            EditorGUI.BeginDisabledGroup(!on);
+            Draw("_detail.ErrorPixels", "Pixel Error", "How far the drawn ground can be from its exact shape, in pixels on the " +
+                "screen. Lower is sharper and costs more.");
+            Draw("_detail.ShadowErrorTexels", "Shadow Texel Error", "The same for the shadows of the ground, in pixels of the " +
+                "shadow map. Lower is more exact and costs more.");
+            EditorGUI.EndDisabledGroup();
+            EditorGUILayout.LabelField(on ? "The Overview tab turns the shadows of each group on or off." :
+                "Terrain Rendering is off in the Overview tab. Unity draws the ground.", EditorStyles.wordWrappedMiniLabel);
         }
 
-        private void DrawCulling()
+        private static void DrawMissingDepth()
         {
-            Draw("_detail.FrustumCulling", "Outside The View", "Do not draw terrain outside the camera view.");
-            DrawCameraOption("_hideBehindHills", "Behind Hills", "Do not draw terrain that other terrain hides.");
-        }
+            List<ScriptableRendererData> missing = TerrainDepthFeature.FindMissing();
+            if (missing.Count == 0) return;
 
-        private void DrawShadows()
-        {
-            Draw("_detail.ShadowErrorTexels", "Shadow Error Texels",
-                "Largest height error in the shadow, in shadow texels. Larger values cost less.");
-            EditorGUILayout.LabelField("The Overview tab turns the shadows of each group on or off.", EditorStyles.wordWrappedMiniLabel);
-        }
-
-        private void DrawCameras()
-        {
-            Draw("_cameras", "Cameras", "The game cameras. Plants load around them. Empty: all base cameras of the scene.");
-            DrawCameraOption("_waterDepthForCameras", "Water Depth For Camera",
-                "The water needs the depth and the color behind it from the camera.");
-            Draw("_rendererData", "Renderer", "The URP renderer that makes the depth for Behind Hills.");
-        }
-
-        // The cameras get the component of an option when it turns on.
-        private void DrawCameraOption(string path, string label, string tooltip)
-        {
-            SerializedProperty property = serializedObject.FindProperty(path);
-            bool before = property.boolValue;
-            Draw(path, label, tooltip);
-            if (before || !property.boolValue) return;
-
-            HierarchySafeUndo.Apply(serializedObject);
-            LoogaTerrainSetupUtility.ConfigureCameras(World, new LoogaTerrainSetupContext(World));
-            serializedObject.Update();
+            EditorGUILayout.HelpBox("Terrain behind hills still draws, because the renderer " +
+                string.Join(", ", missing.Select(data => data.name)) + " does not have the feature Looga Temporal Hi-Z.",
+                MessageType.Warning);
+            if (GUILayout.Button(new GUIContent("Fix", "Adds the feature to the renderer.")))
+            {
+                TerrainDepthFeature.AddMissing();
+                GUIUtility.ExitGUI();
+            }
         }
         #endregion
 
@@ -610,6 +601,11 @@ namespace LoogaSoft.Terrain.Editor
 
         private void DrawSection(Section section)
         {
+            if (section.Plain)
+            {
+                section.Draw();
+                return;
+            }
             if (section.Toggle == null)
             {
                 DrawFoldout(section.Title, true, section.Draw);

@@ -36,16 +36,20 @@ Terrain patch Hi-Z uses the shared camera visibility context of Graphics Pro Ins
 - **Ground**: the surface, the color that the ground takes from its plants (Ground Tint), and virtual texturing.
 - **Plants**: the plant settings, the preview in the Scene view and the streaming limits, the distances of the objects that the stamps place
   (Placed Objects), and the features of all plants: Wind, Color Grades, Moss And Snow, and Canopy Shade.
-- **Rendering**: terrain detail, culling, shadows and cameras.
+- **Rendering**: the detail of the ground and its shadows.
+
+The rest needs no setting. Plants load around each enabled game camera that draws the terrain, in any scene and also when a script makes the
+camera later. Frustum culling, occlusion culling and shared draws are always on. Water makes the depth and color textures of the cameras by
+itself. A warning with a **Fix** button shows when the URP renderer does not have the feature that occlusion culling needs.
 
 It controls the terrains below its object and below the root of each group. The first group that contains a terrain applies. A group can use
-another surface. Each terrain has one small `LoogaTerrainTile` component, which holds only the saved data of that terrain. Neighbor tiles need
-the same patch count, so this value is the same for all groups. To give the terrains back to Unity, switch `LoogaTerrain` off. TerrainData,
-colliders and source materials do not change.
+another surface. Each terrain has one small `LoogaTerrainTile` component, which holds only the saved data of that terrain. All terrains
+use the same patch count, which comes from the finest heightmap: 64 patches along each edge for 1025 points or more. To give the terrains
+back to Unity, switch `LoogaTerrain` off. TerrainData, colliders and source materials do not change.
 
 Scenes with the earlier components (Terrain Renderer, Terrain Vegetation Provider, Looga Terrain Surface Binding, Terrain Virtual Texture,
-Terrain Ground Cache Bindings, Looga World Controller and the separate components for wind, color grades, covering, canopy occlusion and
-surface globals) change to the new components when they open. Save the scene to keep the change.
+Terrain Ground Cache Bindings, Looga World Controller, Terrain Occlusion Camera, Water Camera and the separate components for wind, color
+grades, covering, canopy occlusion and surface globals) change to the new components when they open. Save the scene to keep the change.
 Player builds change such scenes too.
 
 Ground Tint reads a **Looga Ground Maps** asset (Create > Looga > Terrain > Ground Maps) with a world color map and the coverage and color of the
@@ -151,9 +155,8 @@ Object shading remains native and direct when the terrain uses virtual texturing
 
 Keep RamSpline, its generated water mesh and its native water material.
 RAM carving and painting continue to target native TerrainData.
-Add **Looga > Terrain > Water Camera** to each URP base camera that needs depth-based water and refraction.
-The component requests depth and opaque textures. Disabling it restores the previous options, unless those options were explicitly changed.
-The component does not change the pipeline asset or edit water flow, river profiles or terrain.
+RAM water needs the depth and the color of the camera. Turn on **Depth Texture** and **Opaque Texture** in the URP asset or on the camera.
+Looga water asks for both by itself, so it needs no setting.
 
 The combined fixture passed native, direct Looga and cached Looga captures in standard URP Deferred+ on Direct3D 12.
 It contains two 64-metre terrains, a regenerated curved road, native trees, instanced details, a blended object and a RAM river.
@@ -437,7 +440,7 @@ This is a CPU submission count, not the number of GPU draws across all render pa
 
 ## Preview limits
 
-An optional camera component provides terrain Hi-Z. Shadow detail follows the texel size of each shadow split, not the camera LOD.
+Each game camera has terrain Hi-Z. Shadow detail follows the texel size of each shadow split, not the camera LOD.
 An isolated check covered two cameras, camera movement, height/hole edits, and renderer reconfiguration. Large multi-camera workloads and moving LOD transitions need further validation.
 Finite-difference normals can differ at a tile edge; this preview does not sample a neighboring tile's height texture.
 
@@ -532,19 +535,18 @@ The benchmark runner accepts -looga-cache-optimizations for all four compression
 
 ## Visibility and feedback optimization
 
-TerrainRenderer keeps patch-frustum culling enabled by default. Node bounds include possible edge-collapse vertices.
+TerrainRenderer always uses patch-frustum culling. For debugging, a script can turn it off with SetLodQuality. Node bounds include possible edge-collapse vertices.
 Native height callbacks carry a bounded metadata update. LastMetadataNodeCount reports the work from the last update.
 Unknown changes, source replacement and explicit RefreshSource calls use complete metadata rebuilds.
 
-Add TerrainOcclusionCamera to a rendering camera to use the optional visibility passes.
-Add InstanceOcclusionRendererFeature from Graphics Pro Instancing to the selected URP renderer for Hi-Z.
-Configure retains its first shader argument for serialized compatibility, but temporal Hi-Z no longer uses the old terrain-only depth shader.
+Occlusion culling (Hi-Z) works for each game camera and needs no component. For debugging, a script can turn it off with TerrainRenderer.OcclusionCulling.
+It needs InstanceOcclusionRendererFeature from Graphics Pro Instancing on the URP renderer. Connect Scene and the Fix button add it.
 
 Hi-Z consumes the same prior-frame opaque-depth pyramid as Graphics Pro Instancing. Terrain and vegetation therefore share one 512 by 512 hierarchy, one reduction pass and the same camera-cut checks. The terrain path no longer redraws terrain into a private full-resolution depth target or reduces that target a second time.
 The shared depth contains all opaque objects rendered by the camera. Transparent water does not act as an occluder. Camera cuts, projection changes and configurable movement thresholds fail visible; moving opaque occluders can expose terrain one frame before matching depth history is available.
-Each camera owns shared history in the renderer feature. Disabling the terrain component releases its consumer lease; inactive camera history is reclaimed by the feature.
+Each camera owns shared history in the renderer feature. The terrain releases its consumer lease when no terrain draws; inactive camera history is reclaimed by the feature.
 Stereo and unsupported graphics APIs do not use this path. Large camera stacks need separate workload qualification.
-The component does not add itself to Scene View cameras.
+Scene view cameras do not use occlusion culling.
 
 The depth contract is the LoogaTerrainDepth material tag with value NativeHeightsAndHoles.
 The basic surface and compatible new MicroSplat exports declare this contract.
