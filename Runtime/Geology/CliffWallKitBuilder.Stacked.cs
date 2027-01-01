@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Threading;
+using LoogaSoft.NativeMemory;
 using UnityEngine;
 
 namespace LoogaSoft.Terrain.Geology
@@ -218,7 +219,8 @@ namespace LoogaSoft.Terrain.Geology
             CancellationToken cancel)
         {
             int baseRow = Mathf.RoundToInt(map.Bottom / CellSize);
-            var failed = new bool[map.Needed.Length];
+            using var failed = new LoogaArray<bool>("Kit wall failed cells");
+            failed.Resize(map.Needed.Length);
             int sectionStart = 0;
             for (int index = 0; index < map.Columns; index++)
             {
@@ -285,7 +287,7 @@ namespace LoogaSoft.Terrain.Geology
         }
 
         // No block fits near a cell, so the cells around it are not tested.
-        private static void MarkFailed(FaceMap map, bool[] failed, int index, int row, int reach)
+        private static void MarkFailed(FaceMap map, LoogaArray<bool> failed, int index, int row, int reach)
         {
             for (int rowStep = -reach; rowStep <= reach; rowStep++)
             {

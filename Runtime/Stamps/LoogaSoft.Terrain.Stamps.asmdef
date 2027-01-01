@@ -2,6 +2,7 @@
   "name": "LoogaSoft.Terrain.Stamps",
   "rootNamespace": "LoogaSoft.Terrain.Stamps",
   "references": [
+    "LoogaSoft.Memory.Runtime",
     "LoogaSoft.Terrain.Runtime",
     "LoogaSoft.Terrain.Instances",
     "LoogaSoft.Instancing.Runtime",

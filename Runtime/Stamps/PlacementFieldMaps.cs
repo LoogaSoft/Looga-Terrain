@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using LoogaSoft.NativeMemory;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
@@ -266,7 +267,7 @@ namespace LoogaSoft.Terrain.Stamps
             Matrix4x4 toPrefab = prefab.transform.worldToLocalMatrix;
             var bounds = new Bounds();
             bool hasBounds = false;
-            var points = new List<Vector3>();
+            using var points = new LoogaList<Vector3>("Prefab radius points");
             bool keep = true;
             foreach (Renderer renderer in renderers)
             {
@@ -304,14 +305,14 @@ namespace LoogaSoft.Terrain.Stamps
             if (points.Count > 0)
             {
                 float bottom = float.MaxValue, top = float.MinValue;
-                foreach (Vector3 point in points)
+                foreach (Vector3 point in points.AsSpan())
                 {
                     bottom = Mathf.Min(bottom, point.y);
                     top = Mathf.Max(top, point.y);
                 }
                 float limit = bottom + Mathf.Min(FootprintBand * (top - bottom), FootprintHeight);
                 footprint = 0f;
-                foreach (Vector3 point in points)
+                foreach (Vector3 point in points.AsSpan())
                 {
                     if (point.y <= limit) footprint = Mathf.Max(footprint, new Vector2(point.x, point.z).magnitude);
                 }

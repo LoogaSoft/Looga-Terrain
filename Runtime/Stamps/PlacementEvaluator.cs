@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using LoogaSoft.NativeMemory;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
@@ -770,11 +771,11 @@ namespace LoogaSoft.Terrain.Stamps
         // root that points down does not lift the whole object.
         private static Underside MeasureUnderside(GameObject prefab, out bool keep)
         {
-            List<Vector3> points = ReadPoints(prefab, out keep);
+            using LoogaList<Vector3> points = ReadPoints(prefab, out keep);
             if (points.Count == 0) return default;
 
             Vector3 minimum = points[0], maximum = points[0];
-            foreach (Vector3 point in points)
+            foreach (Vector3 point in points.AsSpan())
             {
                 minimum = Vector3.Min(minimum, point);
                 maximum = Vector3.Max(maximum, point);
@@ -783,7 +784,7 @@ namespace LoogaSoft.Terrain.Stamps
             int axis = size.x > size.z ? 0 : 2;
             var lowest = new float[UndersideSlices];
             Array.Fill(lowest, float.MaxValue);
-            foreach (Vector3 point in points)
+            foreach (Vector3 point in points.AsSpan())
             {
                 float share = (point[axis] - minimum[axis]) / Mathf.Max(size[axis], 1e-4f);
                 int slice = Mathf.Min((int)(share * UndersideSlices), UndersideSlices - 1);
@@ -800,17 +801,17 @@ namespace LoogaSoft.Terrain.Stamps
         // A player cannot read the vertices of a mesh without Read/Write, so the radius is then 0 (no ground fit).
         private static float MeasureBaseRadius(GameObject prefab, out bool keep)
         {
-            List<Vector3> points = ReadPoints(prefab, out keep);
+            using LoogaList<Vector3> points = ReadPoints(prefab, out keep);
             if (points.Count == 0) return 0f;
             float bottom = float.MaxValue, top = float.MinValue;
-            foreach (Vector3 point in points)
+            foreach (Vector3 point in points.AsSpan())
             {
                 bottom = Mathf.Min(bottom, point.y);
                 top = Mathf.Max(top, point.y);
             }
             float limit = bottom + 0.05f * (top - bottom);
             float radius = 0f;
-            foreach (Vector3 point in points)
+            foreach (Vector3 point in points.AsSpan())
             {
                 if (point.y <= limit) radius = Mathf.Max(radius, new Vector2(point.x, point.z).magnitude);
             }
@@ -818,15 +819,15 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         // The LOD 0 mesh vertices in prefab units. keep is false when the editor refused a read
-        // (PlacementFieldMaps.TryReadVertices): the next call measures again.
-        private static List<Vector3> ReadPoints(GameObject prefab, out bool keep)
+        // (PlacementFieldMaps.TryReadVertices): the next call measures again. The caller disposes the list.
+        private static LoogaList<Vector3> ReadPoints(GameObject prefab, out bool keep)
         {
             keep = true;
             var lodGroup = prefab.GetComponentInChildren<LODGroup>();
             Renderer[] renderers = lodGroup && lodGroup.lodCount > 0
                 ? lodGroup.GetLODs()[0].renderers
                 : prefab.GetComponentsInChildren<Renderer>();
-            var points = new List<Vector3>();
+            var points = new LoogaList<Vector3>("Prefab ground points");
             Matrix4x4 toPrefab = prefab.transform.worldToLocalMatrix;
             foreach (Renderer renderer in renderers)
             {

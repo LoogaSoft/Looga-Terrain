@@ -157,6 +157,8 @@
   storage, Configure Current World). The code stays. GameObject > Looga > Create and Configure World does the same as the last one.
 - Fixed: the search for water edges made script lists of up to 32 MB in each script reload, so the script heap grew. It uses native
   memory now, with the same result.
+- Fixed: a recalculation of the world made script arrays of up to 48 MB (rock ground masks, kit cliff walls, plant sizes and the cover test of
+  the water fields), so the script heap grew while the editor worked. They use native memory now, with the same result.
 - Fixed: each script reload left the neutral texture of the surface fields in memory.
 - Changed: a script reload makes less garbage and is faster, with the same result. Kubera World: about 13.4 to 11.3 s.
   - The stamp world does not read or write its kept placements when nothing needs them. They stay in their file for the next reload.

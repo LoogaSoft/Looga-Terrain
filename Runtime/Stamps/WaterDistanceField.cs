@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using LoogaSoft.NativeMemory;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
@@ -37,8 +38,8 @@ namespace LoogaSoft.Terrain.Stamps
         private const float CoverProbe = 0.05f;
         // Smallest cell size of the triangle grid for the cover test, in metres.
         private const float CoverCell = 8f;
-        // Most cells along one side of the grid. A very large surface gets larger cells, because each triangle goes
-        // into all cells of its bounds.
+        // Most cells along one side of the grid. A very large surface gets larger cells, because each triangle is in all
+        // cells of its bounds.
         private const float MaxCoverCells = 1024f;
 
         private static readonly int FieldRectId = Shader.PropertyToID("_FieldRect");
@@ -64,10 +65,34 @@ namespace LoogaSoft.Terrain.Stamps
             internal readonly List<Vector4> Edges = new();
             internal readonly List<Vector2> Heights = new();
             internal readonly List<Vector2> Probes = new();
-            internal readonly List<Vector2> Triangles = new();
-            // Vector2Int keys: the hash of a long is x ^ z, so the cells of a surface nearly all collide.
-            internal Dictionary<Vector2Int, List<int>> Cells;
+            internal CoverGrid Cover;
+        }
+
+        // The triangles of one surface in world XZ, three points for each, and the triangles of each cell of a grid: the
+        // triangles of cell i are Items[Starts[i]] to Items[Starts[i + 1] - 1].
+        private sealed class CoverGrid : IDisposable
+        {
+            internal readonly LoogaArray<Vector2> Points = new("Water cover triangles");
+            internal readonly LoogaArray<int> Starts = new("Water cover cells");
+            internal readonly LoogaArray<int> Items = new("Water cover cell items");
             internal float CellSize = CoverCell;
+            internal RectInt Cells;
+
+            internal RectInt CellsOf(Vector2 minimum, Vector2 maximum)
+            {
+                var first = new Vector2Int(Mathf.FloorToInt(minimum.x / CellSize), Mathf.FloorToInt(minimum.y / CellSize));
+                var last = new Vector2Int(Mathf.FloorToInt(maximum.x / CellSize), Mathf.FloorToInt(maximum.y / CellSize));
+                return new RectInt(first, last - first + Vector2Int.one);
+            }
+
+            internal int Index(int x, int z) => x - Cells.xMin + (z - Cells.yMin) * Cells.width;
+
+            public void Dispose()
+            {
+                Points.Dispose();
+                Starts.Dispose();
+                Items.Dispose();
+            }
         }
 
         // A source of the field that is being built, with its world XZ rectangle.
@@ -133,6 +158,7 @@ namespace LoogaSoft.Terrain.Stamps
         public void Dispose()
         {
             _cache.Dispose();
+            ReleaseSourceEdges();
             _commands.Release();
             _edgeBuffer?.Dispose();
             _edgeHeightBuffer?.Dispose();
@@ -180,6 +206,12 @@ namespace LoogaSoft.Terrain.Stamps
         internal void ClearCache()
         {
             _cache.Clear();
+            ReleaseSourceEdges();
+        }
+
+        private void ReleaseSourceEdges()
+        {
+            foreach (SourceEdges edges in _sourceEdges.Values) edges.Cover?.Dispose();
             _sourceEdges.Clear();
         }
 
@@ -323,61 +355,73 @@ namespace LoogaSoft.Terrain.Stamps
             return start + along * 0.5f + normal * CoverProbe;
         }
 
-        // Adds the triangles of a surface mesh in world XZ, three points for each triangle, and sorts them into cells.
-        private static void BuildCells(SourceEdges source, Mesh mesh, Matrix4x4 localToWorld)
+        // Copies the triangles of a surface mesh in world XZ and sorts them into cells. The caller disposes the grid.
+        private static CoverGrid BuildCover(Mesh mesh, Matrix4x4 localToWorld)
         {
-            source.Triangles.Clear();
-            source.Cells = new Dictionary<Vector2Int, List<int>>();
-            if (!mesh.isReadable) return;
-            Bounds bounds = mesh.bounds;
-            float cellSize = Mathf.Max(CoverCell, Mathf.Max(bounds.size.x, bounds.size.z) / MaxCoverCells);
-            source.CellSize = cellSize;
+            var grid = new CoverGrid();
+            if (!mesh.isReadable) return grid;
+            using NativeArray<int> triangles = GetTriangles(mesh);
+            if (triangles.Length < 3) return grid;
+
             Vector3[] vertices = mesh.vertices;
-            for (int submesh = 0; submesh < mesh.subMeshCount; submesh++)
+            grid.Points.Resize(triangles.Length);
+            Span<Vector2> points = grid.Points.AsSpan();
+            Vector2 minimum = Vector2.positiveInfinity, maximum = Vector2.negativeInfinity;
+            for (int i = 0; i < points.Length; i++)
             {
-                if (mesh.GetTopology(submesh) != MeshTopology.Triangles) continue;
-                int[] triangles = mesh.GetTriangles(submesh);
-                for (int i = 0; i + 2 < triangles.Length; i += 3)
+                Vector3 world = localToWorld.MultiplyPoint3x4(vertices[triangles[i]]);
+                points[i] = new Vector2(world.x, world.z);
+                minimum = Vector2.Min(minimum, points[i]);
+                maximum = Vector2.Max(maximum, points[i]);
+            }
+            Vector2 size = maximum - minimum;
+            grid.CellSize = Mathf.Max(CoverCell, Mathf.Max(size.x, size.y) / MaxCoverCells);
+            grid.Cells = grid.CellsOf(minimum, maximum);
+
+            // The first pass counts the triangles of each cell, the second pass writes them.
+            grid.Starts.Resize(grid.Cells.width * grid.Cells.height + 1);
+            Span<int> starts = grid.Starts.AsSpan();
+            for (int i = 0; i + 2 < points.Length; i += 3)
+            {
+                RectInt cells = TriangleCells(grid, points.Slice(i, 3));
+                for (int z = cells.yMin; z < cells.yMax; z++)
                 {
-                    int index = source.Triangles.Count / 3;
-                    float xMin = float.MaxValue, zMin = float.MaxValue, xMax = float.MinValue, zMax = float.MinValue;
-                    for (int corner = 0; corner < 3; corner++)
-                    {
-                        Vector3 world = localToWorld.MultiplyPoint3x4(vertices[triangles[i + corner]]);
-                        source.Triangles.Add(new Vector2(world.x, world.z));
-                        xMin = Mathf.Min(xMin, world.x);
-                        zMin = Mathf.Min(zMin, world.z);
-                        xMax = Mathf.Max(xMax, world.x);
-                        zMax = Mathf.Max(zMax, world.z);
-                    }
-                    for (int z = Mathf.FloorToInt(zMin / cellSize); z <= Mathf.FloorToInt(zMax / cellSize); z++)
-                    {
-                        for (int x = Mathf.FloorToInt(xMin / cellSize); x <= Mathf.FloorToInt(xMax / cellSize); x++)
-                        {
-                            var key = new Vector2Int(x, z);
-                            if (!source.Cells.TryGetValue(key, out List<int> cell))
-                            {
-                                cell = new List<int>();
-                                source.Cells[key] = cell;
-                            }
-                            cell.Add(index);
-                        }
-                    }
+                    for (int x = cells.xMin; x < cells.xMax; x++) starts[grid.Index(x, z)]++;
                 }
             }
+            // Each start is first the end of its cell. The second pass moves it back to the start.
+            for (int cell = 1; cell < starts.Length; cell++) starts[cell] += starts[cell - 1];
+            grid.Items.Resize(starts[^1]);
+            Span<int> items = grid.Items.AsSpan();
+            for (int i = 0; i + 2 < points.Length; i += 3)
+            {
+                RectInt cells = TriangleCells(grid, points.Slice(i, 3));
+                for (int z = cells.yMin; z < cells.yMax; z++)
+                {
+                    for (int x = cells.xMin; x < cells.xMax; x++) items[--starts[grid.Index(x, z)]] = i / 3;
+                }
+            }
+            return grid;
+        }
+
+        private static RectInt TriangleCells(CoverGrid grid, ReadOnlySpan<Vector2> corners)
+        {
+            return grid.CellsOf(Vector2.Min(corners[0], Vector2.Min(corners[1], corners[2])),
+                Vector2.Max(corners[0], Vector2.Max(corners[1], corners[2])));
         }
 
         // True when a triangle of the surface contains the world XZ point. Points on a triangle edge count as inside.
-        private static bool Covers(SourceEdges source, Vector2 point)
+        private static bool Covers(CoverGrid grid, Vector2 point)
         {
-            float cellSize = source.CellSize;
-            var key = new Vector2Int(Mathf.FloorToInt(point.x / cellSize), Mathf.FloorToInt(point.y / cellSize));
-            if (!source.Cells.TryGetValue(key, out List<int> cell)) return false;
-            foreach (int index in cell)
+            Vector2Int key = grid.CellsOf(point, point).min;
+            if (!grid.Cells.Contains(key)) return false;
+            int cell = grid.Index(key.x, key.y);
+            for (int item = grid.Starts[cell]; item < grid.Starts[cell + 1]; item++)
             {
-                Vector2 a = source.Triangles[index * 3];
-                Vector2 b = source.Triangles[index * 3 + 1];
-                Vector2 c = source.Triangles[index * 3 + 2];
+                int index = grid.Items[item];
+                Vector2 a = grid.Points[index * 3];
+                Vector2 b = grid.Points[index * 3 + 1];
+                Vector2 c = grid.Points[index * 3 + 2];
                 float d1 = Cross(b - a, point - a);
                 float d2 = Cross(c - b, point - b);
                 float d3 = Cross(a - c, point - c);
@@ -402,8 +446,8 @@ namespace LoogaSoft.Terrain.Stamps
                 if (other == sourceIndex) continue;
                 TileSource source = _tileSources[other];
                 if (!source.Bounds.Contains(probe)) continue;
-                if (source.Edges.Cells == null) BuildCells(source.Edges, source.Mesh, source.LocalToWorld);
-                if (Covers(source.Edges, probe)) return true;
+                source.Edges.Cover ??= BuildCover(source.Mesh, source.LocalToWorld);
+                if (Covers(source.Edges.Cover, probe)) return true;
             }
             return false;
         }
@@ -436,8 +480,8 @@ namespace LoogaSoft.Terrain.Stamps
                 cached.Edges.Clear();
                 cached.Heights.Clear();
                 cached.Probes.Clear();
-                cached.Triangles.Clear();
-                cached.Cells = null;
+                cached.Cover?.Dispose();
+                cached.Cover = null;
                 if (!mesh.isReadable)
                 {
                     Debug.LogWarning("Looga water source " + source.name + ": the mesh " + mesh.name +

@@ -2,6 +2,7 @@
   "name": "LoogaSoft.Terrain.Runtime",
   "rootNamespace": "LoogaSoft.Terrain",
   "references": [
+    "LoogaSoft.Memory.Runtime",
     "LoogaSoft.Instancing.Runtime",
     "LoogaSoft.GlobalIllumination.Runtime",
     "LoogaSoft.Lighting.Runtime",

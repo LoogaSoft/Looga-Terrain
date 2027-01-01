@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using LoogaSoft.NativeMemory;
 using LoogaSoft.Terrain.Geology;
 using Unity.Collections;
 using UnityEngine;
@@ -72,7 +73,7 @@ namespace LoogaSoft.Terrain.Stamps
         // Survives a script reload with the private fields, so an unchanged mask updates no terrain.
         private StampMask _mask;
         private TerrainHeightSampler _ground;
-        private Task<byte[]> _task;
+        private Task<LoogaArray<byte>> _task;
         private Rect? _refresh;
         private bool _queued;
         private double _due;
@@ -140,6 +141,8 @@ namespace LoogaSoft.Terrain.Stamps
 
         #region Load
         private const int FileFormat = 2;
+        // The file is read and written in parts of this size, so no script array has all texels.
+        private const int FilePart = 1 << 16;
 
         private static Hash128 FileKey => Hash128.Compute("Rock ground " + FileFormat);
 
@@ -148,7 +151,9 @@ namespace LoogaSoft.Terrain.Stamps
         private void OnSceneSaved(UnityEngine.SceneManagement.Scene scene)
         {
             if (scene != gameObject.scene || !_mask || ((ILiveWork)this).HasPendingWork) return;
-            byte[] texels = _mask.Pixels.ToArray();
+            var texels = new LoogaArray<byte>("Rock ground file");
+            texels.Resize(_mask.Pixels.Length);
+            _mask.Pixels.AsReadOnlySpan().CopyTo(texels.AsSpan());
             string inputs = _builtKey ?? string.Empty;
             int width = _mask.Width;
             int height = _mask.Height;
@@ -161,7 +166,8 @@ namespace LoogaSoft.Terrain.Stamps
                 writer.Write(inputs);
                 writer.Write(width);
                 writer.Write(height);
-                writer.Write(texels);
+                WriteTexels(writer, texels.AsSpan());
+                texels.Dispose();
             });
         }
 
@@ -177,10 +183,11 @@ namespace LoogaSoft.Terrain.Stamps
                 string inputs = reader.ReadString();
                 int width = reader.ReadInt32();
                 int height = reader.ReadInt32();
-                byte[] texels = reader.ReadBytes(width * height);
-                if (texels.Length != width * height) return;
+                using var texels = new LoogaArray<byte>("Rock ground file");
+                texels.Resize(width * height);
+                if (!ReadTexels(reader, texels.AsSpan())) return;
                 CreateMask(width, height);
-                SetTexels(texels);
+                SetTexels(texels.AsSpan());
                 GetComponent<LoogaStampTextureSource>().SetFalloffMask(_mask);
                 _builtKey = inputs.Length > 0 ? inputs : null;
             }
@@ -188,6 +195,30 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 // The file only saves time: the first build makes the mask.
             }
+        }
+
+        private static void WriteTexels(System.IO.BinaryWriter writer, ReadOnlySpan<byte> texels)
+        {
+            var part = new byte[FilePart];
+            for (int start = 0; start < texels.Length; start += FilePart)
+            {
+                int count = Mathf.Min(FilePart, texels.Length - start);
+                texels.Slice(start, count).CopyTo(part);
+                writer.Write(part, 0, count);
+            }
+        }
+
+        // Returns false when the file is too short.
+        private static bool ReadTexels(System.IO.BinaryReader reader, Span<byte> texels)
+        {
+            var part = new byte[FilePart];
+            for (int start = 0; start < texels.Length; start += FilePart)
+            {
+                int count = Mathf.Min(FilePart, texels.Length - start);
+                if (!GeneratedMeshCache.ReadAll(reader, part, count)) return false;
+                part.AsSpan(0, count).CopyTo(texels.Slice(start));
+            }
+            return true;
         }
 
         private static void WriteVector(System.IO.BinaryWriter writer, Vector3 value)
@@ -349,7 +380,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         private void Finish()
         {
-            Task<byte[]> task = _task;
+            Task<LoogaArray<byte>> task = _task;
             _task = null;
             _ground?.Dispose();
             _ground = null;
@@ -358,11 +389,12 @@ namespace LoogaSoft.Terrain.Stamps
                 Debug.LogException(task.Exception, this);
                 return;
             }
+            using LoogaArray<byte> texels = task.Result;
             // The rocks changed while the worker ran. The next update has all of them.
             if (_queued) return;
             _built = true;
             _builtKey = _buildKey;
-            Apply(task.Result);
+            Apply(texels.AsSpan());
         }
 
         private string InputKey(HashSet<RockKitOutput> outputs)
@@ -383,7 +415,7 @@ namespace LoogaSoft.Terrain.Stamps
         {
             try
             {
-                _task?.Wait();
+                _task?.Result.Dispose();
             }
             catch (AggregateException)
             {
@@ -402,7 +434,7 @@ namespace LoogaSoft.Terrain.Stamps
             _grid = default;
         }
 
-        private void Apply(byte[] texels)
+        private void Apply(ReadOnlySpan<byte> texels)
         {
             var source = GetComponent<LoogaStampTextureSource>();
             bool moved = Place();
@@ -414,14 +446,14 @@ namespace LoogaSoft.Terrain.Stamps
                 source.SetFalloffMask(_mask);
                 return;
             }
-            if (!RockGroundMask.Changed(_mask.Pixels, texels, _grid, out Rect region)) return;
+            if (!RockGroundMask.Changed(_mask.Pixels.AsReadOnlySpan(), texels, _grid, out Rect region)) return;
             SetTexels(texels);
             source.SetFalloffMask(_mask, region);
         }
 
-        private void SetTexels(byte[] texels)
+        private void SetTexels(ReadOnlySpan<byte> texels)
         {
-            _mask.Pixels.CopyFrom(texels);
+            texels.CopyTo(_mask.Pixels.AsSpan());
             _mask.MarkChanged();
         }
 

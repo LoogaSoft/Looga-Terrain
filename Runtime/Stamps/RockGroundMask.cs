@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using LoogaSoft.Instancing;
+using LoogaSoft.NativeMemory;
 using LoogaSoft.Terrain.Geology;
 using Unity.Collections;
 using UnityEngine;
@@ -82,7 +83,8 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <param name="heights">Ground height of each texel. The build reads the texels of the refresh area again.</param>
-        internal static byte[] Build(List<Rocks> all, Grid grid, Band band, NativeArray<float> heights, Rect? refresh,
+        /// <returns>The texels. The caller disposes them.</returns>
+        internal static LoogaArray<byte> Build(List<Rocks> all, Grid grid, Band band, NativeArray<float> heights, Rect? refresh,
             TerrainHeightSampler ground)
         {
             FindMissingSeeds(all, grid, ground);
@@ -119,7 +121,7 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>World area of the texels that differ. Returns false when no texel differs enough.</summary>
-        internal static bool Changed(NativeArray<byte> old, byte[] texels, Grid grid, out Rect region)
+        internal static bool Changed(ReadOnlySpan<byte> old, ReadOnlySpan<byte> texels, Grid grid, out Rect region)
         {
             int x0 = int.MaxValue;
             int y0 = int.MaxValue;
@@ -238,14 +240,16 @@ namespace LoogaSoft.Terrain.Stamps
         #endregion
 
         #region Band
-        // The weight of the band from the distance to the nearest rock.
-        private static byte[] Fill(List<Rocks> all, Grid grid, Band band, NativeArray<float> ground)
+        // The weight of the band from the distance to the nearest rock. The arrays have millions of values, so they are
+        // not script arrays: each build would make the script heap grow for good.
+        private static LoogaArray<byte> Fill(List<Rocks> all, Grid grid, Band band, NativeArray<float> ground)
         {
             int count = grid.Width * grid.Depth;
             int wide = grid.Width / HeightCell + 2;
             var heights = new float[wide * (grid.Depth / HeightCell + 2)];
-            var nearest = new int[count];
-            Array.Fill(nearest, -1);
+            using var nearest = new LoogaArray<int>("Rock ground nearest");
+            nearest.Resize(count);
+            nearest.AsSpan().Fill(-1);
             foreach (Rocks rocks in all)
             {
                 foreach (Seed seed in rocks.Seeds)
@@ -255,9 +259,10 @@ namespace LoogaSoft.Terrain.Stamps
                     heights[cell] = Mathf.Max(heights[cell], seed.Height);
                 }
             }
-            FindNearest(nearest, grid.Width, grid.Depth);
+            FindNearest(nearest.AsSpan(), grid.Width, grid.Depth);
 
-            var texels = new byte[count];
+            var texels = new LoogaArray<byte>("Rock ground mask");
+            texels.Resize(count);
             float reach = band.Reach;
             Parallel.For(0, grid.Depth, y =>
             {
@@ -312,7 +317,7 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         // Two passes over the grid give each texel the nearest seed, close enough for a soft band.
-        internal static void FindNearest(int[] nearest, int width, int depth)
+        internal static void FindNearest(Span<int> nearest, int width, int depth)
         {
             for (int y = 0; y < depth; y++)
             {
@@ -338,7 +343,7 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        private static void Take(int[] nearest, int width, int depth, int x, int y, int offsetX, int offsetY)
+        private static void Take(Span<int> nearest, int width, int depth, int x, int y, int offsetX, int offsetY)
         {
             int nearX = x + offsetX;
             int nearY = y + offsetY;

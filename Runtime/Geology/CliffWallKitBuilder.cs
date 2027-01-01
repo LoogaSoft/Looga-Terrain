@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
+using LoogaSoft.NativeMemory;
 using UnityEngine;
 
 namespace LoogaSoft.Terrain.Geology
@@ -39,16 +41,17 @@ namespace LoogaSoft.Terrain.Geology
             public int Section;
         }
 
-        // The terrain face by column and by meter of height. Face is the distance of the face in front of the spline.
-        private sealed class FaceMap
+        // The terrain face by column and by meter of height. Face is the distance of the face in front of the spline. A
+        // long wall has millions of cells, so the maps are not script arrays: they would make the script heap grow for good.
+        private sealed class FaceMap : IDisposable
         {
             public int Columns;
             public int Rows;
             public float Bottom;
             public bool Closed;
-            public float[] Face;
-            public bool[] Needed;
-            public bool[] Covered;
+            public readonly LoogaArray<float> Face = new("Kit wall face");
+            public readonly LoogaArray<bool> Needed = new("Kit wall needed cells");
+            public readonly LoogaArray<bool> Covered = new("Kit wall covered cells");
             public int NeededCount;
             public int CoveredCount;
 
@@ -59,6 +62,13 @@ namespace LoogaSoft.Terrain.Geology
             }
 
             public int Row(float height) => Mathf.Clamp(Mathf.FloorToInt((height - Bottom) / CellSize), 0, Rows - 1);
+
+            public void Dispose()
+            {
+                Face.Dispose();
+                Needed.Dispose();
+                Covered.Dispose();
+            }
         }
 
         // One tested place of a piece.
@@ -141,10 +151,11 @@ namespace LoogaSoft.Terrain.Geology
         {
             if (pieces.Count == 0 && footPieces.Count == 0) return 0f;
             int steps = Mathf.CeilToInt((settings.SearchInward + settings.SearchOutward) / settings.ProfileStep) + 1;
-            Column[] columns = BuildFrame(points, sections, closed, settings, kit, terrain, steps, out float[] profiles);
+            using var profiles = new LoogaArray<float>("Kit wall profiles");
+            Column[] columns = BuildFrame(points, sections, closed, settings, kit, terrain, steps, profiles);
             if (columns == null) return 0f;
             var random = new System.Random(kit.Seed);
-            FaceMap map = BuildMap(columns, profiles, steps, settings, closed);
+            using FaceMap map = BuildMap(columns, profiles, steps, settings, closed);
             if (pieces.Count > 0)
             {
                 if (kit.Layout == CliffWallKitLayout.Stacked)
@@ -166,7 +177,7 @@ namespace LoogaSoft.Terrain.Geology
         #region Face Frame
         // Columns every half meter along the spline, each with the terrain profile across the cliff.
         private static Column[] BuildFrame(Vector3[] points, int[] sections, bool closed, RockFaceSettings settings,
-            CliffWallKit kit, TerrainHeightSampler terrain, int steps, out float[] profiles)
+            CliffWallKit kit, TerrainHeightSampler terrain, int steps, LoogaArray<float> profiles)
         {
             bool stacked = kit.Layout == CliffWallKitLayout.Stacked;
             float lowest = stacked ? Mathf.Min(kit.EndFaceHeight, settings.MinimumFaceHeight) : settings.MinimumFaceHeight;
@@ -176,7 +187,7 @@ namespace LoogaSoft.Terrain.Geology
             int stride = Mathf.Max(1, Mathf.RoundToInt(ColumnSpacing / Mathf.Max(0.01f, pointSpacing)));
             int count = (points.Length - 1) / stride + 1;
             var columns = new Column[count];
-            profiles = new float[count * steps];
+            profiles.Resize(count * steps);
             for (int index = 0; index < count; index++)
             {
                 int point = index * stride;
@@ -273,7 +284,7 @@ namespace LoogaSoft.Terrain.Geology
 
         // Gives each column the median rim and foot of the columns near it. A column is active when most of them are. So
         // single columns that find another face, or no face, do not make gaps or lone stacks.
-        private static void SmoothFace(Column[] columns, bool closed, float[] profiles, int steps, float profileStep)
+        private static void SmoothFace(Column[] columns, bool closed, LoogaArray<float> profiles, int steps, float profileStep)
         {
             int count = columns.Length;
             int reach = Mathf.Min(Mathf.RoundToInt(FaceSmoothing / ColumnSpacing), count / 4);
@@ -445,7 +456,7 @@ namespace LoogaSoft.Terrain.Geology
 
         // Distance in front of the spline where the face is at the height. Above the rim it is the rim distance, below
         // the foot the foot distance.
-        private static float FaceDistance(Column column, float[] profiles, int offset, float height,
+        private static float FaceDistance(Column column, LoogaArray<float> profiles, int offset, float height,
             RockFaceSettings settings)
         {
             if (height >= column.RimHeight) return Distance(column.RimStep, settings);
@@ -460,8 +471,9 @@ namespace LoogaSoft.Terrain.Geology
             return Distance(column.FootStep, settings);
         }
 
-        // The map of the face: the face distance of each column at each meter of height.
-        private static FaceMap BuildMap(Column[] columns, float[] profiles, int steps, RockFaceSettings settings, bool closed)
+        // The map of the face: the face distance of each column at each meter of height. The caller disposes the map.
+        private static FaceMap BuildMap(Column[] columns, LoogaArray<float> profiles, int steps, RockFaceSettings settings,
+            bool closed)
         {
             float bottom = float.MaxValue;
             float top = float.MinValue;
@@ -480,9 +492,9 @@ namespace LoogaSoft.Terrain.Geology
                 Bottom = bottom,
                 Closed = closed
             };
-            map.Face = new float[map.Columns * map.Rows];
-            map.Needed = new bool[map.Columns * map.Rows];
-            map.Covered = new bool[map.Columns * map.Rows];
+            map.Face.Resize(map.Columns * map.Rows);
+            map.Needed.Resize(map.Columns * map.Rows);
+            map.Covered.Resize(map.Columns * map.Rows);
             for (int index = 0; index < columns.Length; index++)
             {
                 Column column = columns[index];
