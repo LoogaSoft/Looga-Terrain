@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using LoogaSoft.Inspector.Editor;
 using Unity.Mathematics;
 using UnityEditor;
 using UnityEngine;
@@ -9,7 +8,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 {
     /// <summary>Shows the pad count of a pad stamp and adds pads. A new stamp gets a complete pad object.</summary>
     [CustomEditor(typeof(LoogaPadStamp))]
-    internal sealed class LoogaPadStampEditor : LoogaEditor
+    internal sealed class LoogaPadStampEditor : StampEditor
     {
         private const float NewPadSize = 40f;
 
@@ -34,6 +33,20 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 {
                     Selection.activeGameObject = AddPad(stamp.Area.transform);
                 }
+            }
+        }
+
+        protected override bool IsShown(string name)
+        {
+            return name != "_noiseSize" || IsAboveZero("_noiseStrength");
+        }
+
+        protected override void DrawSetting(string name)
+        {
+            base.DrawSetting(name);
+            if (name == "_noiseSize")
+            {
+                StampPreview.DrawNoise(Stamp, StampNoiseType.Fbm, ((LoogaPadStamp)target).NoiseParameters, " of the fade");
             }
         }
 

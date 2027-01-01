@@ -37,16 +37,13 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
     /// <summary>Warns when a snapshot limit cannot read its snapshot.</summary>
     [CustomEditor(typeof(LoogaSnapshotLimit))]
-    internal sealed class LoogaSnapshotLimitEditor : UnityEditor.Editor
+    internal sealed class LoogaSnapshotLimitEditor : StampEditor
     {
         private readonly List<LoogaHeightModifier> _modifiers = new();
 
         public override void OnInspectorGUI()
         {
-            LoogaBanner.DrawFor(target.GetType());
-            serializedObject.Update();
-            LoogaGUILayout.PropertyFields(serializedObject);
-            serializedObject.ApplyModifiedProperties();
+            base.OnInspectorGUI();
             string problem = FindProblem((LoogaSnapshotLimit)target);
             if (problem != null)
             {

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using LoogaSoft.Inspector.Editor;
 using LoogaSoft.Terrain.Editor;
+using LoogaSoft.Terrain.Stamps.Editor;
 using UnityEditor;
 using UnityEngine;
 using ArrayState = LoogaSoft.Terrain.Surface.Editor.LoogaTerrainSurfaceArrayBuilder.ArrayState;

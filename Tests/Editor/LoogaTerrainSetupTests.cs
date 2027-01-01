@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using LoogaSoft.Terrain.Editor;
 using LoogaSoft.Terrain.Stamps;
+using LoogaSoft.Terrain.Stamps.Editor;
 using LoogaSoft.Terrain.Instances;
 using LoogaSoft.Terrain.Surface;
 using LoogaSoft.Terrain.Surface.Editor;

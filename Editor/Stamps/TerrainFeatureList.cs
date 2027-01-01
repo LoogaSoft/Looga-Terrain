@@ -5,7 +5,7 @@ using LoogaSoft.Inspector.Editor;
 using UnityEditor;
 using UnityEngine;
 
-namespace LoogaSoft.Terrain.Editor
+namespace LoogaSoft.Terrain.Stamps.Editor
 {
     /// <summary>A feature with settings. It has a switch when <see cref="IsOn"/> is not null.</summary>
     internal sealed class TerrainFeature

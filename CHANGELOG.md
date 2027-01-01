@@ -16,6 +16,14 @@
 - Added: Placed Objects in the Plants tab of Looga Terrain: the number of objects and colliders of the object stamps, their draw distance and their
   shadow distance. The instance set of the stamps is now on the object of the stamp world and not on an object of its own. Old scenes change when
   they open.
+- Changed: the inspectors of all stamps show only the settings that have an effect: those of the selected falloff shape and of the selected noise
+  type. All filters are in one list with switches, and the settings of the selected filter are below it. Hidden settings keep their values.
+- Changed: the noises of a stamp are lists. A list is empty until you add a level with the + button. Each level has a preview at its left side. A removed
+  level keeps its values. The weight noise of object, detail and clear stamps has two levels, and all other noises have one.
+- Changed: most number fields of the stamps are sliders. The number field next to a slider also accepts values outside the slider.
+- Added: previews in the inspectors of the stamps: the falloff, each noise, the range of each filter, the shape of a height stamp and the texture of a
+  texture stamp. They use the shaders of the stamps, so they show the pattern of the terrain. All stamps of one kind can be edited together, except
+  height stamps, spline paths, pads and snapshot limits.
 - Changed: rocks of the rock kits keep their shadows up to their draw distance, 6 km (before 3 km).
 - Added: `LoogaGroundMaps`, an asset with the world color map and the plant maps of the ground tint. A tool can replace its maps in memory
   (`LoogaTerrain.GroundTintPart`). It and `GroundTint` replace `LoogaTerrainSurfaceGlobals`.

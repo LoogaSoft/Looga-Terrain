@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using LoogaSoft.Inspector.Editor;
 using LoogaSoft.Terrain.Geology;
 using UnityEditor;
 using UnityEngine;
@@ -12,18 +11,37 @@ namespace LoogaSoft.Terrain.Stamps.Editor
     /// </summary>
     [CustomEditor(typeof(LoogaObjectStamp))]
     [CanEditMultipleObjects]
-    internal sealed class LoogaObjectStampEditor : LoogaEditor
+    internal sealed class LoogaObjectStampEditor : LoogaPlacementModifierEditor
     {
         private readonly List<string> _exposed = new();
 
+        protected override bool IsShown(string name)
+        {
+            return name switch
+            {
+                // DrawSetting draws the surface with the spawning settings, before the filters.
+                "_surface" => false,
+                "_fieldRadiusScale" => Has("_fieldSource", source => source.intValue != (int)PlacementFieldSource.None),
+                "_pruningScale" or "_pruneSelfOnly" =>
+                    Has("_pruning", pruning => pruning.intValue != (int)PlacementPruning.None),
+                "_raiseWidth" or "_raiseRadius" or "_raiseLift" => IsAboveZero("_raiseHeight"),
+                _ => base.IsShown(name)
+            };
+        }
+
+        protected override void DrawSetting(string name)
+        {
+            base.DrawSetting(name);
+            if (name == "_weight")
+            {
+                base.DrawSetting("_surface");
+            }
+        }
+
         protected override void DrawBeforeProperties()
         {
+            base.DrawBeforeProperties();
             var stamp = (LoogaObjectStamp)target;
-            if (stamp && LoogaBiome.Of(stamp) is { } biome)
-            {
-                EditorGUILayout.LabelField($"Under biome '{biome.name}': its area replaces the Falloff of this stamp, and its " +
-                    "ground layers limit the Texture Filter.", EditorStyles.wordWrappedMiniLabel);
-            }
             if (stamp && stamp.FieldSource != PlacementFieldSource.None &&
                 TerrainFieldMaps.UsesPlacements(stamp.FieldFilter, stamp.FieldFilter2))
             {

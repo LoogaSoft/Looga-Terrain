@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using LoogaSoft.Inspector.Editor;
 using Unity.Mathematics;
 using UnityEditor;
 using UnityEngine;
@@ -9,7 +8,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 {
     /// <summary>Shows the count of child splines of a spline path and adds child splines.</summary>
     [CustomEditor(typeof(LoogaSplinePath))]
-    internal sealed class LoogaSplinePathEditor : LoogaEditor
+    internal sealed class LoogaSplinePathEditor : StampEditor
     {
         private const float NewSplineLength = 40f;
 
@@ -29,6 +28,16 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             {
                 Selection.activeGameObject = AddSpline(path.transform);
             }
+        }
+
+        protected override bool IsShown(string name)
+        {
+            return name switch
+            {
+                "_trench" => Has("_useTrenchCurve", curve => !curve.boolValue),
+                "_trenchCurve" => IsOn("_useTrenchCurve"),
+                _ => true
+            };
         }
 
         private static GameObject AddSpline(Transform parent)
