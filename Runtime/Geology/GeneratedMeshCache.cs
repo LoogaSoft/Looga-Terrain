@@ -27,10 +27,10 @@ namespace LoogaSoft.Terrain.Geology
     /// </summary>
     /// <remarks>
     /// The key of a file covers the generator code (<see cref="GeneratedReloadHandover.CodeVersionOf"/>), the serialized
-    /// settings and the spline of the generator, and the
-    /// heights and holes of the terrains near it. The cached mesh is valid when the key is the same. A stamp that changes
-    /// the ground under a generator changes the heights there, so the key also covers the stamps in practice. A player
-    /// does not check the key: the build ships only files whose key is the same as the open scene.
+    /// settings and the spline of the generator, and the heights and holes of the ground that it reads. The cached mesh is
+    /// valid when the key is the same. A stamp that changes the ground under a generator changes the heights there, so the
+    /// key also covers the stamps in practice. A change of other ground keeps the file. A player does not check the key:
+    /// the build ships only files whose key is the same as the open scene.
     /// </remarks>
     internal static class GeneratedMeshCache
     {
@@ -45,13 +45,10 @@ namespace LoogaSoft.Terrain.Geology
 #if UNITY_EDITOR
         private const string Folder = "Library/LoogaGeneratedMeshes";
         private const int FormatVersion = 1;
-        // Terrains this far from the spline count for the key, in meters.
+        // Ground this far from the bounds of a generator counts for the key, in meters.
         private const float KeyMargin = 200f;
 
         private static readonly Regex InstanceIds = new("\"instanceID\":\\s*-?\\d+", RegexOptions.Compiled);
-        private const string TerrainHashesKey = "LoogaSoft.Terrain.Geology.TerrainHashes";
-        // The hash of the heights and holes, and the asset state when it was calculated.
-        private static readonly Dictionary<TerrainData, (Hash128 Hash, string State)> TerrainHashes = new();
         // File writes on worker threads that did not end yet. The player build waits for them.
         private static readonly List<Task> Writes = new();
 #endif
@@ -227,59 +224,6 @@ namespace LoogaSoft.Terrain.Geology
             public RockFaceChunks.MeshRecord[] Levels;
         }
 
-        [InitializeOnLoadMethod]
-        private static void WatchTerrains()
-        {
-            TerrainCallbacks.heightmapChanged += (terrain, region, synched) => TerrainHashes.Remove(terrain.terrainData);
-            TakeTerrainHashes();
-            AssemblyReloadEvents.beforeAssemblyReload += StoreTerrainHashes;
-        }
-
-        [Serializable]
-        private sealed class KeptTerrainHashes
-        {
-            public ulong[] Terrains;
-            public string[] Hashes;
-            public string[] States;
-        }
-
-        // The hashes read all heights and holes, so the next script domain takes them over (Kubera World: 0.2 s and
-        // 285 MB of garbage in each reload).
-        private static void StoreTerrainHashes()
-        {
-            var kept = new KeptTerrainHashes
-            {
-                Terrains = new ulong[TerrainHashes.Count], Hashes = new string[TerrainHashes.Count],
-                States = new string[TerrainHashes.Count]
-            };
-            int index = 0;
-            foreach (KeyValuePair<TerrainData, (Hash128 Hash, string State)> pair in TerrainHashes)
-            {
-                kept.Terrains[index] = pair.Key ? GeneratedReloadHandover.Id(pair.Key) : 0;
-                kept.Hashes[index] = pair.Value.Hash.ToString();
-                kept.States[index++] = pair.Value.State;
-            }
-            GeneratedReloadHandover.Store(TerrainHashesKey, kept);
-        }
-
-        private static void TakeTerrainHashes()
-        {
-            if (!GeneratedReloadHandover.TryTake(TerrainHashesKey, out KeptTerrainHashes kept)) return;
-            for (int index = 0; index < kept.Terrains.Length; index++)
-            {
-                var data = GeneratedReloadHandover.Find<TerrainData>(kept.Terrains[index]);
-                if (!data || AssetState(data) != kept.States[index]) continue;
-                TerrainHashes[data] = (Hash128.Parse(kept.Hashes[index]), kept.States[index]);
-            }
-        }
-
-        // Changes with each import, save and edit of the asset.
-        private static string AssetState(TerrainData data)
-        {
-            return AssetDatabase.GetAssetDependencyHash(AssetDatabase.GetAssetPath(data)) + " " +
-                EditorUtility.GetDirtyCount(data);
-        }
-
         [MenuItem("LoogaSoft/Terrain/Clear Generated Mesh Cache")]
         private static void Clear()
         {
@@ -293,10 +237,10 @@ namespace LoogaSoft.Terrain.Geology
             return Folder + "/" + Hash128.Compute(id) + ".mesh";
         }
 
-        /// <summary>The key of the current state of a generator on a spline.</summary>
-        public static Hash128 Key(Component owner, SplineContainer spline)
+        /// <summary>The key of the current state of a generator on a spline that reads the ground of a region.</summary>
+        public static Hash128 Key(Component owner, SplineContainer spline, Rect region)
         {
-            return Key(owner, SplineRegion(spline), SplineHash(spline));
+            return Key(owner, region, SplineHash(spline));
         }
 
         /// <summary>
@@ -308,7 +252,7 @@ namespace LoogaSoft.Terrain.Geology
             return StateKey(owner, SplineHash(spline));
         }
 
-        /// <summary>The key of a generator with an own value for its other inputs, for the terrains of a region.</summary>
+        /// <summary>The key of a generator with an own value for its other inputs, for the ground of a region.</summary>
         public static Hash128 Key(Component owner, Rect region, Hash128 extra)
         {
             Hash128 hash = StateKey(owner, extra);
@@ -318,7 +262,7 @@ namespace LoogaSoft.Terrain.Geology
                 if (!data) continue;
                 Vector3 position = terrain.transform.position;
                 var rect = new Rect(position.x, position.z, data.size.x, data.size.z);
-                if (rect.Overlaps(region)) hash.Append(TerrainHash(data).ToString());
+                if (rect.Overlaps(region)) AppendGround(ref hash, data, rect, region);
             }
             return hash;
         }
@@ -348,12 +292,6 @@ namespace LoogaSoft.Terrain.Geology
         {
             return InstanceIds.Replace(EditorJsonUtility.ToJson(component), string.Empty) +
                 component.transform.localToWorldMatrix.ToString("F4");
-        }
-
-        /// <summary>Forgets the terrain hash after a change without a height callback, for example of the holes.</summary>
-        public static void Forget(TerrainData data)
-        {
-            TerrainHashes.Remove(data);
         }
 
         /// <summary>True when the cache file exists and has this key.</summary>
@@ -416,53 +354,40 @@ namespace LoogaSoft.Terrain.Geology
             }
         }
 
-        private static Rect SplineRegion(SplineContainer spline)
+        // Adds the heights and the holes of a terrain in the region.
+        private static void AppendGround(ref Hash128 hash, TerrainData data, Rect terrain, Rect region)
         {
-            Bounds bounds = default;
-            bool first = true;
-            Matrix4x4 toWorld = spline.transform.localToWorldMatrix;
-            foreach (Spline curve in spline.Splines)
-            {
-                foreach (BezierKnot knot in curve.Knots)
-                {
-                    Vector3 point = toWorld.MultiplyPoint3x4(knot.Position);
-                    if (first) bounds = new Bounds(point, Vector3.zero);
-                    else bounds.Encapsulate(point);
-                    first = false;
-                }
-            }
-            return BoundsRegion(bounds);
+            hash.Append(data.size.y);
+            RectInt heights = Texels(terrain, region, data.heightmapResolution, data.heightmapResolution - 1);
+            AppendRows(ref hash, heights, (row, rows) => data.GetHeights(heights.x, row, heights.width, rows));
+            RectInt holes = Texels(terrain, region, data.holesResolution, data.holesResolution);
+            AppendRows(ref hash, holes, (row, rows) => data.GetHoles(holes.x, row, holes.width, rows));
         }
 
-        private static unsafe Hash128 TerrainHash(TerrainData data)
+        // The texels of a square terrain map that touch the region.
+        private static RectInt Texels(Rect terrain, Rect region, int resolution, int cells)
         {
-            if (TerrainHashes.TryGetValue(data, out (Hash128 Hash, string State) known)) return known.Hash;
-            var hash = new Hash128();
-            int resolution = data.heightmapResolution;
-            AppendRows(&hash, resolution, (row, rows) => data.GetHeights(0, row, resolution, rows));
-            int holes = data.holesResolution;
-            AppendRows(&hash, holes, (row, rows) => data.GetHoles(0, row, holes, rows));
-            TerrainHashes[data] = (hash, AssetState(data));
-            return hash;
+            Vector2 scale = new Vector2(cells, cells) / terrain.size;
+            Vector2Int first = Vector2Int.FloorToInt((region.min - terrain.min) * scale);
+            Vector2Int last = Vector2Int.CeilToInt((region.max - terrain.min) * scale);
+            first.Clamp(Vector2Int.zero, Vector2Int.one * (resolution - 1));
+            last.Clamp(Vector2Int.zero, Vector2Int.one * (resolution - 1));
+            return new RectInt(first, last - first + Vector2Int.one);
         }
 
-        // Adds a square map to the hash. The terrain gives only new script arrays, and one array of a full map (64 MB with
-        // 4097 texels) makes the script heap grow. So it gives some rows at a time, and native memory holds the full map.
-        private static unsafe void AppendRows<T>(Hash128* hash, int resolution, Func<int, int, T[,]> read)
+        // The terrain gives only new script arrays, and a large array makes the script heap grow. So it gives some rows at a
+        // time.
+        private static unsafe void AppendRows<T>(ref Hash128 hash, RectInt texels, Func<int, int, T[,]> read)
             where T : unmanaged
         {
+            hash.Append(ref texels);
             const int partSize = 1 << 20;
-            long rowSize = (long)resolution * sizeof(T);
-            int partRows = Mathf.Max(1, (int)(partSize / rowSize));
-            using var map = new NativeArray<byte>(checked((int)(rowSize * resolution)), Allocator.Persistent,
-                NativeArrayOptions.UninitializedMemory);
-            var target = (byte*)map.GetUnsafePtr();
-            for (int row = 0; row < resolution; row += partRows)
+            int partRows = Mathf.Max(1, partSize / (texels.width * sizeof(T)));
+            for (int row = texels.yMin; row < texels.yMax; row += partRows)
             {
-                int rows = Mathf.Min(partRows, resolution - row);
-                fixed (T* source = read(row, rows)) UnsafeUtility.MemCpy(target + row * rowSize, source, rows * rowSize);
+                int rows = Mathf.Min(partRows, texels.yMax - row);
+                fixed (T* source = read(row, rows)) hash.Append(source, (ulong)(rows * texels.width * sizeof(T)));
             }
-            HashUnsafeUtilities.ComputeHash128(target, (ulong)map.Length, hash);
         }
 
         /// <summary>Writes a cache file on a worker thread. A later write replaces it.</summary>
@@ -528,19 +453,20 @@ namespace LoogaSoft.Terrain.Geology
         }
 
         /// <summary>
-        /// Reads the key text and the chunk count of a rock cache file. Returns false when there is no file or when it
-        /// cannot be read.
+        /// Reads the key text, the meta text and the chunk count of a rock cache file. Returns false when there is no file or
+        /// when it cannot be read.
         /// </summary>
-        public static bool ReadHeader(string path, out string key, out int chunkCount)
+        public static bool ReadHeader(string path, out string key, out string meta, out int chunkCount)
         {
             key = null;
+            meta = null;
             chunkCount = 0;
             if (path == null || !File.Exists(path)) return false;
             try
             {
                 using var reader = new BinaryReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read));
                 key = reader.ReadString();
-                reader.ReadString();
+                meta = reader.ReadString();
                 chunkCount = reader.ReadInt32();
                 return true;
             }

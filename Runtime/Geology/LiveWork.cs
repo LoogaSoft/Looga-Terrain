@@ -28,14 +28,19 @@ namespace LoogaSoft.Terrain.Geology
         public const string CaveLinings = "Cave rock linings";
         public const string CliffWalls = "Cliff walls";
         public const string Formations = "Rock formations";
+        public const string VirtualGeometry = "Rock virtual geometry";
 
         private static readonly string[] AllNames =
         {
-            KitWalls, KitFormations, CliffWalls, Formations, GroundRise, RockGround, AreaMasks, Caves, CaveLinings
+            KitWalls, KitFormations, CliffWalls, Formations, GroundRise, RockGround, AreaMasks, Caves, CaveLinings,
+            VirtualGeometry
         };
 
         /// <summary>The kit rock: walls and formations of kit pieces.</summary>
         public static readonly string[] KitRock = { KitWalls, KitFormations };
+
+        /// <summary>All rock formations.</summary>
+        public static readonly string[] AllFormations = { KitFormations, Formations };
 
         /// <summary>The parts that change the terrain heights or stand on them: rock walls, formations, ground rise.</summary>
         public static readonly string[] HeightWork = { KitWalls, KitFormations, CliffWalls, Formations, GroundRise };
@@ -76,7 +81,9 @@ namespace LoogaSoft.Terrain.Geology
     }
 
 #if UNITY_EDITOR
-    /// <summary>The main thread time that the ground checks of all kit rock share in one editor update.</summary>
+    /// <summary>
+    /// The main thread time that the ground checks of all rock and the builds of rock formations share in one editor update.
+    /// </summary>
     internal static class KitGroundChecks
     {
         private const double Budget = 0.03;

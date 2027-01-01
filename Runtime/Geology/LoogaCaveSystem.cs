@@ -1067,7 +1067,6 @@ namespace LoogaSoft.Terrain.Geology
             if (!changed) return;
             data.SetHoles(xMin, zMin, surface);
 #if UNITY_EDITOR
-            GeneratedMeshCache.Forget(data);
             if (!Application.isPlaying) UnityEditor.EditorUtility.SetDirty(data);
 #endif
         }

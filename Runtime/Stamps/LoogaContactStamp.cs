@@ -68,10 +68,6 @@ namespace LoogaSoft.Terrain.Stamps
 
         private readonly List<LoogaRockFormation> _subscribed = new();
         private readonly List<MeshRenderer> _renderers = new();
-        private LoogaStampWorld _world;
-        // Union of the height updates since the last settled update, or null. Texture and placement updates do not
-        // change the ground that the rock blends into, so they do not build the rock again.
-        [NonSerialized] private Rect? _heightChange;
         private ComputeShader _compute;
         private Material _footprintMaterial;
         private int _seedKernel;
@@ -266,25 +262,8 @@ namespace LoogaSoft.Terrain.Stamps
         #endregion
 
         #region Rock Updates
-        // The rock builds again after the heights in its area settle, so its ground blend reads the raised ground. That
-        // build does not change the shape, so it raises no ShapeChanged and the stamp does not run again. The settled
-        // region also holds the texture and placement updates of the edit, so the heights are tracked on their own.
-        private void OnUpdateSettled(Rect region)
-        {
-            Rect? changed = _heightChange;
-            _heightChange = null;
-            if (Application.isPlaying || !changed.HasValue || !changed.Value.Overlaps(GetArea())) return;
-            foreach (LoogaRockFormation formation in _formations)
-            {
-                if (formation && formation.isActiveAndEnabled) formation.Rebuild();
-            }
-        }
-
-        private void OnHeightsUpdated(Rect region)
-        {
-            _heightChange = _heightChange.HasValue ? Union(_heightChange.Value, region) : region;
-        }
-
+        // The rock watches its ground and builds again on the raised ground. That build does not change the shape, so it
+        // raises no ShapeChanged and the stamp does not run again.
         private void OnRockShapeChanged()
         {
             MarkChanged();
@@ -299,10 +278,6 @@ namespace LoogaSoft.Terrain.Stamps
                 formation.ShapeChanged += OnRockShapeChanged;
                 _subscribed.Add(formation);
             }
-            _world = GetComponentInParent<LoogaStampWorld>(true);
-            if (!_world) return;
-            _world.UpdateSettled += OnUpdateSettled;
-            _world.HeightsUpdated += OnHeightsUpdated;
         }
 
         private void Unsubscribe()
@@ -312,12 +287,6 @@ namespace LoogaSoft.Terrain.Stamps
                 if (formation) formation.ShapeChanged -= OnRockShapeChanged;
             }
             _subscribed.Clear();
-            if (_world)
-            {
-                _world.UpdateSettled -= OnUpdateSettled;
-                _world.HeightsUpdated -= OnHeightsUpdated;
-            }
-            _world = null;
         }
         #endregion
 

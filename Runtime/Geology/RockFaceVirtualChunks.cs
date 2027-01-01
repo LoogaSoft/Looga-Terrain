@@ -27,6 +27,9 @@ namespace LoogaSoft.Terrain.Geology
         private bool _toolMeshesRead;
         private string _cachePath;
         private Hash128? _cacheKey;
+#if UNITY_EDITOR
+        private RockFaceVirtualBuild _build;
+#endif
 
         private sealed class Chunk
         {
@@ -50,6 +53,20 @@ namespace LoogaSoft.Terrain.Geology
         public bool Active { get; private set; }
 
         /// <summary>
+        /// True when the chunks draw as virtual geometry or wait for it. A script reload cannot hand over such an output.
+        /// </summary>
+        public bool ActiveOrBuilding
+        {
+            get
+            {
+#if UNITY_EDITOR
+                if (_build != null) return true;
+#endif
+                return Active;
+            }
+        }
+
+        /// <summary>
         /// Adds a chunk in the order of the cache file. Its meshes keep their CPU copies when
         /// <see cref="RockFaceChunks.KeepCpuCopies"/> was on at their creation.
         /// </summary>
@@ -67,56 +84,77 @@ namespace LoogaSoft.Terrain.Geology
         /// <summary>
         /// Moves the chunks to virtual geometry when <see cref="LoogaGeneratedVirtualGeometry.Enabled"/> is on and the
         /// rock material has a virtual geometry resolve pass. Only the first call after the chunks were added acts. The
-        /// data comes from the ".vg" file of the cache file, or this builds it (the editor then writes the file).
+        /// data comes from the ".vg" file of the cache file, or this builds it. Edit mode builds it on a worker thread and
+        /// writes the file. The chunks draw as meshes until then.
         /// </summary>
         /// <param name="cachePath">The cache file of the meshes, or null for an output without one.</param>
         /// <param name="key">The key of the cache file, or null in a player (the file of the build).</param>
         /// <param name="coverDraws">True when the owner draws the terrain cover (submesh 1) of its chunks.</param>
         /// <param name="meshes">The meshes that the owner destroys at its release. This changes the list.</param>
-        public void Apply(string cachePath, Hash128? key, bool coverDraws, List<Mesh> meshes)
+        /// <param name="meta">The meta text of the cache file, when there is a key.</param>
+        /// <param name="moved">Called after chunks moved to virtual geometry, now or later.</param>
+        public void Apply(string cachePath, Hash128? key, string meta, bool coverDraws, List<Mesh> meshes, Action moved)
         {
             if (_checked) return;
             _checked = true;
             if (!LoogaGeneratedVirtualGeometry.Enabled || _chunks.Count == 0) return;
 
             List<Bounds> entrances = LoogaCaveEntrance.DetailAreas();
-            VgScene scene = VgScene.Default;
-            if (!scene.IsSupported || !RockFaceVirtualGeometry.CanDraw(_material))
+            if (!VgScene.Default.IsSupported || !RockFaceVirtualGeometry.CanDraw(_material))
             {
-                foreach (Chunk chunk in _chunks)
-                {
-                    FreeCpuCopies(chunk, entrances);
-                }
+                FreeCpuCopies(entrances);
                 return;
             }
 
+            Hash128? fileKey = key.HasValue ? RockFaceVirtualGeometry.FileKey(key.Value, meta) : null;
             RockFaceVirtualGeometry.Entry[] entries = cachePath != null
-                ? RockFaceVirtualGeometry.Read(cachePath, key, _chunks.Count)
+                ? RockFaceVirtualGeometry.Read(cachePath, fileKey, _chunks.Count)
                 : null;
             // Without a file, the chunks stay meshes where virtual geometry cannot build (not Windows x64).
             if (entries == null && !RockFaceVirtualGeometry.CanBuild)
             {
-                foreach (Chunk chunk in _chunks)
-                {
-                    FreeCpuCopies(chunk, entrances);
-                }
+                FreeCpuCopies(entrances);
                 return;
             }
-            if (entries == null)
-            {
-                entries = new RockFaceVirtualGeometry.Entry[_chunks.Count];
-                for (int index = 0; index < entries.Length; index++)
-                {
-                    entries[index] = RockFaceVirtualGeometry.Build(_chunks[index].Levels[0]);
-                }
 #if UNITY_EDITOR
-                if (cachePath != null && key.HasValue && !Application.isPlaying)
+            if (entries == null && !Application.isPlaying)
+            {
+                _build = RockFaceVirtualBuild.Add(FinestMeshes(), built =>
                 {
-                    RockFaceVirtualGeometry.Write(cachePath, key.Value, entries);
-                }
-#endif
+                    _build = null;
+                    if (built == null)
+                    {
+                        FreeCpuCopies(LoogaCaveEntrance.DetailAreas());
+                        return;
+                    }
+                    if (cachePath != null && fileKey.HasValue)
+                    {
+                        RockFaceVirtualGeometry.Write(cachePath, fileKey.Value, built);
+                    }
+                    Move(built, cachePath, key, coverDraws, meshes, moved);
+                });
+                return;
             }
-            _scene = scene;
+#endif
+            entries ??= Array.ConvertAll(FinestMeshes(), RockFaceVirtualGeometry.Build);
+            Move(entries, cachePath, key, coverDraws, meshes, moved);
+        }
+
+        private Mesh[] FinestMeshes()
+        {
+            var meshes = new Mesh[_chunks.Count];
+            for (int index = 0; index < meshes.Length; index++)
+            {
+                meshes[index] = _chunks[index].Levels[0];
+            }
+            return meshes;
+        }
+
+        private void Move(RockFaceVirtualGeometry.Entry[] entries, string cachePath, Hash128? key, bool coverDraws,
+            List<Mesh> meshes, Action moved)
+        {
+            List<Bounds> entrances = LoogaCaveEntrance.DetailAreas();
+            _scene = VgScene.Default;
             _cachePath = cachePath;
             _cacheKey = key;
             bool alongLight = RockFaceVirtualGeometry.ShadowBiasAlongLight(_material);
@@ -141,6 +179,7 @@ namespace LoogaSoft.Terrain.Geology
                 Move(chunk, entries[index].Data, alongLight, coverDraws, meshes, removed);
             }
             meshes.RemoveAll(removed.Contains);
+            if (Active) moved();
         }
 
         private void Move(Chunk chunk, VgMeshData data, bool alongLight, bool coverDraws, List<Mesh> meshes,
@@ -324,6 +363,10 @@ namespace LoogaSoft.Terrain.Geology
         /// <summary>Removes the instances and forgets the chunks. The owner destroys the objects and meshes.</summary>
         public void Release()
         {
+#if UNITY_EDITOR
+            _build?.Cancel();
+            _build = null;
+#endif
             foreach (Chunk chunk in _chunks)
             {
                 if (chunk.MeshPath) LoogaGeneratedVirtualGeometry.MeshPathChunkCount--;
@@ -361,6 +404,14 @@ namespace LoogaSoft.Terrain.Geology
                 }
             }
             return false;
+        }
+
+        private void FreeCpuCopies(IReadOnlyList<Bounds> entrances)
+        {
+            foreach (Chunk chunk in _chunks)
+            {
+                FreeCpuCopies(chunk, entrances);
+            }
         }
 
         // A chunk that stays on the mesh path frees the CPU copies that the build kept for virtual geometry.

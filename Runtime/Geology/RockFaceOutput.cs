@@ -33,6 +33,8 @@ namespace LoogaSoft.Terrain.Geology
         public Bounds Bounds { get; private set; }
         /// <summary>True when chunks of the output draw as virtual geometry.</summary>
         public bool UsesVirtualGeometry => _virtual.Active;
+        /// <summary>The ground hash that the last domain stored with <see cref="StoreForReload"/>.</summary>
+        public Hash128 StoredGround { get; private set; }
 
         // The output as the next domain reads it after a script reload.
         [Serializable]
@@ -45,6 +47,7 @@ namespace LoogaSoft.Terrain.Geology
             public ulong[] Renderers;
             public ulong[] Terrains;
             public long ShapeHash;
+            public string Ground;
         }
 
         /// <param name="collides">Strips whose chunks get a collider from their level 1 mesh.</param>
@@ -158,9 +161,10 @@ namespace LoogaSoft.Terrain.Geology
         /// owner releases the output and loads it again after the reload.
         /// </summary>
         /// <param name="shapeHash">A value of the owner that the next domain gets back.</param>
-        public bool StoreForReload(string key, ulong shapeHash = 0)
+        /// <param name="ground">The hash of the ground of the output (<see cref="StoredGround"/>).</param>
+        public bool StoreForReload(string key, ulong shapeHash = 0, Hash128 ground = default)
         {
-            if (UsesVirtualGeometry) return false;
+            if (_virtual.ActiveOrBuilding) return false;
 
             var meshes = new ulong[_meshes.Count];
             for (int index = 0; index < meshes.Length; index++)
@@ -183,7 +187,8 @@ namespace LoogaSoft.Terrain.Geology
                 Meshes = meshes,
                 Renderers = renderers,
                 Terrains = terrains,
-                ShapeHash = unchecked((long)shapeHash)
+                ShapeHash = unchecked((long)shapeHash),
+                Ground = ground.ToString()
             });
             return true;
         }
@@ -209,7 +214,10 @@ namespace LoogaSoft.Terrain.Geology
                 return null;
             }
 
-            var output = new RockFaceOutput(root) { ChunkCount = state.ChunkCount, Bounds = state.Bounds };
+            var output = new RockFaceOutput(root)
+            {
+                ChunkCount = state.ChunkCount, Bounds = state.Bounds, StoredGround = Hash128.Parse(state.Ground)
+            };
             foreach (ulong id in state.Meshes)
             {
                 var mesh = GeneratedReloadHandover.Find<Mesh>(id);
@@ -261,7 +269,7 @@ namespace LoogaSoft.Terrain.Geology
             }
             _chunks.Clear();
             GeneratedMeshCache.Write(path, key, meta, chunks);
-            ApplyVirtualGeometry(path, key);
+            ApplyVirtualGeometry(path, key, meta);
         }
 #endif
 
@@ -297,7 +305,7 @@ namespace LoogaSoft.Terrain.Geology
             output._chunks.Clear();
 #endif
             output.PublishShadowCasters();
-            output.ApplyVirtualGeometry(path, key);
+            output.ApplyVirtualGeometry(path, key, meta);
             return output;
         }
 
@@ -567,13 +575,15 @@ namespace LoogaSoft.Terrain.Geology
         /// </summary>
         /// <param name="cachePath">The cache file of the meshes, or null for an output without one.</param>
         /// <param name="key">The key of the cache file, or null in a player (the file of the build).</param>
-        public void ApplyVirtualGeometry(string cachePath, Hash128? key)
+        public void ApplyVirtualGeometry(string cachePath, Hash128? key, string meta = null)
         {
             if (!Root) return;
 
-            _virtual.Apply(cachePath, key, true, _meshes);
-            _groundRenderers.RemoveAll(entry => !entry.Renderer);
-            if (UsesVirtualGeometry) PublishShadowCasters();
+            _virtual.Apply(cachePath, key, meta, true, _meshes, () =>
+            {
+                _groundRenderers.RemoveAll(entry => !entry.Renderer);
+                PublishShadowCasters();
+            });
         }
 
         // The cached shadows of the output's bounds draw again. One region for the whole output: the list of published

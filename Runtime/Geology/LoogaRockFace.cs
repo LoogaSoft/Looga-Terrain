@@ -522,10 +522,10 @@ namespace LoogaSoft.Terrain.Geology
                 ChunkMilliseconds = (float)chunkTimer.Elapsed.TotalMilliseconds;
                 BuildMilliseconds = buildMilliseconds + ChunkMilliseconds;
 #if UNITY_EDITOR
-                WriteCache();
-                bool cached = !Application.isPlaying && _spline;
+                string meta = WriteCache();
+                bool cached = meta != null;
                 ApplyVirtualGeometry(cached ? GeneratedMeshCache.PathOf(this) : null,
-                    cached ? GeneratedMeshCache.Key(this, _spline) : null);
+                    cached ? CacheKey() : null, meta);
 #else
                 ApplyVirtualGeometry(null, null);
 #endif
@@ -542,18 +542,19 @@ namespace LoogaSoft.Terrain.Geology
         }
 
 #if UNITY_EDITOR
-        // Writes the meshes of the finished build. Meshes from other sources keep the face out of the cache.
-        private void WriteCache()
+        // Writes the meshes of the finished build and returns the meta text of the file. Meshes from other sources keep the
+        // face out of the cache. The result is then null.
+        private string WriteCache()
         {
             Dictionary<Mesh, RockFaceChunks.MeshRecord> records = RockFaceChunks.EndRecording();
-            if (Application.isPlaying || !_spline) return;
+            if (Application.isPlaying || !_spline) return null;
             var chunks = new List<GeneratedMeshCache.ChunkEntry>(_builtChunks.Count);
             foreach ((RockFaceChunks.Chunk chunk, bool collider, string terrain) in _builtChunks)
             {
                 var levels = new RockFaceChunks.MeshRecord[chunk.Levels.Length];
                 for (int level = 0; level < levels.Length; level++)
                 {
-                    if (!records.TryGetValue(chunk.Levels[level], out levels[level])) return;
+                    if (!records.TryGetValue(chunk.Levels[level], out levels[level])) return null;
                 }
                 chunks.Add(new GeneratedMeshCache.ChunkEntry
                 {
@@ -561,24 +562,29 @@ namespace LoogaSoft.Terrain.Geology
                 });
             }
             _builtChunks.Clear();
-            GeneratedMeshCache.Write(GeneratedMeshCache.PathOf(this), GeneratedMeshCache.Key(this, _spline),
-                JsonUtility.ToJson(CurrentState()), chunks);
+            string meta = JsonUtility.ToJson(CurrentState());
+            GeneratedMeshCache.Write(GeneratedMeshCache.PathOf(this), CacheKey(), meta, chunks);
+            return meta;
         }
+
+        private bool HasPath => _spline && _spline.Spline != null && _spline.Spline.Count >= 2;
+
+        private Hash128 CacheKey() => GeneratedMeshCache.Key(this, _spline, GetRegion());
 
         // Takes the meshes of an earlier editor session. Returns false when the face must build.
         private bool LoadFromCache()
         {
-            if (Application.isPlaying || !_spline || _spline.Spline == null) return false;
-            return LoadMeshes(GeneratedMeshCache.PathOf(this), GeneratedMeshCache.Key(this, _spline));
+            if (Application.isPlaying || !HasPath) return false;
+            return LoadMeshes(GeneratedMeshCache.PathOf(this), CacheKey());
         }
 
         bool IGeneratedMeshSource.GetCacheFile(out string path, out Hash128 key)
         {
             path = null;
             key = default;
-            if (!isActiveAndEnabled || !_spline || _spline.Spline == null) return false;
+            if (!isActiveAndEnabled || !HasPath) return false;
             path = GeneratedMeshCache.PathOf(this);
-            key = GeneratedMeshCache.Key(this, _spline);
+            key = CacheKey();
             return true;
         }
 
@@ -625,7 +631,7 @@ namespace LoogaSoft.Terrain.Geology
             if (chunks.Count > 0)
             {
                 CreateOutput(null, chunks, terrains);
-                ApplyVirtualGeometry(path, key);
+                ApplyVirtualGeometry(path, key, meta);
             }
 #if UNITY_EDITOR
             _builtChunks.Clear();
@@ -762,7 +768,7 @@ namespace LoogaSoft.Terrain.Geology
         {
 #if UNITY_EDITOR
             // The virtual geometry scene ends with the domain, so such a face loads again after the reload.
-            if (_staleAtReload || _virtual.Active) return false;
+            if (_staleAtReload || _virtual.ActiveOrBuilding) return false;
             var renderers = new ulong[_groundRenderers.Count];
             var terrains = new ulong[_groundRenderers.Count];
             for (int index = 0; index < _groundRenderers.Count; index++)
@@ -1290,13 +1296,13 @@ namespace LoogaSoft.Terrain.Geology
         }
 
         // The chunks move to virtual geometry when the lever is on. The rock face does not draw the terrain cover.
-        private void ApplyVirtualGeometry(string cachePath, Hash128? key)
+        private void ApplyVirtualGeometry(string cachePath, Hash128? key, string meta = null)
         {
-            _virtual.Apply(cachePath, key, false, _meshes);
-            if (!_virtual.Active) return;
-
-            _groundRenderers.RemoveAll(entry => !entry.Renderer);
-            PublishShadowCasters();
+            _virtual.Apply(cachePath, key, meta, false, _meshes, () =>
+            {
+                _groundRenderers.RemoveAll(entry => !entry.Renderer);
+                PublishShadowCasters();
+            });
         }
 
         // The virtual geometry lever changed: a face with rock loads or builds it again for the other path.

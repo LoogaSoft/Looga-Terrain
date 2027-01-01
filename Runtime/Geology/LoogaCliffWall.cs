@@ -311,7 +311,7 @@ namespace LoogaSoft.Terrain.Geology
                 if (!complete) QueueBuild();
                 if (_output != null && !Application.isPlaying && complete)
                 {
-                    _output.EndCacheRecording(GeneratedMeshCache.PathOf(this), GeneratedMeshCache.Key(this, _spline),
+                    _output.EndCacheRecording(GeneratedMeshCache.PathOf(this), WallKey(),
                         JsonUtility.ToJson(new CacheState { BuildArea = _buildArea }));
                 }
                 else
@@ -334,9 +334,9 @@ namespace LoogaSoft.Terrain.Geology
         private bool LoadFromCache()
         {
 #if UNITY_EDITOR
-            if (Application.isPlaying || !_spline || _spline.Spline == null) return false;
+            if (Application.isPlaying || !HasPath) return false;
             if (_style == CliffWallStyle.Kit) return LoadKit(GeneratedMeshCache.PathOf(this), KitKey());
-            return LoadMeshes(GeneratedMeshCache.PathOf(this), GeneratedMeshCache.Key(this, _spline));
+            return LoadMeshes(GeneratedMeshCache.PathOf(this), WallKey());
 #else
             return false;
 #endif
@@ -367,15 +367,17 @@ namespace LoogaSoft.Terrain.Geology
         }
 
 #if UNITY_EDITOR
+        private Hash128 WallKey() => GeneratedMeshCache.Key(this, _spline, BuildArea(SamplePoints(out _)));
+
         bool IGeneratedMeshSource.GetCacheFile(out string path, out Hash128 key)
         {
             path = null;
             key = default;
-            if (!isActiveAndEnabled || !_spline || _spline.Spline == null) return false;
+            if (!isActiveAndEnabled || !HasPath) return false;
             path = GeneratedMeshCache.PathOf(this);
             if (_style != CliffWallStyle.Kit)
             {
-                key = GeneratedMeshCache.Key(this, _spline);
+                key = WallKey();
             }
             else if (!GroundDiffers())
             {

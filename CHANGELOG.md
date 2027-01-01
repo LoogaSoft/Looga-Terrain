@@ -3068,6 +3068,13 @@
   results do not change.
 - Fixed: two shader warnings about uninitialized values in the ground shading, and compiler warnings in a player build for fields that
   only the editor reads. The result is the same.
+- Changed: in edit mode, the virtual geometry of generated rock builds on worker threads. The rock draws as meshes until it is ready, so a change does
+  not stop the editor for seconds.
+- Changed: all rock formations follow live changes of the ground below them, and build again only when that ground differs. Before, only the kit mode
+  did. They load their last rock at once after a script reload.
+- Changed: the cache files of rock faces, cliff walls and caves depend on the ground near them, not on whole terrain tiles.
+- Fixed: the first script reload after unsaved height changes stopped the editor for minutes, because all rock formations of the changed terrains
+  built two times.
 
 ## 0.1.0-preview.26 - 2026-10-14
 

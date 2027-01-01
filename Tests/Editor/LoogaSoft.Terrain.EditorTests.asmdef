@@ -14,7 +14,8 @@
     "LoogaSoft.Instancing.Universal",
     "LoogaSoft.Instancing.Editor",
     "Unity.Mathematics",
-    "Unity.Splines"
+    "Unity.Splines",
+    "LoogaSoft.VirtualGeometry.Runtime"
   ],
   "includePlatforms": [
     "Editor"

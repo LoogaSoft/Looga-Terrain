@@ -72,6 +72,16 @@ namespace LoogaSoft.Terrain.Geology
             return cachePath + ".vg";
         }
 
+        /// <summary>
+        /// The key of the ".vg" file of a cache file. It includes the meta text, because that text can hold the ground of the
+        /// meshes while the key of the cache file does not.
+        /// </summary>
+        public static Hash128 FileKey(Hash128 key, string meta)
+        {
+            key.Append(meta);
+            return key;
+        }
+
         /// <summary>True when the material has the resolve pass of virtual geometry.</summary>
         public static bool CanDraw(Material material)
         {
@@ -87,25 +97,30 @@ namespace LoogaSoft.Terrain.Geology
         /// <summary>Builds the entry of a readable chunk mesh. Submesh 0 (the rock) becomes the virtual geometry.</summary>
         public static Entry Build(Mesh rock)
         {
-            return new Entry
-            {
-                Data = VgMeshBuilder.Build(VgMeshSource.FromMesh(rock, 0), Settings),
-                CutAway = RockFaceChunks.HasCutAway(rock)
-            };
+            return Build(VgMeshSource.FromMesh(rock, 0), RockFaceChunks.HasCutAway(rock));
+        }
+
+        /// <summary>Builds the entry of the rock of a chunk. Any thread.</summary>
+        public static Entry Build(VgMeshSource rock, bool cutAway)
+        {
+            return new Entry { Data = VgMeshBuilder.Build(rock, Settings), CutAway = cutAway };
         }
 
         /// <summary>
         /// Reads the ".vg" file of a cache file. Returns null when there is no file, or when it does not belong to the
         /// cache file: another key, another chunk count or another format.
         /// </summary>
-        /// <param name="key">The key of the cache file, or null to take it from the cache file (a player).</param>
+        /// <param name="key">The <see cref="FileKey"/>, or null to take it from the cache file (a player).</param>
         public static Entry[] Read(string cachePath, Hash128? key, int chunkCount)
         {
-            string expected = key?.ToString();
-            if (expected == null && !GeneratedMeshCache.ReadHeader(cachePath, out expected, out _)) return null;
+            if (!key.HasValue)
+            {
+                if (!GeneratedMeshCache.ReadHeader(cachePath, out string stored, out string meta, out _)) return null;
+                key = FileKey(Hash128.Parse(stored), meta);
+            }
             try
             {
-                using BinaryReader reader = GeneratedMeshCache.OpenFile(FilePath(cachePath), Hash128.Parse(expected));
+                using BinaryReader reader = GeneratedMeshCache.OpenFile(FilePath(cachePath), key.Value);
                 if (reader == null || reader.ReadInt32() != FileVersion || reader.ReadInt32() != VgMeshData.FormatVersion ||
                     reader.ReadInt32() != chunkCount)
                 {
@@ -126,7 +141,7 @@ namespace LoogaSoft.Terrain.Geology
         }
 
 #if UNITY_EDITOR
-        /// <summary>Writes the ".vg" file of a cache file on a worker thread.</summary>
+        /// <summary>Writes the ".vg" file of a cache file on a worker thread. The key is the <see cref="FileKey"/>.</summary>
         public static void Write(string cachePath, Hash128 key, Entry[] entries)
         {
             GeneratedMeshCache.WriteFile(FilePath(cachePath), key, writer =>
@@ -149,9 +164,10 @@ namespace LoogaSoft.Terrain.Geology
         public static bool EnsureFile(string cachePath)
         {
             if (!CanBuild) return false;
-            if (!GeneratedMeshCache.ReadHeader(cachePath, out string stored, out int chunkCount)) return false;
+            if (!GeneratedMeshCache.ReadHeader(cachePath, out string stored, out string meta, out int chunkCount)) return false;
             Hash128 key = Hash128.Parse(stored);
-            if (Read(cachePath, key, chunkCount) != null) return true;
+            Hash128 fileKey = FileKey(key, meta);
+            if (Read(cachePath, fileKey, chunkCount) != null) return true;
 
             List<(RockFaceChunks.Chunk Chunk, bool Collider)> chunks;
             RockFaceChunks.KeepCpuCopies = true;
@@ -184,7 +200,7 @@ namespace LoogaSoft.Terrain.Geology
                     }
                 }
             }
-            Write(cachePath, key, entries);
+            Write(cachePath, fileKey, entries);
             return true;
         }
 #endif
