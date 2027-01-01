@@ -18,8 +18,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
     /// <summary>
     /// Ships one compact control map for each terrain in player builds (<see cref="LoogaPackedControls.EncodeCompact"/>).
     /// A terrain with packed storage (<see cref="LoogaTerrainSurfaceBinding.ControlMaps"/>) ships it instead of its two
-    /// stored maps. For a terrain whose binding packs its control maps
-    /// (<see cref="LoogaTerrainSurfaceBinding.PackControls"/>), the build also gives the terrain a copy of its terrain data
+    /// stored maps. For each other terrain with a Looga surface, the build also gives the terrain a copy of its terrain data
     /// with 16 x 16 control maps. The assets do not change.
     /// </summary>
     /// <remarks>
@@ -77,7 +76,6 @@ namespace LoogaSoft.Terrain.Surface.Editor
                         stored++;
                         continue;
                     }
-                    if (!world.PackControls) continue;
                     if (!tile.TryGetComponent(out UnityEngine.Terrain terrain)) continue;
 
                     TerrainData data = terrain.terrainData;

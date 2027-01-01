@@ -22,7 +22,7 @@ namespace LoogaSoft.Terrain
         private static GraphicsBuffer _fallbackTable;
         private static Texture2DArray _fallbackTexture;
         internal VirtualSurfaceCache.Tile Tile { get; private set; }
-        private static readonly Dictionary<(VirtualTextureSettings, int, int, int), VirtualSurfaceCache> _caches = new();
+        private static readonly Dictionary<(VirtualTextureSettings, int, int, int, bool), VirtualSurfaceCache> _caches = new();
         // Pixels and last render time of each camera that renders cached terrain. The pool is sized for the largest.
         private static readonly Dictionary<Camera, (long Pixels, float Time)> _cameraPixels = new();
         private static readonly List<Camera> _expiredCameras = new();
@@ -170,6 +170,8 @@ namespace LoogaSoft.Terrain
             }
             Material producer = PageProducer;
             if (_registrationFailed || _cache != null || !_renderer || !_renderer.IsReady || !_settings || !producer) return;
+            // An assigned producer, for example of MicroSplat, can have bright emission. Looga surfaces have none.
+            bool highRange = _pageProducer;
             VirtualSurfaceCache cache = null;
             try
             {
@@ -183,10 +185,10 @@ namespace LoogaSoft.Terrain
                 {
                     throw new InvalidOperationException("The surface and page producer schemas differ. Re-export and assign the matching pair.");
                 }
-                if (!_caches.TryGetValue((_settings, _settings.Revision, capacity, closeCapacity), out cache))
+                if (!_caches.TryGetValue((_settings, _settings.Revision, capacity, closeCapacity, highRange), out cache))
                 {
-                    cache = new VirtualSurfaceCache(_settings, capacity, closeCapacity);
-                    _caches.Add((_settings, _settings.Revision, capacity, closeCapacity), cache);
+                    cache = new VirtualSurfaceCache(_settings, capacity, closeCapacity, highRange);
+                    _caches.Add((_settings, _settings.Revision, capacity, closeCapacity, highRange), cache);
                 }
                 Tile = cache.Add(_renderer, producer);
                 _cache = cache;
@@ -196,7 +198,7 @@ namespace LoogaSoft.Terrain
             {
                 if (cache != null && cache.TileCount == 0)
                 {
-                    _caches.Remove((_settings, _settings.Revision, capacity, closeCapacity));
+                    _caches.Remove((_settings, _settings.Revision, capacity, closeCapacity, highRange));
                     cache.Dispose();
                 }
                 _registrationFailed = true;
@@ -212,7 +214,7 @@ namespace LoogaSoft.Terrain
             _cache.Remove(Tile);
             if (_cache.TileCount == 0)
             {
-                _caches.Remove((_cache.Settings, _cache.SettingsRevision, _cache.Capacity, _cache.CloseCapacity));
+                _caches.Remove((_cache.Settings, _cache.SettingsRevision, _cache.Capacity, _cache.CloseCapacity, _cache.HighRange));
                 _cache.Dispose();
             }
             _cache = null;

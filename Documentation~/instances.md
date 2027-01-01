@@ -589,7 +589,7 @@ An unassigned map returns white. No biome or wind interpretation is imposed on t
 
 ## Optional cached ground receivers
 
-Switch Share With Plants on below Virtual Texturing in the Looga Terrain component.
+Switch Virtual Texturing on in the Ground tab of the Looga Terrain component. It always shares the ground pages.
 The sixteen terrains nearest to the camera share their pages. They use one VirtualTextureSettings asset.
 The receiver borrows the existing three physical page atlases. It owns one concatenated page-address buffer, not another surface cache.
 Table revisions update only changed tile ranges. Invalid or missing pages fall back to direct ground sampling.

@@ -283,7 +283,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
                     changes.Clear();
                     Undo.IncrementCurrentGroup();
                     var serialized = new SerializedObject(settings);
-                    SerializedProperty field = serialized.FindProperty("_shareGroundWithPlants");
+                    SerializedProperty field = serialized.FindProperty("_previewPlantsInEditor");
                     field.boolValue = !field.boolValue;
                     serialized.ApplyModifiedProperties();
                     yield return Settle();
@@ -307,7 +307,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             child.transform.SetParent(_world.transform, false);
             child.AddComponent<LoogaSplineConnection>();
             var serialized = new SerializedObject(settings);
-            SerializedProperty field = serialized.FindProperty("_shareGroundWithPlants");
+            SerializedProperty field = serialized.FindProperty("_previewPlantsInEditor");
             SerializedProperty groups = serialized.FindProperty("_groups");
             bool before = field.boolValue;
             Transform root = new GameObject("Root").transform;

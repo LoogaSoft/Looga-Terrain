@@ -12,7 +12,6 @@ namespace LoogaSoft.Terrain
     {
         public LoogaTerrainSurface _surface;
         public float _restoreBasemapDistance = -1f;
-        public bool _packControls = true;
         public LoogaControlMaps _controlMaps;
     }
 }

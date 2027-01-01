@@ -40,6 +40,14 @@
 - Changed: Backlight Share of the color grades has the name Subsurface Grade.
 - Changed: the Overview tab has an Edit button on each feature. The column of virtual texturing in the terrain groups has the name VT. The VT
   and Plants columns are gray while their main switch is off.
+- Changed: Virtual Texturing in the Ground tab has only its switch and shows its state. The cache is always compressed and always shared with the
+  plants, and the page count follows the screen. `VirtualTextureSettings` keeps only the shaders, and the setup connects missing ones. Its other
+  values are fixed. Removed: `ConfigureOptimizations`, `ConfigurePoolScaling`, `ConfigureFeedbackPolicy`, `ConfigureSampling`, `ConfigureResidency`,
+  `ConfigureDirectShadingPages`, `ConfigureBandwidth` and `ConfigureFeedbackCompaction`. `SetShaders` and `Configure` replace them for tests.
+- Changed: the virtual texture stores the emission of Looga surfaces in 8 bits. Only a page producer, for example for MicroSplat, has high range.
+- Changed: a Looga surface always reads packed layer maps. Removed: `PackControls` and `ShareGroundWithPlants` of `LoogaTerrain`.
+- Changed: Steep Slopes has the name Triplanar Mapping, and Depth Near Camera has the name Parallax Occlusion Mapping. Both show only once.
+- Removed: `RegionMaskHash` of `LoogaGroundMaps`.
 - Fixed: a change of the far plant color did not reach the stored ground pages.
 - Changed: `LoogaTerrainSetupUtility` and `LoogaTerrainSetupExtension` replace the world setup classes. The ground cache assembly is part of the
   runtime assembly.

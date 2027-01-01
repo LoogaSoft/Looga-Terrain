@@ -30,7 +30,6 @@ namespace LoogaSoft.Terrain.Surface
         private readonly TerrainVirtualTexture _cache;
         private LoogaTerrainSurface _surface;
         private bool _useTerrainRenderer = true;
-        private bool _packControls = true;
 
         private UnityEngine.Terrain _terrain;
         private LoogaTerrainSurface _subscribedSurface;
@@ -164,24 +163,6 @@ namespace LoogaSoft.Terrain.Surface
             if (!StoreControls(this, writeFile)) return false;
             _controlsUnsaved = false;
             return true;
-        }
-        /// <summary>
-        /// Reads packed control maps (<see cref="LoogaPackedControls"/>) instead of the control maps. A player build
-        /// ships only the packed maps of such a terrain.
-        /// </summary>
-        public bool PackControls
-        {
-            get => _packControls;
-            set
-            {
-                if (_packControls == value) return;
-                _packControls = value;
-                if (!IsActive) return;
-
-                Apply();
-                // Cached pages hold the surface of the other read.
-                _cache.Invalidate();
-            }
         }
 
         /// <summary>Draws through the Looga TerrainRenderer of the terrain when it has one.</summary>
@@ -452,23 +433,13 @@ namespace LoogaSoft.Terrain.Surface
                 Texture2D control = _boundControls[index];
                 if (index < count ? !control : !ReferenceEquals(control, null)) return false;
             }
-            return !ReadsPacked || _packed != null && _packed.IsValid;
+            return _packed != null && _packed.IsValid;
         }
-
-        // Packed storage has no other source of the layers, so it reads the packed maps whatever PackControls is.
-        private bool ReadsPacked => _packControls || _tile.Data.ControlMaps || _tile.Data.ShippedControls;
 
         // Packs the control maps when they changed, or takes the shipped maps of a player build. A changed region packs
         // only that region. Returns true when the packed map objects changed.
         private bool RefreshPacked(Texture2D[] controls, RectInt? changedRegion)
         {
-            if (!ReadsPacked)
-            {
-                bool hadMaps = _packed != null && _packed.IsValid;
-                _packed?.Release();
-                _packedRevision = 0;
-                return hadMaps;
-            }
             _packed ??= new LoogaPackedControls();
             if (_tile.Data.ShippedControls) return _packed.UseCompact(_tile.Data.ShippedControls);
 

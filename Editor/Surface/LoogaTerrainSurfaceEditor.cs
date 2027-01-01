@@ -32,12 +32,20 @@ namespace LoogaSoft.Terrain.Surface.Editor
 
         public override void OnInspectorGUI()
         {
+            DrawProperties();
+        }
+
+        /// <summary>Draws all settings without the named ones. The inspector of Looga Terrain shows some on their own.</summary>
+        internal void DrawProperties(params string[] skipped)
+        {
             serializedObject.Update();
             SerializedProperty property = serializedObject.GetIterator();
             bool enterChildren = true;
             while (property.NextVisible(enterChildren))
             {
                 enterChildren = false;
+                if (System.Array.IndexOf(skipped, property.name) >= 0) continue;
+
                 switch (property.name)
                 {
                     case "m_Script":

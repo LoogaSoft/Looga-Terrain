@@ -6,6 +6,7 @@ using LoogaSoft.Instancing;
 using LoogaSoft.Terrain.Stamps;
 using LoogaSoft.Terrain.Stamps.Editor;
 using LoogaSoft.Terrain.Surface;
+using LoogaSoft.Terrain.Surface.Editor;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -73,12 +74,12 @@ namespace LoogaSoft.Terrain.Editor
                 new() { Tab = "Stamps", Title = "Stamps", Draw = DrawStamps,
                     Keywords = "live update rebuild add height texture objects clear spline path pads biome" },
                 new() { Tab = "Ground", Title = "Surface", Draw = DrawSurface,
-                    Keywords = "layers steep slopes depth near camera far detail pack controls" },
+                    Keywords = "layers triplanar mapping steep slopes parallax occlusion mapping depth far detail" },
                 new() { Tab = "Ground", Title = "Ground Tint", Toggle = "_useGroundTint",
                     Draw = () => DrawChildren(serializedObject.FindProperty("_groundTint")),
                     Keywords = "color map maps far plant canopy grass saturation scale" },
                 new() { Tab = "Ground", Title = "Virtual Texturing", Toggle = "_useVirtualTexture", Draw = DrawVirtualTexture,
-                    Keywords = "share with plants pages resident compress cache" },
+                    Keywords = "pages in use waiting memory cache" },
                 new() { Tab = "Plants", Title = "Plants", Toggle = "_renderPlants", Draw = DrawPlants,
                     Keywords = "vegetation trees grass preview shadow distance material profile overrides" },
                 new() { Tab = "Plants", Title = "Placed Objects", Draw = DrawPlacedObjects,
@@ -398,16 +399,19 @@ namespace LoogaSoft.Terrain.Editor
             SerializedProperty surface = serializedObject.FindProperty("_surface");
             Draw("_surface", "Surface", "The layers and the look of the ground.");
             DrawGroupSurfaces();
-            Draw("_packControls", "Pack Layer Maps", "Keep the 4 strongest layers of each point. It uses a quarter of the memory.");
             if (surface.objectReferenceValue is not LoogaTerrainSurface asset) return;
 
             SerializedObject serialized = GetSerialized(asset);
             serialized.Update();
-            DrawAssetFeature(serialized, "_triplanar", "Steep Slopes");
-            DrawAssetFeature(serialized, "_parallax", "Depth Near Camera");
+            DrawAssetFeature(serialized, "_triplanar", "Triplanar Mapping");
+            DrawAssetFeature(serialized, "_parallax", "Parallax Occlusion Mapping");
             DrawAssetFeature(serialized, "_farDetail", "Far Detail");
             serialized.ApplyModifiedProperties();
-            DrawFoldout("All Surface Settings", false, () => DrawAsset(asset));
+            DrawFoldout("All Surface Settings", false, () =>
+            {
+                // The features above have their own foldouts.
+                ((LoogaTerrainSurfaceEditor)GetEditor(asset)).DrawProperties("_triplanar", "_parallax", "_farDetail");
+            });
         }
 
         private void DrawGroupSurfaces()
@@ -443,25 +447,13 @@ namespace LoogaSoft.Terrain.Editor
 
         private void DrawVirtualTexture()
         {
-            Draw("_virtualTextureSettings", "Settings", "Worlds with the same asset share its values.");
-            Draw("_shareGroundWithPlants", "Share With Plants", "Plants and rocks take the ground color from the stored ground.");
-            if (!World.VirtualTextureSettings)
+            if (!World.VirtualTextureSettings || !World.VirtualTextureSettings.HasShaders)
             {
-                EditorGUILayout.HelpBox("Press Connect Scene in the Overview tab to make the settings.", MessageType.Info);
+                EditorGUILayout.HelpBox("Press Connect Scene in the Overview tab to connect the virtual texture.",
+                    MessageType.Info);
                 return;
             }
 
-            SerializedObject serialized = GetSerialized(World.VirtualTextureSettings);
-            serialized.Update();
-            LoogaGUILayout.PropertyField(serialized.FindProperty("_residentPages"));
-            LoogaGUILayout.PropertyField(serialized.FindProperty("_compressCache"));
-            serialized.ApplyModifiedProperties();
-            DrawFoldout("Virtual Texturing Advanced", false, () => DrawAsset(World.VirtualTextureSettings), "Advanced");
-            DrawFoldout("Virtual Texturing State", false, DrawVirtualTextureState, "State");
-        }
-
-        private void DrawVirtualTextureState()
-        {
             LoogaTerrainTile tile = LoogaTerrainTile.ActiveTiles
                 .FirstOrDefault(item => item.World == World && item.VirtualTexture.IsActive);
             if (!tile) return;
@@ -659,14 +651,14 @@ namespace LoogaSoft.Terrain.Editor
             LoogaGUILayout.PropertyField(serializedObject.FindProperty(path), new GUIContent(label, tooltip), true);
         }
 
-        private void DrawAsset(UnityEngine.Object asset)
+        private UnityEditor.Editor GetEditor(UnityEngine.Object asset)
         {
             if (!_editors.TryGetValue(asset, out UnityEditor.Editor editor) || !editor)
             {
                 editor = CreateEditor(asset);
                 _editors[asset] = editor;
             }
-            editor.OnInspectorGUI();
+            return editor;
         }
 
         private SerializedObject GetSerialized(UnityEngine.Object asset)

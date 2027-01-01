@@ -42,12 +42,9 @@ namespace LoogaSoft.Terrain
 
         [Header("Ground")]
         [SerializeField] private LoogaTerrainSurface _surface;
-        [Tooltip("Read the 4 strongest layers of each texel from packed maps. They use a quarter of the memory.")]
-        [SerializeField] private bool _packControls = true;
         [SerializeField] private bool _useVirtualTexture;
-        [SerializeField] private VirtualTextureSettings _virtualTextureSettings;
-        [Tooltip("Plants and rocks take the ground color from the stored ground pages.")]
-        [SerializeField] private bool _shareGroundWithPlants = true;
+        // The setup makes this asset. A player build needs its shaders.
+        [SerializeField, HideInInspector] private VirtualTextureSettings _virtualTextureSettings;
 
         [Header("Plants")]
         [SerializeField] private bool _renderPlants = true;
@@ -86,12 +83,6 @@ namespace LoogaSoft.Terrain
             set => _surface = value;
         }
 
-        public bool PackControls
-        {
-            get => _packControls;
-            set => _packControls = value;
-        }
-
         public bool UseVirtualTexture
         {
             get => _useVirtualTexture;
@@ -102,13 +93,6 @@ namespace LoogaSoft.Terrain
         {
             get => _virtualTextureSettings;
             set => _virtualTextureSettings = value;
-        }
-
-        /// <summary>True when plants and rocks take the ground color from the stored ground pages.</summary>
-        public bool ShareGroundWithPlants
-        {
-            get => _shareGroundWithPlants;
-            set => _shareGroundWithPlants = value;
         }
 
         public bool RenderPlants
@@ -176,7 +160,7 @@ namespace LoogaSoft.Terrain
             }
         }
 
-        /// <summary>The state of the ground pages that plants read, or null when they are not shared.</summary>
+        /// <summary>Gives the stored ground pages to plants and rocks, or null without virtual texturing.</summary>
         public TerrainGroundCache GroundCache => _groundCache;
 
         #region Built-in
@@ -334,7 +318,6 @@ namespace LoogaSoft.Terrain
             LoogaTerrainSurface surface = FindSurface(tile.transform);
             LoogaTerrainTileData data = tile.Data;
 
-            tile.Surface.PackControls = _packControls;
             tile.Surface.SetSurface(surface);
             tile.Surface.Enabled = surface;
 
@@ -371,7 +354,7 @@ namespace LoogaSoft.Terrain
 
         private void ApplyGroundCache()
         {
-            bool share = _renderTerrain && _useVirtualTexture && _shareGroundWithPlants;
+            bool share = _renderTerrain && _useVirtualTexture;
             if (share && _groundCache == null)
             {
                 _groundCache = new TerrainGroundCache();

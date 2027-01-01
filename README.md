@@ -184,33 +184,33 @@ Virtual texturing caches blended surface properties before lighting. Native Terr
 The cache stores albedo, smoothness, normals, occlusion, emission and metallic values.
 Lighting, holes and geometry still update through the normal renderer.
 
-1. Create an asset with **Create > Looga > Terrain > Virtual Texture Settings**.
-2. Assign the package's **Runtime/Shaders/VirtualTexturing/VirtualTextureFeedback.shader** to its Feedback Shader field.
-3. In the Ground tab of `LoogaTerrain`, switch **Virtual Texturing** on and assign the settings asset. **Connect Scene** makes an asset when
-   none is assigned.
-4. In the Overview tab, choose the groups of terrains that use it.
-5. For MicroSplat, follow the export steps below and assign the generated page producer to the `LoogaTerrainTile`.
-6. Open **State** in the Ground tab to see page use, memory, waiting pages and removed pages.
+1. In the Ground tab of `LoogaTerrain`, switch **Virtual Texturing** on.
+2. Press **Connect Scene** in the Overview tab. It makes the settings asset with the shaders. A player build needs this asset.
+3. In the Overview tab, choose the groups of terrains that use it (the VT column).
+4. For MicroSplat, follow the export steps below and assign the generated page producer to the `LoogaTerrainTile`.
+5. The Ground tab shows page use, memory, waiting pages and removed pages.
 
 Switch **Virtual Texturing** off for direct surface shading. Switch `LoogaTerrain` off for native terrain rendering.
 The feature is opt-in. The sample builder does not convert existing world terrain.
 
-The default settings use 16384 virtual texels per tile and 512 physical pages.
-Each page contains 128 by 128 texels and a four-texel border.
-Three uncompressed surface arrays use 180.625 MiB at 512 pages, or 45.15625 MiB at 128 pages.
-This physical allocation does not grow with terrain count. Each tile also needs an 87380-byte page table at the default virtual resolution.
+There are no other settings. The cache has 2048 physical pages at 2560 by 1440 pixels, and fewer pages for a smaller screen.
+Each page contains 128 by 128 texels and a four-texel border. Each terrain has 32768 virtual texels on a side.
+On Direct3D 12 with Linear color space, the pages are BC3 blocks and use about 108 MiB at 2048 pages.
+Other devices use at most 512 uncompressed pages at 2560 by 1440 pixels (about 145 MiB).
+A page producer, for example for MicroSplat, gets a third array with high dynamic range for its emission. Looga surfaces have no emission and use
+8 bits. A world with both kinds has two caches.
+This physical allocation does not grow with terrain count. Each tile also needs a page table of about 341 KiB.
 Feedback targets, source textures and geometry use additional memory. The inspector reports physical cache memory only.
 
 Reduced-resolution feedback identifies visible terrain pages. Asynchronous readback sends requests to a bounded CPU page scheduler.
 The scheduler fills coarse pages first and replaces pages outside current demand.
-The default fill limit is 16 pages per frame. Feedback runs every four frames at one-eighth resolution.
-Missing pages use a resident parent page or direct shading. Cache pressure can reduce surface detail.
-**Preserve Close Detail** uses direct shading when a pixel needs detail finer than the virtual texture resolution.
-At one kilometre per tile, the default virtual texel spacing is approximately 6.1 centimetres.
+The fill limit is 16 pages per frame. Feedback runs every four frames at one-quarter resolution.
+A pixel without its page, or with finer detail than the virtual texture, uses direct shading.
+When the visible pages do not fit, all reads move to coarser mips in small steps until they fit.
+At one kilometre per tile, the virtual texel spacing is approximately 3 centimetres.
 
-Feedback is requested after invalidation, a virtual page-cell crossing, a projection change, a 0.5-degree camera rotation, or 120 stationary frames. Configure these limits with `VirtualTextureSettings.ConfigureFeedbackPolicy`. This avoids repeated feedback readback for an unchanged view.
-
-Disable **Blend Mip Transitions** to sample one virtual level per pixel. Disable **High Dynamic Range Material Cache** to store the material/emission page in RGBA8 instead of RGBA16F. Both are quality choices and stay enabled by default. Validate banding, bright emission and moving-camera transitions before using the lower-bandwidth modes.
+Feedback is requested after invalidation, a virtual page-cell crossing, a projection change, a 0.5-degree camera rotation, or 120 stationary
+frames. This avoids repeated feedback readback for an unchanged view.
 
 ## Submission and quality controls
 
@@ -491,15 +491,12 @@ This remains a preview package. The checked profiles are suitable for controlled
 
 ## Cache compression and parallel feedback
 
-Virtual Texture Settings exposes Compress Cache, Compression Shader, and Parallel Feedback.
-Compression is opt-in. Assign Runtime/Shaders/VirtualTexturing/VirtualTextureCompression.compute when enabling it.
-ConfigureOptimizations sets the same options from code before cache registration.
-Parallel Feedback defaults to enabled. Disable it for serial comparisons.
+The cache is always compressed when the device supports it. Worker jobs decode the feedback.
+For tests, `VirtualTextureSettings.Configure` turns both off and sets a fixed page count. These values are not saved.
 
-The compressed path requires Direct3D 12 and Linear color space.
-Unsupported hardware or a missing encoder uses the uncompressed cache with a warning.
+The compressed path requires Direct3D 12 and Linear color space. Other hardware uses the uncompressed cache.
 Color and smoothness use BC3 SRGB. Signed normals and occlusion use BC3 UNorm with signed decoding during sampling.
-Emission and metallic retain their original RGBA16F storage. HDR emission is not clamped.
+Emission and metallic use BC3 for Looga surfaces. With a page producer they use RGBA16F, so HDR emission is not clamped.
 The encoder runs on the GPU and copies blocks into resident arrays before publishing each page.
 No compression readback or CPU block encoding is required.
 
@@ -555,10 +552,10 @@ Material alpha holes and unknown depth contracts cannot act as simplified occlud
 Do not add this tag to a shader with different displacement or clipping behavior.
 
 
-Assign VirtualTextureCompact.compute through VirtualTextureSettings.ConfigureFeedbackCompaction to compact requests before GPU readback.
+The setup assigns VirtualTextureCompact.compute, which compacts requests before GPU readback.
 A bounded GPU hash table counts duplicate leaf requests. Readback transfers the header and unique key/count pairs.
 Overflow, unsupported key ranges and readback failures retain the original pixel-feedback fallback.
-ConfigureFeedbackCompaction(null) restores the existing Burst or serial feedback path.
+Without this shader, `VirtualTextureSettings.SetShaders` leaves the Burst or serial feedback path.
 FeedbackBytes measures successful header and payload transfers. Driver overhead is excluded.
 
 MicroSplat virtual-surface exports skip redundant cache lookups while the direct close-range blend is zero.

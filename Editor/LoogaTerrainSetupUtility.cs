@@ -52,9 +52,9 @@ namespace LoogaSoft.Terrain.Editor
             HierarchySafeUndo.Change(world, "Set Up Looga Terrain", () =>
             {
                 AssignPackageAssets(world, context);
-                if (world.UseVirtualTexture && !world.VirtualTextureSettings)
+                if (world.UseVirtualTexture)
                 {
-                    world.VirtualTextureSettings = GetOrCreateVirtualTextureSettings(world.GeneratedAssetFolder, context);
+                    ConnectVirtualTexture(world, context);
                 }
                 AddMissingGroups(world, terrains);
                 moved = LoogaTerrainUpgrade.MoveFeatures(world, true);
@@ -218,29 +218,34 @@ namespace LoogaSoft.Terrain.Editor
             return material;
         }
 
-        private static VirtualTextureSettings GetOrCreateVirtualTextureSettings(string folder, LoogaTerrainSetupContext context)
+        // Makes the settings asset when the world has none. An asset of an older version can have no encoder.
+        private static void ConnectVirtualTexture(LoogaTerrain world, LoogaTerrainSetupContext context)
         {
-            string path = folder + "/Looga Terrain Virtual Texture Settings.asset";
-            var settings = AssetDatabase.LoadAssetAtPath<VirtualTextureSettings>(path);
-            if (settings) return settings;
+            VirtualTextureSettings settings = world.VirtualTextureSettings;
+            string path = world.GeneratedAssetFolder + "/Looga Terrain Virtual Texture Settings.asset";
+            if (!settings)
+            {
+                settings = AssetDatabase.LoadAssetAtPath<VirtualTextureSettings>(path);
+            }
+            if (!settings)
+            {
+                settings = ScriptableObject.CreateInstance<VirtualTextureSettings>();
+                CreateFolder(world.GeneratedAssetFolder);
+                AssetDatabase.CreateAsset(settings, path);
+            }
+            world.VirtualTextureSettings = settings;
+            if (settings.HasShaders) return;
 
             const string ShaderPath = PackagePath + "/Runtime/Shaders/VirtualTexturing/";
-            var feedback = AssetDatabase.LoadAssetAtPath<Shader>(ShaderPath + "VirtualTextureFeedback.shader");
-            if (!feedback)
-            {
-                context.AddError("The feedback shader of the virtual texture is unavailable.");
-                return null;
-            }
-            settings = ScriptableObject.CreateInstance<VirtualTextureSettings>();
-            settings.name = "Looga Terrain Virtual Texture Settings";
-            settings.Configure(feedback);
-            settings.ConfigureOptimizations(
-                AssetDatabase.LoadAssetAtPath<ComputeShader>(ShaderPath + "VirtualTextureCompression.compute"), true, true);
-            settings.ConfigureFeedbackCompaction(
+            settings.SetShaders(AssetDatabase.LoadAssetAtPath<Shader>(ShaderPath + "VirtualTextureFeedback.shader"),
+                AssetDatabase.LoadAssetAtPath<ComputeShader>(ShaderPath + "VirtualTextureCompression.compute"),
                 AssetDatabase.LoadAssetAtPath<ComputeShader>(ShaderPath + "VirtualTextureCompact.compute"));
-            CreateFolder(folder);
-            AssetDatabase.CreateAsset(settings, path);
-            return settings;
+            if (!settings.HasShaders)
+            {
+                context.AddError("The shaders of the virtual texture are unavailable.");
+            }
+            EditorUtility.SetDirty(settings);
+            AssetDatabase.SaveAssetIfDirty(settings);
         }
 
         private static void CreateFolder(string folder)

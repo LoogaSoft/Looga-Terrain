@@ -34,7 +34,6 @@ namespace LoogaSoft.Terrain.Surface
         [SerializeField, HideInInspector] private ulong _canopyHash;
         // True when the coverage and canopy maps leave out the procedural grass (since 2026-11-03).
         [SerializeField, HideInInspector] private bool _withoutProceduralGrass;
-        [SerializeField, HideInInspector] private ulong _regionMaskHash;
 
         // Not saved. After a change, the ground tint builds its slice array again.
         private int _version;
@@ -53,7 +52,6 @@ namespace LoogaSoft.Terrain.Surface
         /// True when the coverage and canopy maps leave out the procedural grass. The grass renderer adds it on the GPU.
         /// </summary>
         public bool WithoutProceduralGrass => _withoutProceduralGrass;
-        public ulong RegionMaskHash => _regionMaskHash;
         /// <summary>Changes when the color slices change.</summary>
         public int Version => _version;
 
@@ -101,12 +99,6 @@ namespace LoogaSoft.Terrain.Surface
         public void SetCoverageArea(Vector4 area)
         {
             _coverageArea = area;
-        }
-
-        /// <summary>Keeps the content hash of the saved covering region mask.</summary>
-        public void SetRegionMaskHash(ulong hash)
-        {
-            _regionMaskHash = hash;
         }
 
         #region Built-in

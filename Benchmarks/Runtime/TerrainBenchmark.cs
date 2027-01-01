@@ -475,9 +475,7 @@ namespace LoogaSoft.Terrain.Benchmarks
                     throw new ArgumentException("Virtual texture benchmark assets are missing.");
                 }
                 _virtualSettings = Instantiate(_virtualSettings);
-                _virtualSettings.Configure(_virtualSettings.FeedbackShader, _virtualSettings.VirtualResolution,
-                    ReadInteger(arguments, "-looga-vt-pages", _virtualSettings.ResidentPages),
-                    _virtualSettings.PageUpdatesPerFrame, _virtualSettings.FeedbackInterval);
+                _virtualSettings.Configure(_virtualSettings.VirtualResolution, ReadInteger(arguments, "-looga-vt-pages", 0));
             }
             _gridSize = ReadInteger(arguments, "-looga-grid", 2);
             _heightResolution = ReadInteger(arguments, "-looga-height", 1025);

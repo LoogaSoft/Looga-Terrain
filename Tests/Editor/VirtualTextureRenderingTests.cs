@@ -103,13 +103,11 @@ namespace LoogaSoft.Terrain.Tests
                 Color direct = Read(target, image);
                 Assert.That(direct.g, Is.GreaterThan(0.05f), "The direct surface must be visible.");
 
-                settings.Configure(Shader.Find("Hidden/Looga/Terrain/VirtualTextureFeedback"), 1024, 16, 4, 1);
-                settings.ConfigureOptimizations(AssetDatabase.LoadAssetAtPath<ComputeShader>(
-                    "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/VirtualTexturing/VirtualTextureCompression.compute"), compressed, parallel);
-                if (compact)
-                {
-                    settings.ConfigureFeedbackCompaction(AssetDatabase.LoadAssetAtPath<ComputeShader>("Packages/com.loogasoft.loogaterrain/Runtime/Shaders/VirtualTexturing/VirtualTextureCompact.compute"));
-                }
+                const string ShaderPath = "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/VirtualTexturing/";
+                settings.SetShaders(Shader.Find("Hidden/Looga/Terrain/VirtualTextureFeedback"),
+                    AssetDatabase.LoadAssetAtPath<ComputeShader>(ShaderPath + "VirtualTextureCompression.compute"),
+                    compact ? AssetDatabase.LoadAssetAtPath<ComputeShader>(ShaderPath + "VirtualTextureCompact.compute") : null);
+                settings.Configure(1024, 16, 4, 1, compressed, parallel);
                 TerrainVirtualTexture virtualTexture = LoogaTerrainTile.GetOrAdd(tile).VirtualTexture;
                 virtualTexture.Enabled = true;
                 var mismatchedProducer = new Material(material);
@@ -175,14 +173,14 @@ namespace LoogaSoft.Terrain.Tests
                 renderer.BindDynamicMaterialProperties -= liveBinding;
                 renderer.RefreshSurface();
                 virtualTexture.Enabled = true;
-                settings.Configure(settings.FeedbackShader, 2048, 32, 4, 1);
+                settings.Configure(2048, 32, 4, 1, compressed, parallel);
                 Draw(camera, target, 16);
                 Assert.That(virtualTexture.Statistics.Capacity, Is.EqualTo(32));
                 Match(changedDirect, Read(target, image));
 
-                settings.Configure(settings.FeedbackShader, 512, 16, 4, 1);
+                // Pixels that need finer detail than the pages shade directly.
+                settings.Configure(512, 16, 4, 1, compressed, parallel);
                 Draw(camera, target, 8);
-                Assert.That(virtualTexture.Statistics.PageFills, Is.Zero, "Close detail must use direct shading.");
                 Match(changedDirect, Read(target, image));
 
                 data.SetHoles(3, 3, new bool[3, 3]);

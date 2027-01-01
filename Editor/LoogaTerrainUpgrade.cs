@@ -308,11 +308,6 @@ namespace LoogaSoft.Terrain.Editor
         {
             LoogaTerrainSetupUtility.AssignPackageAssets(world, null);
             world.Surface = MostUsed(terrains.Where(item => item.Surface).Select(item => item.Surface._surface));
-            LegacySurfaceBinding surface = terrains.Select(item => item.Surface).FirstOrDefault(item => item);
-            if (surface)
-            {
-                world.PackControls = surface._packControls;
-            }
 
             LegacyTerrainRenderer renderer = terrains.Select(item => item.Renderer).FirstOrDefault(item => item);
             world.RenderTerrain = controller ? controller._renderTerrain : renderer;
@@ -324,7 +319,6 @@ namespace LoogaSoft.Terrain.Editor
             LegacyVirtualTexture cache = terrains.Select(item => item.Cache).FirstOrDefault(item => item && item.enabled);
             world.UseVirtualTexture = cache;
             world.VirtualTextureSettings = cache ? cache._settings : controller ? controller._virtualTextureSettings : null;
-            world.ShareGroundWithPlants = bindings.Any(item => item.enabled);
 
             LegacyVegetationProvider plants = terrains.Select(item => item.Plants).FirstOrDefault(item => item && item.enabled);
             world.RenderPlants = controller ? controller._renderVegetation : plants;

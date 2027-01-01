@@ -50,8 +50,8 @@ namespace LoogaSoft.Terrain.Tests
                 renderer.Configure(AssetDatabase.LoadAssetAtPath<ComputeShader>(
                     "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/TerrainSelection.compute"), material, 32);
                 Assert.IsTrue(renderer.IsReady, renderer.Diagnostic);
-                settings.Configure(Shader.Find("Hidden/Looga/Terrain/VirtualTextureFeedback"), 512, 32, 16, 1);
-                settings.ConfigureOptimizations(null, false, false);
+                settings.SetShaders(Shader.Find("Hidden/Looga/Terrain/VirtualTextureFeedback"), null, null);
+                settings.Configure(512, 32, 16, 1, false, false);
                 TerrainVirtualTexture source = LoogaTerrainTile.GetOrAdd(tile).VirtualTexture;
                 source.Enabled = true;
                 source.Configure(settings, producer);

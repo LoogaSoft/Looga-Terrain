@@ -180,6 +180,7 @@ namespace LoogaSoft.Terrain.Tests
             LoogaTerrainSetupUtility.Configure(world);
 
             Assert.That(world.VirtualTextureSettings, Is.Not.Null);
+            Assert.That(world.VirtualTextureSettings.HasShaders, Is.True);
             Assert.That(tile.VirtualTexture.Enabled, Is.True);
             Assert.That(world.GroundCache, Is.Not.Null);
 
@@ -187,6 +188,42 @@ namespace LoogaSoft.Terrain.Tests
             world.Apply();
             Assert.That(tile.VirtualTexture.Enabled, Is.False);
             Assert.That(world.GroundCache, Is.Null);
+        }
+
+        // A settings asset of an older version can have no encoder.
+        [Test]
+        public void SetupConnectsMissingVirtualTextureShaders()
+        {
+            LoogaTerrain world = CreateWorld();
+            world.UseVirtualTexture = true;
+            LoogaTerrainSetupUtility.Configure(world);
+            VirtualTextureSettings settings = world.VirtualTextureSettings;
+            settings.SetShaders(settings.FeedbackShader, null, null);
+            LoogaTerrainSetupUtility.Configure(world);
+
+            Assert.That(world.VirtualTextureSettings, Is.SameAs(settings));
+            Assert.That(settings.HasShaders, Is.True);
+        }
+
+        [Test]
+        public void VirtualTexturePagesFollowTheScreen()
+        {
+            var settings = ScriptableObject.CreateInstance<VirtualTextureSettings>();
+            try
+            {
+                // Without an encoder the cache is uncompressed and has fewer pages.
+                int full = VirtualTextureSettings.UncompressedPages;
+                Assert.That(settings.PagesForPixels(0), Is.EqualTo(full));
+                Assert.That(settings.PagesForPixels(VirtualTextureSettings.ReferencePixels), Is.EqualTo(full));
+                Assert.That(settings.PagesForPixels(VirtualTextureSettings.ReferencePixels / 4), Is.EqualTo(full / 2));
+                Assert.That(settings.PagesForPixels(VirtualTextureSettings.ReferencePixels * 100), Is.EqualTo(VirtualTextureSettings.MaxResidentPages));
+                settings.Configure(1024, 32);
+                Assert.That(settings.PagesForPixels(VirtualTextureSettings.ReferencePixels), Is.EqualTo(32));
+            }
+            finally
+            {
+                Object.DestroyImmediate(settings);
+            }
         }
 
         [Test]

@@ -173,6 +173,8 @@ namespace LoogaSoft.Terrain
         // Share of the capacity that secondary cameras can fill. It stays below the oversubscribed load, so a Scene
         // view alone never raises the bias of the game view.
         private const float SecondaryLoad = 0.9f;
+        /// <summary>True when the third array holds high dynamic range emission.</summary>
+        internal bool HighRange { get; }
         internal VirtualTextureStatistics Statistics
         {
             get
@@ -192,10 +194,11 @@ namespace LoogaSoft.Terrain
             }
         }
 
-        internal VirtualSurfaceCache(VirtualTextureSettings settings, int capacity, int closeCapacity)
+        internal VirtualSurfaceCache(VirtualTextureSettings settings, int capacity, int closeCapacity, bool highRange)
         {
             Settings = settings;
             CloseCapacity = closeCapacity;
+            HighRange = highRange;
             Capacity = Mathf.Clamp(capacity, 16, VirtualTextureSettings.MaxResidentPages);
             SettingsRevision = settings.Revision;
             if (!SystemInfo.supportsAsyncGPUReadback || SystemInfo.supportedRenderTargetCount < 3 || !settings.FeedbackShader)
@@ -209,26 +212,20 @@ namespace LoogaSoft.Terrain
             }
             _layout = new VirtualTextureLayout(settings.VirtualResolution / VirtualTextureSettings.PageSize);
             _pool = new VirtualPagePool(Capacity);
-            _info = new Vector4(settings.VirtualResolution, _layout.PagesPerAxis, _layout.LastMip, settings.PreserveCloseDetail ? 1 : 0);
-            _sampling = new Vector4(settings.MaxAnisotropy,
-                settings.CachedSlopeLimit >= 90f ? 0f : Mathf.Cos(settings.CachedSlopeLimit * Mathf.Deg2Rad),
-                settings.CachedFootprintRatio * settings.CachedFootprintRatio,
-                settings.MaxFallbackMips < 0 ? 255f : settings.MaxFallbackMips);
-            GraphicsFormat materialFormat = settings.HighDynamicRangeMaterialCache
+            _info = new Vector4(settings.VirtualResolution, _layout.PagesPerAxis, _layout.LastMip, 1f);
+            // Y and Z: no limit of the slope and of the footprint of a pixel that reads the cache.
+            _sampling = new Vector4(VirtualTextureSettings.MaxAnisotropy, 0f, 0f, VirtualTextureSettings.MaxFallbackMips);
+            GraphicsFormat materialFormat = highRange
                 ? GraphicsFormat.R16G16B16A16_SFloat
                 : GraphicsFormat.R8G8B8A8_UNorm;
             try
             {
-                if (settings.CompressCache && settings.CompressionShader && VirtualTextureCompression.IsSupported)
+                if (settings.CompressesPages)
                 {
                     // A low-precision material array holds 0 to 1 data, so it is compressed too.
                     _compression = new VirtualTextureCompression(settings.CompressionShader, Capacity,
-                        materialFormat, !settings.HighDynamicRangeMaterialCache,
+                        materialFormat, !highRange,
                         Mathf.Min(settings.PageUpdatesPerFrame, MaxFillBatch));
-                }
-                else if (settings.CompressCache)
-                {
-                    Debug.LogWarning("Looga Terrain: BC3 encoder or device support is unavailable. Using uncompressed cache.");
                 }
                 if (_compression == null)
                 {
@@ -240,13 +237,13 @@ namespace LoogaSoft.Terrain
                     _physical[2] = CreatePhysical(materialFormat, "Looga VT emission and metallic");
                 }
                 _feedbackMaterial = new Material(settings.FeedbackShader) { hideFlags = HideFlags.HideAndDontSave };
-                if (_compression != null && _compression.CompressesMaterial && settings.PreserveCloseDetail &&
+                if (_compression != null && _compression.CompressesMaterial &&
                     _layout.EntryCount >= CloseGroundPages.FeedbackValues && closeCapacity > 0)
                 {
                     _close = new CloseGroundPages(settings.CompressionShader, _layout.PagesPerAxis, closeCapacity);
                 }
                 _statistics.Capacity = Capacity;
-                int materialBytes = settings.HighDynamicRangeMaterialCache ? 8 : 4;
+                int materialBytes = highRange ? 8 : 4;
                 _statistics.CacheBytes = _compression != null
                     ? _compression.CacheBytes + (_physical[2] ? 136L * 136 * Capacity * materialBytes : 0)
                     : 136L * 136 * Capacity * (12 + materialBytes);
@@ -418,7 +415,7 @@ namespace LoogaSoft.Terrain
             properties.SetInt("_LoogaVTEnabled", 1);
             properties.SetBuffer("_LoogaVTTable", tile.Table);
             properties.SetInt("_LoogaVTCompressed", _compression != null ? 1 : 0);
-            properties.SetInt("_LoogaVTBlendMips", Settings.BlendMipTransitions ? 1 : 0);
+            properties.SetInt("_LoogaVTBlendMips", 1);
             properties.SetTexture("_LoogaVTAlbedo", _compression != null ? _compression.Texture(0) : _physical[0]);
             properties.SetTexture("_LoogaVTNormal", _compression != null ? _compression.Texture(1) : _physical[1]);
             properties.SetTexture("_LoogaVTEmission", MaterialTexture);
@@ -547,8 +544,8 @@ namespace LoogaSoft.Terrain
                 _feedback[old].Dispose();
                 _feedback.Remove(old);
             }
-            int width = Mathf.Max(1, camera.pixelWidth / Settings.FeedbackDownsample);
-            int height = Mathf.Max(1, camera.pixelHeight / Settings.FeedbackDownsample);
+            int width = Mathf.Max(1, camera.pixelWidth / VirtualTextureSettings.FeedbackDownsample);
+            int height = Mathf.Max(1, camera.pixelHeight / VirtualTextureSettings.FeedbackDownsample);
             if (_feedback.TryGetValue(camera, out Feedback feedback) && (feedback.Color.width != width || feedback.Color.height != height))
             {
                 if (feedback.Pending) return;
@@ -596,9 +593,9 @@ namespace LoogaSoft.Terrain
             bool viewChanged = !feedback.HasView || feedback.Revision != _feedbackRevision ||
                 feedback.PageCell != pageCell || feedback.Orthographic != camera.orthographic ||
                 Mathf.Abs(feedback.Projection - projection) > 0.01f ||
-                Quaternion.Angle(feedback.Rotation, camera.transform.rotation) >= Settings.FeedbackRotationDegrees;
+                Quaternion.Angle(feedback.Rotation, camera.transform.rotation) >= VirtualTextureSettings.FeedbackRotationDegrees;
             if (!viewChanged && feedback.SettleRounds <= 0
-                && _frame - feedback.LastFrame < Settings.StationaryFeedbackInterval) return;
+                && _frame - feedback.LastFrame < VirtualTextureSettings.StationaryFeedbackInterval) return;
             feedback.SettleRounds = viewChanged ? FeedbackRounds : feedback.SettleRounds - 1;
             if (viewChanged)
             {
@@ -629,7 +626,7 @@ namespace LoogaSoft.Terrain
             _commands.SetGlobalVector("_LoogaVTCameraRight", view.right);
             _commands.SetGlobalVector("_LoogaVTCameraUp", view.up);
             _commands.SetGlobalVector("_LoogaVTCameraForward", view.forward);
-            _commands.SetGlobalFloat("_LoogaVTDirectPageTexel", Settings.DirectShadingPageTexel);
+            _commands.SetGlobalFloat("_LoogaVTDirectPageTexel", VirtualTextureSettings.DirectShadingPageTexel);
             // The depth of this view: ground behind plants and rocks needs no close pages.
             bool hidden = InstanceOcclusion.TryGetNewest(camera, out InstanceOcclusion.Snapshot depth);
             _commands.SetGlobalTexture("_LoogaVTViewDepth", hidden ? depth.Texture : Texture2D.blackTexture);
@@ -818,8 +815,8 @@ namespace LoogaSoft.Terrain
         // pages stay requested for one pass over the grid, so every screen pixel of a 1/2 or 1/4 feedback requests its
         // page. Page edges inside a feedback pixel otherwise kept their pages unrequested, and those pixels showed a
         // coarser page.
-        private int FeedbackGrid => Mathf.Clamp(Settings.FeedbackDownsample, 1, 4);
-        private int FeedbackRounds => FeedbackGrid * FeedbackGrid;
+        private const int FeedbackGrid = VirtualTextureSettings.FeedbackDownsample;
+        private const int FeedbackRounds = FeedbackGrid * FeedbackGrid;
         // Rounds kept after a view change: the first rounds of the grid order spread over the feedback pixel.
         private int MovingRounds => Mathf.Min(4, FeedbackRounds);
         private static readonly int[] Bayer2 = { 0, 2, 3, 1 };
@@ -837,7 +834,7 @@ namespace LoogaSoft.Terrain
         // A camera without feedback for two stationary intervals no longer renders, so its pages are not kept.
         private bool IsActive(Feedback feedback)
         {
-            return _frame - feedback.LastFrame <= Settings.StationaryFeedbackInterval * 2;
+            return _frame - feedback.LastFrame <= VirtualTextureSettings.StationaryFeedbackInterval * 2;
         }
 
         // Adds one leaf page and its coarser pages. Each distinct page expands once, not once per feedback pixel.
@@ -864,26 +861,22 @@ namespace LoogaSoft.Terrain
         // The secondary cameras fill the room that is left, so only the pages of the primary cameras set the load.
         private void UpdateResidencyBias(int primaryPages)
         {
-            float bias = 0f;
-            if (Settings.ResidencyMipBias)
+            // The load includes the history of each camera. Until the rounds from before the last change (and the readback
+            // in flight) leave the history, the load still shows the old bias, and the bias would step again on each
+            // readback.
+            foreach (Feedback feedback in _feedback.Values)
             {
-                // The load includes the history of each camera. Until the rounds from before the last change (and the
-                // readback in flight) leave the history, the load still shows the old bias, and the bias would step
-                // again on each readback.
-                foreach (Feedback feedback in _feedback.Values)
-                {
-                    if (IsActive(feedback) && feedback.Round - feedback.BiasRound <= feedback.Leaves.Length) return;
-                }
-                float load = primaryPages / (float)Capacity;
-                bias = ResidencyBias;
-                if (load > OversubscribedLoad)
-                {
-                    bias = Mathf.Min(bias + ResidencyBiasStep, MaxResidencyBias);
-                }
-                else if (load < RelaxedLoad)
-                {
-                    bias = Mathf.Max(bias - ResidencyBiasStep, 0f);
-                }
+                if (IsActive(feedback) && feedback.Round - feedback.BiasRound <= feedback.Leaves.Length) return;
+            }
+            float load = primaryPages / (float)Capacity;
+            float bias = ResidencyBias;
+            if (load > OversubscribedLoad)
+            {
+                bias = Mathf.Min(bias + ResidencyBiasStep, MaxResidencyBias);
+            }
+            else if (load < RelaxedLoad)
+            {
+                bias = Mathf.Max(bias - ResidencyBiasStep, 0f);
             }
             if (Mathf.Approximately(bias, ResidencyBias)) return;
             ResidencyBias = bias;
