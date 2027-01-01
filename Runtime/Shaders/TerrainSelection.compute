@@ -58,6 +58,8 @@ uint2 _BuildExtent;
 uint _NodeCount;
 uint _HeightResolution;
 uint _FixedEdges;
+// Real bumps near the camera (TerrainGroundRelief.cs): x distance of the smallest patches (0 = off), y height in meters.
+float4 _ReliefSelect;
 
 uint NodeIndex(uint2 origin, uint size)
 {
@@ -189,6 +191,15 @@ bool CameraSplits(TileParameters tile, uint nodeOffset, uint2 origin, uint size)
     return metric * _CameraSettings.x > threshold * distanceToPatch;
 }
 
+// The ground with real bumps needs the smallest patches, because its triangles split a limited number of times.
+bool NeedsReliefPatch(TileParameters tile, uint nodeOffset, uint2 origin, uint size)
+{
+    if (_ReliefSelect.x <= 0) return false;
+    float3 minimum, maximum;
+    PatchBounds(tile, nodeOffset, origin, size, minimum, maximum);
+    return distance(clamp(_CameraPosition.xyz, minimum, maximum), _CameraPosition.xyz) < _ReliefSelect.x;
+}
+
 bool ShouldSplit(TileParameters tile, uint nodeOffset, uint2 origin, uint size)
 {
     bool split = false;
@@ -199,7 +210,10 @@ bool ShouldSplit(TileParameters tile, uint nodeOffset, uint2 origin, uint size)
             || ((_FixedEdges & 4) != 0 && origin.y == 0)
             || ((_FixedEdges & 8) != 0 && origin.y + size == _PatchCount);
         split = true;
-        if (!fixedBoundary) split = CameraSplits(tile, nodeOffset, origin, size);
+        if (!fixedBoundary)
+        {
+            split = CameraSplits(tile, nodeOffset, origin, size) || NeedsReliefPatch(tile, nodeOffset, origin, size);
+        }
     }
     return split;
 }
@@ -214,8 +228,8 @@ void StitchedBounds(TileParameters tile, uint nodeOffset, uint2 origin, uint siz
     uint2 boundOrigin = origin / boundSize * boundSize;
     float4 bound = asfloat(LoadNode(nodeOffset + NodeIndex(boundOrigin, boundSize)));
     minimum.xz = tile.origin.xz + (float2)boundOrigin / _PatchCount * tile.size.xz;
-    minimum.y = tile.origin.y + bound.x * tile.size.y - 0.01;
-    maximum.y = tile.origin.y + bound.y * tile.size.y + 0.01;
+    minimum.y = tile.origin.y + bound.x * tile.size.y - 0.01 - _ReliefSelect.y;
+    maximum.y = tile.origin.y + bound.y * tile.size.y + 0.01 + _ReliefSelect.y;
 }
 
 bool IsVisible(TileParameters tile, uint nodeOffset, uint2 origin, uint size)

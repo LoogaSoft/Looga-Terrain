@@ -178,6 +178,7 @@ namespace LoogaSoft.Terrain
                 _compute.SetInt(PatchCountId, _patchCount);
                 _compute.SetInt(NodeCountId, _nodeCount);
                 _compute.SetInt(FixedEdgesId, 0);
+                TerrainGroundRelief.BindSelection(_compute, _camera);
                 _compute.SetInt("_BatchTileCount", _members.Count);
                 _compute.SetInt("_BatchIndexCount", _indexCount);
                 _compute.SetBuffer(_copyKernel, "_BatchNodeData", _nodes);

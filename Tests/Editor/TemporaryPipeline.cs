@@ -24,6 +24,11 @@ namespace LoogaSoft.Terrain.Tests
             GraphicsSettings.defaultRenderPipeline = QualitySettings.renderPipeline = _pipeline;
         }
 
+        internal void UseDeferred()
+        {
+            _renderer.renderingMode = RenderingMode.Deferred;
+        }
+
         public void Dispose()
         {
             GraphicsSettings.defaultRenderPipeline = _default;

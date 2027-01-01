@@ -326,6 +326,19 @@ float3 LoogaWeightNormal(float3 normalWS, float3 positionDx, float3 positionDy)
     return SafeNormalize(lerp(normalWS, faceNormal, blend));
 }
 
+// How much real bumps replace the parallax at a position: 1 near the camera, 0 past the fade distance.
+float LoogaReliefFade(float3 positionWS)
+{
+    return _LoogaRelief.x > 0.0
+        ? 1.0 - smoothstep(_LoogaRelief.y, _LoogaRelief.z, distance(positionWS, GetCameraPositionWS())) : 0.0;
+}
+
+// 1 for a layer with real bumps.
+float LoogaReliefLayer(int layer)
+{
+    return _LoogaRelief.w < 0.0 || layer == (int)_LoogaRelief.w ? 1.0 : 0.0;
+}
+
 half3 LoogaTriplanarWeights(float3 normal)
 {
     float3 weights = pow(abs(normal), _LoogaTriplanar.y);
@@ -348,7 +361,9 @@ LoogaTriplanar PrepareLoogaTriplanar(float3 positionWS, float3 positionDx, float
     triplanar.positionDx = positionDx * footprintScale;
     triplanar.positionDy = positionDy * footprintScale;
     #if defined(LOOGA_SURFACE_TRIPLANAR)
-        float3 weightNormal = LoogaWeightNormal(normalWS, positionDx, positionDy);
+        // The faces of real bumps are small details of the layer. They must not turn to the side projections.
+        float3 weightNormal = LoogaReliefFade(positionWS) > 0.0 ? normalWS
+            : LoogaWeightNormal(normalWS, positionDx, positionDy);
         triplanar.weights = LoogaTriplanarWeights(weightNormal);
         triplanar.signX = weightNormal.x < 0 ? -1.0 : 1.0;
         triplanar.signZ = weightNormal.z < 0 ? -1.0 : 1.0;
@@ -1641,7 +1656,8 @@ float2 LoogaParallaxOffset(LoogaTriplanar triplanar, LoogaLayerSelection selecti
     float cameraDistance = distance(triplanar.positionWS, GetCameraPositionWS());
     float depth = _LoogaParallax.x * triplanar.weights.y * LoadLoogaLayer(layer, LOOGA_LAYER_ROW_HEIGHT).w
         * (1.0 - smoothstep(_LoogaParallax.y, _LoogaParallax.z, cameraDistance))
-        * saturate((selection.weights.x - selection.weights.y) * 4.0);
+        * saturate((selection.weights.x - selection.weights.y) * 4.0)
+        * (1.0 - LoogaReliefFade(triplanar.positionWS) * LoogaReliefLayer(layer));
     float2 offset = 0;
     UNITY_BRANCH
     if (depth > 0.0005)

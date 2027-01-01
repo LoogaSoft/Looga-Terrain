@@ -3115,6 +3115,8 @@
 - Changed: the cache files of rock faces, cliff walls and caves depend on the ground near them, not on whole terrain tiles.
 - Fixed: the first script reload after unsaved height changes stopped the editor for minutes, because all rock formations of the changed terrains
   built two times.
+- Added (test, off by default): `TerrainGroundRelief` gives the ground near the camera real bumps from the texture heights in place of the parallax.
+  It works only in the editor. Plants, objects, physics and shadow maps keep the flat ground.
 
 ## 0.1.0-preview.26 - 2026-10-14
 

@@ -92,6 +92,10 @@ CBUFFER_START(UnityPerMaterial)
     float _LoogaControlCount;        // Per tile: number of bound control maps
 CBUFFER_END
 
+// Global: the real bumps near the camera (TerrainGroundRelief.cs). x height in meters (0 = off), y fade start, z fade end
+// distance, w the only layer with bumps (-1 = all).
+float4 _LoogaRelief;
+
 TEXTURE2D_ARRAY(_LoogaAlbedoArray);
 SAMPLER(sampler_LoogaAlbedoArray);
 TEXTURE2D_ARRAY(_LoogaNormalArray);

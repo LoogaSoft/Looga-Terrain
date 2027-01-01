@@ -276,6 +276,7 @@ namespace LoogaSoft.Terrain
                 _cameraParameters = null;
                 TerrainVirtualTexture.ReleaseFallback();
                 TerrainGroundShading.Release();
+                TerrainGroundRelief.Release();
             }
             TerrainCallbacks.heightmapChanged -= OnHeightmapChanged;
 #if UNITY_EDITOR
@@ -626,6 +627,7 @@ namespace LoogaSoft.Terrain
             SubmissionMarker.Begin();
             try
             {
+                TerrainGroundRelief.Begin(camera);
                 ApplySharedPatchCount();
                 Prepared.Clear();
                 TileLookup.Clear();
@@ -957,7 +959,7 @@ namespace LoogaSoft.Terrain
                 if (buffers.SurfacesBatched || (FrustumCulling && ClassifyBounds(_bounds) < 0)) return;
                 TerrainGroundShading.AddTile(groundShading, camera, _bounds, _material, buffers.VisibleProperties);
                 // Shadows come from the shadow BatchRendererGroup, so the surface draw casts none.
-                var parameters = new RenderParams(_material)
+                var parameters = new RenderParams(TerrainGroundRelief.MaterialFor(camera, _bounds, _material))
                 {
                     camera = camera, layer = Layer, worldBounds = _bounds,
                     matProps = buffers.VisibleProperties, shadowCastingMode = ShadowCastingMode.Off,
