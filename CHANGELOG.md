@@ -56,6 +56,12 @@
   has its own switch, and a mode shows only its own values.
 - Added: the Layers tab of Looga Terrain, also in the inspector of a surface. It shows one layer at a time with a preview, arrows to the previous and
   next layer, and all its settings. It replaces the layer list: buttons add, remove and move a layer. A layer that the terrains use keeps its number.
+- Changed: the array builder always makes a missing height and occlusion from the normal map, as MicroSplat does, and always compresses with normal
+  quality. Removed: `GenerateMissingFromNormal`, `Compression` and the last parameter of `SetArrayBuild`.
+- Removed: Soil Luminance of the ground cover. The builder measures it for each layer.
+- Changed: ten values of a terrain surface are not in the inspector. Saved values stay, and scripts can set them: World UV Offset, Variance Gain
+  Limit, Face Normal Angle, Shadow Steps of the parallax, Saturation Luminance, Slope Range of the world color, Far Coverage Mip, Max Grazing, Rim
+  Range and Foot Range.
 - Changed: a terrain surface finds its three shaders by itself. The inspector does not show them or the texture arrays.
 - Removed: the reference camera of the Screen Footprint fade. It is always 60 degrees and 1440 pixels, the old default values.
 - Removed: `RegionMaskHash` of `LoogaGroundMaps`.

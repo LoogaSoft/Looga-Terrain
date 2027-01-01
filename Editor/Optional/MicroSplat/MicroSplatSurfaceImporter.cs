@@ -71,9 +71,8 @@ namespace LoogaSoft.Terrain.Integrations.Editor
             surface.SetLayers(ReadLayers(config, properties, keywords));
             ReadMapping(source, template, keywords, surface);
             ReadBlending(template, keywords, surface);
-            // MicroSplat makes missing heights and occlusion from the normal map. Keep that, so the built arrays match.
             var settings = TextureArrayConfigEditor.GetSettingsGroup(config, EditorUserBuildSettings.activeBuildTarget);
-            surface.SetArrayBuild((int)settings.diffuseSettings.textureSize, surface.ArrayAnisoLevel, true);
+            surface.SetArrayBuild((int)settings.diffuseSettings.textureSize, surface.ArrayAnisoLevel);
             surface.SetStochastic(keywords.IsKeywordEnabled("_STOCHASTIC"), ReadFloat(template, "_StochasticScale", 1f),
                 ReadFloat(template, "_StochasticContrast", 0.2f));
             surface.SetSaturationLuminance(keywords.IsKeywordEnabled("_PERTEXSATURATION")

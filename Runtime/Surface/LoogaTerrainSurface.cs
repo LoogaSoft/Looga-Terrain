@@ -43,14 +43,6 @@ namespace LoogaSoft.Terrain.Surface
             Quality = 1
         }
 
-        /// <summary>Encoder effort for BC7 arrays. The BC5 and DXT5 arrays do not use it.</summary>
-        public enum CompressionQuality
-        {
-            Fast = 0,
-            Normal = 1,
-            Best = 2
-        }
-
         /// <summary>Color channel of a source texture.</summary>
         public enum TextureChannel
         {
@@ -106,11 +98,9 @@ namespace LoogaSoft.Terrain.Surface
             [Tooltip("Slope range in degrees over which the side projections fade in.")]
             [Range(1f, 45f)]
             [SerializeField] private float _slopeRange = 10f;
-            [Tooltip("Where the triangle normal differs from the smooth terrain normal by more than this angle in " +
-                     "degrees, the projection weights use the triangle normal. This keeps the projection edge on sharp " +
-                     "slope changes. 0 = off.")]
-            [Range(0f, 45f)]
-            [SerializeField] private float _faceNormalAngle;
+            // Only scripts set this. Where the triangle normal differs from the smooth terrain normal by more than this angle in
+            // degrees, the projection weights use the triangle normal. This keeps the projection edge on sharp slope changes. 0 = off.
+            [SerializeField, HideInInspector] private float _faceNormalAngle;
 
             public bool Enabled { get => _enabled; set => _enabled = value; }
             public TriplanarMode Mode { get => _mode; set => _mode = value; }
@@ -145,9 +135,8 @@ namespace LoogaSoft.Terrain.Surface
             [Tooltip("Strength of the shadow that the texture relief casts on itself in the main light. 0 turns it off.")]
             [Range(0f, 1f)]
             [SerializeField] private float _shadowStrength = 1f;
-            [Tooltip("Height steps of the shadow ray toward the main light.")]
-            [Range(2, 16)]
-            [SerializeField] private int _shadowSteps = 6;
+            // Only scripts set this. Height steps of the shadow ray toward the main light.
+            [SerializeField, HideInInspector] private int _shadowSteps = 6;
             [Tooltip("Rise of the relief above the shadow ray, as a fraction of the depth, that gives a full shadow. " +
                 "A larger value gives softer shadows.")]
             [Range(0.01f, 1f)]
@@ -294,9 +283,9 @@ namespace LoogaSoft.Terrain.Surface
             [Tooltip("Loss of the far ground cover on convex rims. 0 = none.")]
             [Range(0f, 1f)]
             [SerializeField] private float _rimCoverLoss;
-            [Tooltip("Rise above the surroundings where the effect starts and where it is full, as a share of 2 m over " +
-                     "4 m and of 8 m over 20 m. The larger of the two counts.")]
-            [SerializeField] private Vector2 _rimRange = new(0.1f, 0.5f);
+            // Only scripts set this. Rise above the surroundings where the effect starts and where it is full, as a share of 2 m
+            // over 4 m and of 8 m over 20 m. The larger of the two counts.
+            [SerializeField, HideInInspector] private Vector2 _rimRange = new(0.1f, 0.5f);
 
             [Header("Foot Deposition")]
             [Tooltip("Share of the deposit colour on concave feet. 0 = none.")]
@@ -304,9 +293,8 @@ namespace LoogaSoft.Terrain.Surface
             [SerializeField] private float _footStrength;
             [Tooltip("Colour of the fine deposits.")]
             [SerializeField] private Color _footColor = new(0.32f, 0.27f, 0.21f);
-            [Tooltip("Depth below the surroundings where the effect starts and where it is full, as a share of 2 m over " +
-                     "4 m and of 8 m over 20 m. The larger of the two counts.")]
-            [SerializeField] private Vector2 _footRange = new(0.1f, 0.5f);
+            // Only scripts set this. Depth below the surroundings, measured as the rim range.
+            [SerializeField, HideInInspector] private Vector2 _footRange = new(0.1f, 0.5f);
             [Tooltip("Slope in degrees above which rim wear and foot deposition fade out. A wall shows both signs of " +
                      "the relative height over its height, so they end on steep ground.")]
             [Range(10f, 90f)]
@@ -375,9 +363,8 @@ namespace LoogaSoft.Terrain.Surface
             [Tooltip("Above this slope in degrees the tint fades out, so cliffs keep their own colour. 90 = no limit.")]
             [Range(0f, 90f)]
             [SerializeField] private float _maxSlope = 90f;
-            [Tooltip("Slope range in degrees over which the tint fades out above the maximum slope.")]
-            [Range(1f, 45f)]
-            [SerializeField] private float _slopeRange = 10f;
+            // Only scripts set this. Slope range in degrees over which the tint fades out above the maximum slope.
+            [SerializeField, HideInInspector] private float _slopeRange = 10f;
 
             public WorldColorBlend Blend { get => _blend; set => _blend = value; }
             public float NearStrength { get => _nearStrength; set => _nearStrength = Mathf.Clamp01(value); }
@@ -408,10 +395,9 @@ namespace LoogaSoft.Terrain.Surface
             [Tooltip("Camera distance in meters where the ground shows only the canopy colour. Keep it before the " +
                      "foliage fade end, so the ground seen through thin foliage already matches.")]
             [SerializeField] private float _canopyEnd = 130f;
-            [Tooltip("Coverage mip level at the canopy end distance. A coarser mip softens the plant edges that the " +
-                     "foliage no longer hides at distance.")]
-            [Range(0f, 6f)]
-            [SerializeField] private float _farCoverageMip = 2.5f;
+            // Only scripts set this. Coverage mip level at the canopy end distance. A coarser mip softens the plant edges that the
+            // foliage no longer hides at distance.
+            [SerializeField, HideInInspector] private float _farCoverageMip = 2.5f;
 
             [Header("Under Canopy")]
             [Tooltip("Ground brightness under the plants near the camera. Lower values give darker ground.")]
@@ -454,10 +440,6 @@ namespace LoogaSoft.Terrain.Surface
             [SerializeField] private float _canopyDetailNormal = 1f;
 
             [Header("Soil")]
-            [Tooltip("Mean linear luminance of the ground albedo under the plants. The ground luminance relative to " +
-                     "this value keeps the soil pattern visible in the canopy colour.")]
-            [Min(0.001f)]
-            [SerializeField] private float _soilLuminance = 0.2f;
             [Tooltip("Soil pattern in the canopy colour. 0 = flat canopy colour, 1 = full soil luminance pattern.")]
             [Range(0f, 1f)]
             [SerializeField] private float _soilDetail = 0.6f;
@@ -482,9 +464,8 @@ namespace LoogaSoft.Terrain.Surface
                      "share falls as (1 - coverage) ^ (1 + ratio x cot(view elevation)).")]
             [Min(0f)]
             [SerializeField] private float _plantAspect = 1f;
-            [Tooltip("Upper limit of the view angle term. 25 is about 2 degrees of elevation.")]
-            [Min(0f)]
-            [SerializeField] private float _maxGrazing = 25f;
+            // Only scripts set this. Upper limit of the view angle term. 25 is about 2 degrees of elevation.
+            [SerializeField, HideInInspector] private float _maxGrazing = 25f;
             [Tooltip("Coverage range over which the view angle term starts. Sparse plants grow in clumps that do not " +
                      "hide the ground at a low view angle.")]
             [SerializeField] private Vector2 _denseCoverage = new(0.3f, 0.65f);
@@ -512,7 +493,6 @@ namespace LoogaSoft.Terrain.Surface
                 get => _canopyDetailNormal;
                 set => _canopyDetailNormal = Mathf.Clamp(value, 0f, 4f);
             }
-            public float SoilLuminance { get => _soilLuminance; set => _soilLuminance = Mathf.Max(0.001f, value); }
             public float SoilDetail { get => _soilDetail; set => _soilDetail = Mathf.Clamp01(value); }
             public float SoilRelief { get => _soilRelief; set => _soilRelief = Mathf.Clamp01(value); }
             public float CanopyShadow { get => _canopyShadow; set => _canopyShadow = Mathf.Clamp(value, 0f, 6f); }
@@ -919,6 +899,8 @@ namespace LoogaSoft.Terrain.Surface
 
         /// <summary>Maximum number of layers: eight control maps with four layers each.</summary>
         public const int MaxLayers = 32;
+        // Mean linear luminance of a soil whose texture has no measured mean.
+        private const float UnmeasuredSoilLuminance = 0.2f;
         /// <summary>Shader name of the native Unity terrain target.</summary>
         public const string NativeShaderName = "Looga/Terrain/Surface";
         /// <summary>Shader name of the Looga TerrainRenderer target.</summary>
@@ -1037,17 +1019,11 @@ namespace LoogaSoft.Terrain.Surface
                  "hold about -0.5.")]
         [Range(-1f, 0f)]
         [SerializeField] private float _mipBias;
-        [Tooltip("Encoder effort for the BC7 arrays of the quality layout. Measured on a 1024 slice: Fast 5 ms, " +
-                 "Normal 22 ms, Best 44 ms, with a mean error of 0.25, 0.21 and 0.19 of a 255 step. The compact layout " +
-                 "and the BC5 normal array do not use this setting.")]
-        [SerializeField] private CompressionQuality _compressionQuality = CompressionQuality.Normal;
-        [Tooltip("Generate a missing height (overlay of the normal x and y) and a missing occlusion (normal z squared) " +
-                 "from the normal map, as MicroSplat does. Off: height 0.5 and occlusion 1.")]
-        [SerializeField] private bool _generateMissingFromNormal;
 
         [Tooltip("UV units per world meter on the top projection. A negative value mirrors the texture on that axis.")]
         [SerializeField] private Vector2 _worldUVScale = Vector2.one;
-        [SerializeField] private Vector2 _worldUVOffset;
+        // Only scripts set this. Each layer has an offset of its own.
+        [SerializeField, HideInInspector] private Vector2 _worldUVOffset;
 
         [SerializeField] private BlendMode _blendMode = BlendMode.NormalizedLinear;
         [Tooltip("Number of the strongest layers blended per pixel. Fewer layers are faster but can show edges.")]
@@ -1071,10 +1047,9 @@ namespace LoogaSoft.Terrain.Surface
         [Tooltip("Crisp Edge: strength of the edge noise as a weight difference. 0 = no edge noise.")]
         [Range(0f, 1f)]
         [SerializeField] private float _edgeNoiseStrength = 0.25f;
-        [Tooltip("Variance Preserving: largest contrast gain in a transition. 1 = normalized linear. A two-layer " +
-                 "transition needs 1.41.")]
-        [Range(1f, 2f)]
-        [SerializeField] private float _varianceGainLimit = 1.5f;
+        // Only scripts set this. Variance Preserving: largest contrast gain in a transition. 1 = normalized linear. A two-layer
+        // transition needs 1.41.
+        [SerializeField, HideInInspector] private float _varianceGainLimit = 1.5f;
 
         [Tooltip("What all distance fades of the surface measure. Screen Footprint converts the size of a screen pixel " +
                  "on the ground to the distance where a 1440p camera with a field of view of 60 degrees shows the same " +
@@ -1106,8 +1081,9 @@ namespace LoogaSoft.Terrain.Surface
 
         [SerializeField] private GroundCoverSettings _groundCover = new();
 
-        [Tooltip("Luminance weights of the saturation adjustment. Rec. 709 is (0.2126, 0.7152, 0.0722).")]
-        [SerializeField] private Vector3 _saturationLuminance = new(0.2126f, 0.7152f, 0.0722f);
+        // Only scripts set this. Luminance weights of the saturation adjustment. The MicroSplat import uses other weights than
+        // Rec. 709 (0.2126, 0.7152, 0.0722).
+        [SerializeField, HideInInspector] private Vector3 _saturationLuminance = new(0.2126f, 0.7152f, 0.0722f);
 
         [SerializeField] private DebugView _debugView = DebugView.None;
 
@@ -1158,8 +1134,6 @@ namespace LoogaSoft.Terrain.Surface
         public float MipBias => _mipBias;
         // Size of the arrays in use.
         private float ArraySize => _albedoArray ? _albedoArray.width : _arrayResolution;
-        public CompressionQuality Compression => _compressionQuality;
-        public bool GenerateMissingFromNormal => _generateMissingFromNormal;
         public Vector2 WorldUVScale => _worldUVScale;
         public Vector2 WorldUVOffset => _worldUVOffset;
         public BlendMode Blend => _blendMode;
@@ -1423,11 +1397,10 @@ namespace LoogaSoft.Terrain.Surface
             _arrayBuilds.Add(new ArrayBuild { Layout = layout, InputHash = inputHash });
         }
 
-        public void SetArrayBuild(int resolution, int anisoLevel, bool generateMissingFromNormal)
+        public void SetArrayBuild(int resolution, int anisoLevel)
         {
             _arrayResolution = Mathf.Clamp(Mathf.ClosestPowerOfTwo(resolution), 64, 4096);
             _arrayAnisoLevel = Mathf.Clamp(anisoLevel, 1, 16);
-            _generateMissingFromNormal = generateMissingFromNormal;
             NotifyChanged();
         }
 
@@ -1788,7 +1761,7 @@ namespace LoogaSoft.Terrain.Surface
                     Mathf.Max(cover.CanopyEnd, cover.CanopyStart + 1f), cover.FarCoverageMip)),
                 (GroundCoverShadeId, new Vector4(cover.UnderCanopyShade, cover.UnderCanopyTint, cover.UnderCanopyAlbedo,
                     cover.CanopyAlbedo)),
-                (GroundCoverSoilId, new Vector4(cover.SoilLuminance, cover.SoilDetail, cover.SoilRelief, cover.CanopyShadow)),
+                (GroundCoverSoilId, new Vector4(UnmeasuredSoilLuminance, cover.SoilDetail, cover.SoilRelief, cover.CanopyShadow)),
                 (GroundCoverViewId, new Vector4(cover.BareCast.x, cover.BareCast.y, cover.PlantAspect, cover.MaxGrazing)),
                 (GroundCoverDenseId, new Vector4(dense.x, Mathf.Max(dense.y, dense.x + 0.001f), cover.CanopyOcclusion,
                     cover.CanopySheen)),

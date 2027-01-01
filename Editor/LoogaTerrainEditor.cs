@@ -78,14 +78,14 @@ namespace LoogaSoft.Terrain.Editor
                 new() { Tab = "Stamps", Title = "Stamps", Draw = DrawStamps,
                     Keywords = "live update rebuild add height texture objects clear spline path pads biome" },
                 new() { Tab = "Textures", Title = "Surface", Plain = true, Draw = DrawSurfaceField, Keywords = "asset" },
-                CreatePart("Textures", SurfacePart.Textures, "resolution packing mip anisotropic contrast bias tiling uv scale offset " +
-                    "compression rebuild"),
+                CreatePart("Textures", SurfacePart.Textures, "resolution packing mip anisotropic contrast bias tiling uv scale " +
+                    "rebuild"),
                 CreatePart("Textures", SurfacePart.Blending, "blend mode layers per pixel height contrast reach hybrid crisp edge noise width " +
                     "triplanar mapping steep slopes control noise"),
                 CreatePart("Shading", SurfacePart.Bumps, "displacement mapping parallax occlusion mapping height depth relief"),
                 CreatePart("Shading", SurfacePart.Detail, "fade distance mode stochastic sampling distance resample far detail strata " +
                     "curvature noise normal anti-tiling repetition"),
-                CreatePart("Shading", SurfacePart.Color, "world color ground cover wetness wear saturation luminance"),
+                CreatePart("Shading", SurfacePart.Color, "world color ground cover wetness wear"),
                 new() { Tab = "Shading", Title = "Debug View", Plain = true, Draw = () => FindSurfaceEditor()?.DrawDebugView() },
                 new() { Tab = "Shading", Title = "Ground Tint", Toggle = "_useGroundTint", Open = false, Part = SurfacePart.Color,
                     Draw = () => DrawChildren(serializedObject.FindProperty("_groundTint")),

@@ -159,7 +159,6 @@ namespace LoogaSoft.Terrain.Surface.Editor
                     DrawDetail();
                     break;
                 case SurfacePart.Color:
-                    Draw("_saturationLuminance");
                     drawWorld?.Invoke(part);
                     DrawColor();
                     break;
@@ -349,16 +348,9 @@ namespace LoogaSoft.Terrain.Surface.Editor
         #region Parts
         private void DrawTextures()
         {
-            SerializedProperty packing = serializedObject.FindProperty("_packing");
-            LoogaGUILayout.PropertyField(packing);
+            Draw("_packing");
             EditorGUILayout.IntPopup(serializedObject.FindProperty("_arrayResolution"), ResolutionLabels, Resolutions);
-            Draw("_worldUVScale", "_worldUVOffset");
-            Draw("_arrayAnisoLevel", "_mipContrast", "_mipBias");
-            if (Shows(packing, LoogaTerrainSurface.PackingLayout.Quality))
-            {
-                Draw("_compressionQuality");
-            }
-            Draw("_generateMissingFromNormal", "_autoRebuild");
+            Draw("_worldUVScale", "_arrayAnisoLevel", "_mipContrast", "_mipBias", "_autoRebuild");
             if (!_needsWork)
             {
                 DrawArrayState((LoogaTerrainSurface)target);
@@ -387,10 +379,6 @@ namespace LoogaSoft.Terrain.Surface.Editor
             if (Shows(mode, LoogaTerrainSurface.BlendMode.CrispEdge))
             {
                 Draw("_edgeWidth");
-            }
-            if (Shows(mode, LoogaTerrainSurface.BlendMode.VariancePreserving))
-            {
-                Draw("_varianceGainLimit");
             }
             DrawFeature("_triplanar", "Triplanar Mapping", DrawTriplanar);
             LoogaTerrainEditor.DrawFoldout("Edge Noise", false, () =>
