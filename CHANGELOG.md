@@ -23,6 +23,8 @@
 - Fixed: an undo on the stamp world object or a parent of outlines, painted areas, water areas or path clears updated all their stamps. Now only
   changed settings update.
 - Removed: Instance Roots of the world controller. A `SceneInstanceProvider` does the same work.
+- Added: a place of a height stamp can have its own falloff texture, spline area and painted area, like its own height texture. One stamp can then hold
+  all height maps, terraces or cuts that work in the same way. An edit of the outline of one place updates only the ground near it.
 - Added: Child Splines of the spline path. One path works at any number of places: each child object with a Path Spline has its own splines and
   extra width. All other settings are on the path. The places apply in hierarchy order, like one path for each, and an edit of one place
   updates only the ground near it.

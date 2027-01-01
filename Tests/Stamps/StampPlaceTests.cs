@@ -103,6 +103,111 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             }
         }
 
+        // The first place uses the falloff texture and the painted area of the stamp. The other places have their own.
+        [Test]
+        public void PlacesUseTheirOwnFalloffTextureAndPaintedArea()
+        {
+            LoogaPaintedArea wide = AddPainted(new Vector3(150f, 0f, 50f), 400f, false);
+            LoogaPaintedArea small = AddPainted(new Vector3(250f, 0f, 50f), 60f, true);
+            var places = new (Vector3 position, Texture2D falloff, LoogaPaintedArea painted)[]
+            {
+                (new Vector3(50f, 15f, 50f), null, null), (new Vector3(150f, 15f, 50f), _slope, null),
+                (new Vector3(250f, 15f, 50f), null, small)
+            };
+            ushort[][] flat = Evaluate();
+            var single = new List<GameObject>();
+            foreach ((Vector3 position, Texture2D falloff, LoogaPaintedArea painted) in places)
+            {
+                LoogaHeightStamp one = AddMasked("Single", falloff ? falloff : _dome, painted ? painted : wide);
+                Place(one.transform, position, 0f, new Vector3(70f, 30f, 70f));
+                single.Add(one.gameObject);
+            }
+            ushort[][] expected = Evaluate();
+            single.ForEach(Object.DestroyImmediate);
+
+            LoogaHeightStamp stamp = AddMasked("Places", _dome, wide);
+            stamp.SetChildPlaces(true);
+            foreach ((Vector3 position, Texture2D falloff, LoogaPaintedArea painted) in places)
+            {
+                LoogaStampPlace place = AddPlace(stamp, position, 0f, new Vector3(70f, 30f, 70f));
+                place.SetFalloffTexture(falloff);
+                place.SetPaintedArea(painted);
+            }
+            ushort[][] actual = Evaluate();
+            for (int i = 0; i < TileCount; i++)
+            {
+                Assert.That(expected[i], Is.Not.EqualTo(flat[i]), "The places change tile " + i);
+                Assert.That(actual[i], Is.EqualTo(expected[i]), "Tile " + i);
+            }
+        }
+
+        // The first place uses the spline area of the stamp. The other places have their own, and the last one is a band.
+        [Test]
+        public void PlacesUseTheirOwnSplineArea()
+        {
+            LoogaSplineArea second = AddOutline("Second", 150f, 20f, 0f);
+            LoogaSplineArea band = AddOutline("Band", 250f, 30f, 8f);
+            var places = new (float height, LoogaSplineArea area)[] { (25f, null), (30f, second), (28f, band) };
+            ushort[][] flat = Evaluate();
+            LoogaSplineArea first = AddOutline("First", 50f, 20f, 0f);
+            var single = new List<GameObject>();
+            foreach ((float height, LoogaSplineArea area) in places)
+            {
+                LoogaHeightStamp one = AddRaised("Single", area ? area : first);
+                Place(one.transform, new Vector3(150f, height, 50f), 0f, new Vector3(300f, 1f, 100f));
+                single.Add(one.gameObject);
+            }
+            ushort[][] expected = Evaluate();
+            single.ForEach(Object.DestroyImmediate);
+
+            LoogaHeightStamp stamp = AddRaised("Places", first);
+            stamp.SetChildPlaces(true);
+            foreach ((float height, LoogaSplineArea area) in places)
+            {
+                AddPlace(stamp, new Vector3(150f, height, 50f), 0f, new Vector3(300f, 1f, 100f)).SetSplineArea(area);
+            }
+            ushort[][] actual = Evaluate();
+            for (int i = 0; i < TileCount; i++)
+            {
+                Assert.That(expected[i], Is.Not.EqualTo(flat[i]), "The places change tile " + i);
+                Assert.That(actual[i], Is.EqualTo(expected[i]), "Tile " + i);
+            }
+        }
+
+        // All places cover the three tiles. Only their outlines limit them.
+        [UnityTest]
+        public IEnumerator AnEditOfTheSplineAreaOfAPlaceUpdatesOnlyTheGroundNearIt()
+        {
+            LoogaSplineArea far = AddOutline("Far", 40f, 20f, 0f);
+            LoogaSplineArea area = AddOutline("Near", 260f, 20f, 0f);
+            LoogaHeightStamp stamp = AddRaised("Places", null);
+            stamp.SetChildPlaces(true);
+            AddPlace(stamp, new Vector3(150f, 25f, 50f), 0f, new Vector3(300f, 1f, 100f)).SetSplineArea(far);
+            LoogaStampPlace place = AddPlace(stamp, new Vector3(150f, 30f, 50f), 0f, new Vector3(300f, 1f, 100f));
+            place.SetSplineArea(area);
+            yield return Watch();
+
+            area.transform.position += new Vector3(4f, 0f, 5f);
+            yield return Check("outline moved");
+            Spline spline = area.Spline.Spline;
+            BezierKnot knot = spline[0];
+            knot.Position += new float3(-5f, 0f, -4f);
+            spline[0] = knot;
+            yield return Check("knot");
+            area.Set(area.Spline, 512, 10f, false);
+            yield return Check("area settings");
+            place.transform.position += new Vector3(0f, 4f, 0f);
+            yield return Check("height");
+            place.enabled = false;
+            yield return Check("off");
+            area.transform.position -= new Vector3(6f, 0f, 0f);
+            _updated = null;
+            yield return Settle();
+            Assert.That(_updated.HasValue, Is.False, "The area of a disabled place has no effect");
+            place.enabled = true;
+            yield return Check("on");
+        }
+
         // The places have a texel size of 0.5 m and 1 m, so a detail of 4 m is mip level 3 and 2.
         [Test]
         public void DetailSizeGivesEachPlaceItsMipLevel()
@@ -229,6 +334,13 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             yield return Check("scaled");
             place.SetHeightTexture(_slope);
             yield return Check("texture");
+            LoogaPaintedArea painted = AddPainted(new Vector3(250f, 0f, 50f), 60f, true);
+            place.SetPaintedArea(painted);
+            yield return Check("painted area");
+            painted.transform.position += new Vector3(5f, 0f, 0f);
+            yield return Check("painted area moved");
+            painted.SetMask(Mask(false), 16, false);
+            yield return Check("new mask");
             LoogaStampPlace copy = Object.Instantiate(place, stamp.transform);
             copy.transform.position = new Vector3(270f, 40f, 60f);
             yield return Check("added");
@@ -390,6 +502,67 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             stamp.Falloff.SetShape(shape, new Vector2(0.5f, 1f), FalloffEasing.Smoothstep);
             if (shape == FalloffShape.SplineArea) stamp.Falloff.SetSplineArea(Area(), 15f, 5f);
             return stamp;
+        }
+
+        private LoogaHeightStamp AddMasked(string name, Texture2D falloff, LoogaPaintedArea painted)
+        {
+            LoogaHeightStamp stamp = AddStamp(name, _slope, FalloffShape.Texture, HeightCombineMode.Max);
+            stamp.Falloff.SetShape(FalloffShape.Texture, new Vector2(0f, 1f), FalloffEasing.Linear);
+            stamp.Falloff.SetTexture(falloff, 0, new Vector2(1f, 0f), 0f, 1f, Vector2.zero);
+            stamp.Falloff.SetPaintedArea(painted);
+            return stamp;
+        }
+
+        // A flat Max stamp that fades over 8 m inside its area.
+        private LoogaHeightStamp AddRaised(string name, LoogaSplineArea area)
+        {
+            LoogaHeightStamp stamp = AddStamp(name, null, FalloffShape.Global, HeightCombineMode.Max);
+            stamp.Falloff.SetShape(FalloffShape.SplineArea, Vector2.one, FalloffEasing.Smoothstep);
+            stamp.Falloff.SetSplineArea(area, 8f, 0f);
+            return stamp;
+        }
+
+        // A square outline on z = 50 m. An inner square makes it a band.
+        private LoogaSplineArea AddOutline(string name, float x, float half, float inner)
+        {
+            var container = new GameObject(name).AddComponent<SplineContainer>();
+            container.transform.SetParent(_world.transform, false);
+            container.transform.position = new Vector3(x, 0f, 50f);
+            container.Spline = Square(half);
+            if (inner > 0f) container.AddSpline(Square(inner));
+            var area = container.gameObject.AddComponent<LoogaSplineArea>();
+            area.Set(container, 512, inner > 0f ? 40f : 12f, false, inner > 0f);
+            return area;
+        }
+
+        private static Spline Square(float half)
+        {
+            return new Spline(new[]
+            {
+                new float3(-half, 0f, -half), new float3(-half, 0f, half), new float3(half, 0f, half), new float3(half, 0f, -half)
+            }, TangentMode.Linear, true);
+        }
+
+        private LoogaPaintedArea AddPainted(Vector3 position, float size, bool left)
+        {
+            var painted = new GameObject("Painted").AddComponent<LoogaPaintedArea>();
+            painted.transform.SetParent(_world.transform, false);
+            Place(painted.transform, position, 0f, new Vector3(size, 1f, size));
+            painted.SetMask(Mask(left), 16, false);
+            return painted;
+        }
+
+        // Full weight in the left or the top half of 16 x 16 samples.
+        private static byte[] Mask(bool left)
+        {
+            var mask = new byte[16 * 16 * 2];
+            for (int i = 0; i < 256; i++)
+            {
+                byte value = (left ? i % 16 < 8 : i / 16 >= 8) ? (byte)255 : (byte)0;
+                mask[i * 2] = value;
+                mask[i * 2 + 1] = value;
+            }
+            return mask;
         }
 
         private LoogaSplineArea Area()

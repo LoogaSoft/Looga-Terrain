@@ -123,12 +123,18 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         {
             internal LoogaStampPlace Place;
             internal int Revision;
+            internal int PaintedRevision;
+            internal int SplineRevision;
+            internal LoogaSplineArea SplineArea;
             internal Matrix4x4 Transform;
+            internal Matrix4x4 Painted;
             internal Rect Area;
 
             internal bool Same(in PlaceState other)
             {
-                return ReferenceEquals(Place, other.Place) && Revision == other.Revision && Transform == other.Transform;
+                return ReferenceEquals(Place, other.Place) && Revision == other.Revision && Transform == other.Transform &&
+                    PaintedRevision == other.PaintedRevision && Painted == other.Painted &&
+                    SplineRevision == other.SplineRevision && ReferenceEquals(SplineArea, other.SplineArea);
             }
         }
 
@@ -950,7 +956,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 current.Cull = GetCullRect(modifier);
                 state.Modifiers[modifier] = current;
                 SplineChange(state, modifier);
-                PlaceChange(state, modifier);
+                PlaceChange(world, state, modifier);
                 // A new modifier updates its whole area, which includes any region that its source reported.
                 SourceChange(modifier);
                 if (!first && current.Active)
@@ -971,7 +977,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
             bool ownChange = !Same(previous, current) || UsesChangedTexture(modifier);
             Rect? splineChange = SplineChange(state, modifier);
-            Rect? placeChange = PlaceChange(state, modifier);
+            Rect? placeChange = PlaceChange(world, state, modifier);
             Rect? sourceChange = SourceChange(modifier);
             if (!ownChange && !splineChange.HasValue && !placeChange.HasValue && !sourceChange.HasValue) return null;
 
@@ -1160,7 +1166,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 height.GetPlaces(_places);
                 foreach (LoogaStampPlace place in _places)
                 {
-                    if (Contains(changed, place.HeightTextureId)) return true;
+                    if (Contains(changed, place.HeightTextureId) || Contains(changed, place.FalloffTextureId)) return true;
                 }
             }
             if (modifier is LoogaObjectStamp objects && (Contains(changed, objects.WeightNoise.TextureId) ||
@@ -1553,8 +1559,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
         #region Places
         // World region of the places of a stamp that changed, came, went or got another order since the last capture, or
-        // null. The first call for a stamp only stores its places.
-        private static Rect? PlaceChange(WorldState state, MonoBehaviour modifier)
+        // null. It also covers the own spline areas of the places. The first call for a stamp only stores its places.
+        private static Rect? PlaceChange(LoogaStampWorld world, WorldState state, MonoBehaviour modifier)
         {
             if (modifier is not LoogaHeightStamp { ChildPlaces: true } stamp)
             {
@@ -1564,11 +1570,24 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             bool first = !state.Places.TryGetValue(modifier, out List<PlaceState> previous);
             stamp.GetPlaces(_places);
             _placeStates.Clear();
+            Rect? splines = null;
             foreach (LoogaStampPlace place in _places)
             {
+                LoogaPaintedArea painted = place.PaintedArea;
+                LoogaSplineArea area = stamp.OwnSplineAreaOf(place);
+                Rect? change = area ? AreaChange(state, area) : null;
+                if (change.HasValue)
+                {
+                    Rect reach = Grow(change.Value, area.Reach);
+                    world.InvalidateDistanceFields(area, reach);
+                    splines = Union(splines, reach);
+                }
                 _placeStates.Add(new PlaceState
                 {
-                    Place = place, Revision = place.Revision, Transform = place.transform.localToWorldMatrix, Area = place.Area
+                    Place = place, Revision = place.Revision, Transform = place.transform.localToWorldMatrix,
+                    Area = stamp.AreaOf(place), SplineArea = area, SplineRevision = area ? area.Revision : 0,
+                    PaintedRevision = painted ? painted.Revision : 0,
+                    Painted = painted ? painted.transform.localToWorldMatrix : Matrix4x4.identity
                 });
             }
             if (first)
@@ -1579,10 +1598,27 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             Rect? region = CompareLists(previous, _placeStates);
             if (region.HasValue)
             {
+                // The field of a place that was off or had other settings can be old.
+                foreach (PlaceState place in _placeStates)
+                {
+                    if (place.SplineArea && !ContainsSame(previous, place)) world.InvalidateDistanceFields(place.SplineArea);
+                }
+            }
+            if (region.HasValue || splines.HasValue)
+            {
                 previous.Clear();
                 previous.AddRange(_placeStates);
             }
-            return region;
+            return Union(region, splines);
+        }
+
+        private static bool ContainsSame(List<PlaceState> places, in PlaceState place)
+        {
+            foreach (PlaceState other in places)
+            {
+                if (other.Same(place)) return true;
+            }
+            return false;
         }
 
         // The area of the places between the first and the last difference. With an equal number of places, a place that
@@ -1622,7 +1658,12 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 return OutlineChange(state, path);
             }
             LoogaSplineArea area = AreaOf(modifier);
-            if (!area) return null;
+            return area ? AreaChange(state, area) : null;
+        }
+
+        // World region of the outlines of a spline area that changed since the last capture, or null.
+        private static Rect? AreaChange(WorldState state, LoogaSplineArea area)
+        {
             if (!area.CombinesOutlines) return ContainerChange(state, area.Spline);
             area.GetOutlines(_outlines);
             return OutlineChange(state, area);

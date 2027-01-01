@@ -698,13 +698,13 @@ namespace LoogaSoft.Terrain.Stamps
                     manyPlaces.GetPlaces(_places);
                     foreach (LoogaStampPlace place in _places)
                     {
-                        if (!StampMapping.Touches(place.Area, tileRect)) continue;
-                        ApplyStamp(tile, manyPlaces, place.transform, manyPlaces.EvaluatedTextureOf(place), heights);
+                        if (!StampMapping.Touches(manyPlaces.AreaOf(place), tileRect)) continue;
+                        ApplyStamp(tile, manyPlaces, place, heights);
                     }
                 }
                 else if (modifier is LoogaHeightStamp stamp)
                 {
-                    if (!ApplyStamp(tile, stamp, stamp.transform, stamp.EvaluatedTexture, heights)) continue;
+                    if (!ApplyStamp(tile, stamp, null, heights)) continue;
                 }
                 else if (modifier is LoogaHeightLayerStamp layers)
                 {
@@ -768,19 +768,18 @@ namespace LoogaSoft.Terrain.Stamps
             }
         }
 
-        // Applies a height stamp to the area of a transform: its own or the transform of a place. False when the area has
-        // no sample on the tile.
-        private bool ApplyStamp(in StampTile tile, LoogaHeightStamp stamp, Transform area, Texture texture,
-            RenderTexture heights)
+        // Applies a height stamp to the area of a place, or to its own area when the place is null. False when the area has no
+        // sample on the tile.
+        private bool ApplyStamp(in StampTile tile, LoogaHeightStamp stamp, LoogaStampPlace place, RenderTexture heights)
         {
-            Matrix4x4 tileToStamp = StampMapping.TileToStamp(tile, area);
+            Matrix4x4 tileToStamp = StampMapping.TileToStamp(tile, place ? place.transform : stamp.transform);
             RectInt texels = StampMapping.StampTexels(tileToStamp, tile.Resolution);
             if (texels.width <= 0 || texels.height <= 0) return false;
             _computeTarget.Kernel = _applyKernel;
             _compute.SetTexture(_applyKernel, HeightsId, heights);
             _compute.SetInts(RectOffsetId, texels.x, texels.y);
             _compute.SetInts(RectSizeId, texels.width, texels.height);
-            SetStampParameters(_computeTarget, tile, stamp, area, texture, tileToStamp);
+            SetStampParameters(_computeTarget, tile, stamp, place, tileToStamp);
             Dispatch(_applyKernel, texels.width, texels.height);
             return true;
         }
@@ -959,8 +958,10 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         private void SetStampParameters(IParameterTarget target, in StampTile tile, LoogaHeightStamp stamp,
-            Transform area, Texture texture, Matrix4x4 tileToStamp)
+            LoogaStampPlace place, Matrix4x4 tileToStamp)
         {
+            Transform area = place ? place.transform : stamp.transform;
+            Texture texture = place ? stamp.EvaluatedTextureOf(place) : stamp.EvaluatedTexture;
             // Stamp heights in heightmap texture units. A flat stamp samples 0 and gives the bottom height.
             float bottom = tile.WorldToLocal.MultiplyPoint3x4(area.position).y;
             float top = bottom + area.lossyScale.y;
@@ -980,21 +981,25 @@ namespace LoogaSoft.Terrain.Stamps
             target.SetInt(UseAreaProfileId, useProfile ? 1 : 0);
             target.SetTexture(AreaProfileId, useProfile ? stamp.GetAreaProfileTexture() : Texture2D.blackTexture);
             target.SetVector(AreaProfileSpanId, useProfile ? stamp.AreaProfileSpan : Vector2.up);
-            SetFalloff(target, tile, stamp.Falloff, _distanceField, _waterFields, stamp.EvaluatedFalloffTexture);
+            SetFalloff(target, tile, stamp.Falloff, _distanceField, _waterFields,
+                place ? stamp.EvaluatedFalloffTextureOf(place) : stamp.EvaluatedFalloffTexture, place);
         }
 
         /// <summary>Sets the falloff uniforms of StampFalloff.hlsl. Height and texture passes share them.</summary>
         /// <param name="texture">Falloff texture in place of the falloff settings texture, or null.</param>
+        /// <param name="place">Place whose own areas replace the areas of the falloff settings, or null.</param>
         internal static void SetFalloff(IParameterTarget target, in StampTile tile, StampFalloff falloff,
-            SplineDistanceField distanceFields, WaterDistanceField waterFields, Texture texture = null)
+            SplineDistanceField distanceFields, WaterDistanceField waterFields, Texture texture = null,
+            LoogaStampPlace place = null)
         {
             Texture areaDistance = Texture2D.whiteTexture;
             float areaRange = falloff.SplineAreaRange;
             float areaBoost = falloff.SplineAreaBoost;
             int areaSide = 0;
-            if (falloff.Shape == FalloffShape.SplineArea && falloff.SplineArea)
+            LoogaSplineArea splineArea = place && place.SplineArea ? place.SplineArea : falloff.SplineArea;
+            if (falloff.Shape == FalloffShape.SplineArea && splineArea)
             {
-                areaDistance = distanceFields.GetArea(tile, falloff.SplineArea);
+                areaDistance = distanceFields.GetArea(tile, splineArea);
                 areaSide = falloff.SplineAreaSide;
             }
             else if (falloff.Shape == FalloffShape.WaterArea && falloff.WaterArea)
@@ -1007,7 +1012,7 @@ namespace LoogaSoft.Terrain.Stamps
             target.SetFloat(AreaRangeId, areaRange);
             target.SetFloat(AreaBoostId, areaBoost);
             target.SetInt(AreaSideId, areaSide);
-            LoogaPaintedArea painted = falloff.PaintedArea;
+            LoogaPaintedArea painted = place && place.PaintedArea ? place.PaintedArea : falloff.PaintedArea;
             target.SetInt(UsePaintedAreaId, painted ? 1 : 0);
             target.SetTexture(PaintedAreaId, painted ? painted.GetTexture() : Texture2D.whiteTexture);
             target.SetMatrix(PaintedAreaWorldToLocalId,

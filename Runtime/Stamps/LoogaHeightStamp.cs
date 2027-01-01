@@ -104,9 +104,11 @@ namespace LoogaSoft.Terrain.Stamps
         public bool UseAreaProfile => _useAreaProfile;
         public AnimationCurve AreaProfile => new AnimationCurve(_areaProfile.keys);
 
-        /// <summary>True when the area profile changes the height: it is on, has keys and the falloff has an area.</summary>
+        /// <summary>
+        /// True when the area profile changes the height: it is on, has keys and the falloff or its places have an area.
+        /// </summary>
         internal bool HasAreaProfile => _useAreaProfile && _areaProfile.length > 0 &&
-            (_falloff.Shape == FalloffShape.SplineArea && _falloff.SplineArea ||
+            (_falloff.Shape == FalloffShape.SplineArea && (_falloff.SplineArea || _childPlaces) ||
              _falloff.Shape == FalloffShape.WaterArea && _falloff.WaterArea);
 
         /// <summary>Distances in metres of the first and the last sample of the profile texture.</summary>
@@ -232,17 +234,44 @@ namespace LoogaSoft.Terrain.Stamps
             return place.HasHeightTexture ? place.HeightTexture : EvaluatedTexture;
         }
 
+        /// <summary>The falloff texture of one place: its own texture, or the falloff texture of the stamp.</summary>
+        internal Texture EvaluatedFalloffTextureOf(LoogaStampPlace place)
+        {
+            return place.HasFalloffTexture ? place.FalloffTexture : EvaluatedFalloffTexture;
+        }
+
+        /// <summary>The own spline area of a place when the falloff uses it, or null.</summary>
+        internal LoogaSplineArea OwnSplineAreaOf(LoogaStampPlace place)
+        {
+            return _falloff.Shape == FalloffShape.SplineArea && place.SplineArea ? place.SplineArea : null;
+        }
+
+        /// <summary>
+        /// World XZ rectangle that a place can change. The own spline area of a place limits it, as for a stamp.
+        /// </summary>
+        internal Rect AreaOf(LoogaStampPlace place)
+        {
+            Rect box = StampMapping.CullRect(place.transform);
+            LoogaSplineArea own = OwnSplineAreaOf(place);
+            if (!own || _falloff.SplineAreaSide == 1) return box;
+
+            Rect area = own.GetCullRect();
+            Vector2 min = Vector2.Max(box.min, area.min);
+            Vector2 max = Vector2.Min(box.max, area.max);
+            return new Rect(min, Vector2.Max(max - min, Vector2.zero));
+        }
+
         // The editor updater compares each place and updates only the ground of a changed place.
         internal override bool ReportsChangedArea => _childPlaces;
 
         internal override bool ReachesRegion(Rect region)
         {
-            if (!Falloff.ReachesRegion(region)) return false;
-            if (!_childPlaces) return true;
+            bool falloffReaches = Falloff.ReachesRegion(region);
+            if (!_childPlaces) return falloffReaches;
             GetPlaces(Places);
             foreach (LoogaStampPlace place in Places)
             {
-                if (StampMapping.Touches(place.Area, region)) return true;
+                if ((falloffReaches || OwnSplineAreaOf(place)) && StampMapping.Touches(AreaOf(place), region)) return true;
             }
             return false;
         }
@@ -255,7 +284,7 @@ namespace LoogaSoft.Terrain.Stamps
                 GetPlaces(Places);
                 foreach (LoogaStampPlace place in Places)
                 {
-                    all = SplineGeometry.Union(all, place.Area);
+                    all = SplineGeometry.Union(all, AreaOf(place));
                 }
                 return all ?? new Rect(transform.position.x, transform.position.z, 0f, 0f);
             }
