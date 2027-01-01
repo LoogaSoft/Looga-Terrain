@@ -276,7 +276,7 @@ namespace LoogaSoft.Terrain
                 _cameraParameters = null;
                 TerrainVirtualTexture.ReleaseFallback();
                 TerrainGroundShading.Release();
-                TerrainGroundRelief.Release();
+                TerrainDisplacement.LowerShadowGround(0f);
             }
             TerrainCallbacks.heightmapChanged -= OnHeightmapChanged;
 #if UNITY_EDITOR
@@ -568,9 +568,11 @@ namespace LoogaSoft.Terrain
             _holeResult = null;
             DestroyResource(_compute);
             DestroyResource(_material);
+            DestroyResource(_displacedMaterial);
             DestroyResource(_mesh);
             _compute = null;
             _material = null;
+            _displacedMaterial = null;
             _mesh = null;
             if (restoreVisibility && _ownsVisibility && _terrain)
             {
@@ -627,7 +629,7 @@ namespace LoogaSoft.Terrain
             SubmissionMarker.Begin();
             try
             {
-                TerrainGroundRelief.Begin(camera);
+                TerrainDisplacement.Begin(camera);
                 ApplySharedPatchCount();
                 Prepared.Clear();
                 TileLookup.Clear();
@@ -648,6 +650,7 @@ namespace LoogaSoft.Terrain
                     Prepared.Add(renderer);
                     TileLookup[new Vector2(renderer._origin.x, renderer._origin.z)] = renderer;
                 }
+                LowerShadowGround();
                 _cameraParameters?.SetData(CameraValues);
                 // Finish every tile selection before a draw can read its neighbors.
                 SelectionMarker.Begin();
@@ -684,6 +687,19 @@ namespace LoogaSoft.Terrain
             finally
             {
                 SubmissionMarker.End();
+            }
+        }
+
+        private static void LowerShadowGround()
+        {
+            float height = 0f;
+            foreach (TerrainRenderer renderer in Active)
+            {
+                height = Mathf.Max(height, renderer._displacement.w);
+            }
+            if (TerrainDisplacement.LowerShadowGround(height))
+            {
+                NotifyShadowCastersChanged();
             }
         }
 
@@ -959,7 +975,7 @@ namespace LoogaSoft.Terrain
                 if (buffers.SurfacesBatched || (FrustumCulling && ClassifyBounds(_bounds) < 0)) return;
                 TerrainGroundShading.AddTile(groundShading, camera, _bounds, _material, buffers.VisibleProperties);
                 // Shadows come from the shadow BatchRendererGroup, so the surface draw casts none.
-                var parameters = new RenderParams(TerrainGroundRelief.MaterialFor(camera, _bounds, _material))
+                var parameters = new RenderParams(MaterialFor(camera))
                 {
                     camera = camera, layer = Layer, worldBounds = _bounds,
                     matProps = buffers.VisibleProperties, shadowCastingMode = ShadowCastingMode.Off,

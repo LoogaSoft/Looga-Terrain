@@ -13,6 +13,10 @@ namespace LoogaSoft.Terrain
         // replaces the exported asset and is not saved.
         private Material _surfaceOverride;
         private UnityEngine.Object _surfaceOverrideOwner;
+        private Shader _displacementShader;
+        private Material _displacedMaterial;
+        // TerrainDisplacement.Read, or zero without displacement.
+        private Vector4 _displacement;
         private Action<MaterialPropertyBlock> _bindDynamicMaterialProperties;
         private int _dynamicBindingVersion;
 
@@ -114,11 +118,13 @@ namespace LoogaSoft.Terrain
         /// <summary>
         /// Draws with a surface material of a component instead of the exported asset, and builds the GPU resources
         /// again. The material must have the _LoogaTerrainSurface property. A null material removes the override of
-        /// this owner. The override is not saved.
+        /// this owner. The override is not saved. displacement: a shader with the same properties that draws the tile near the
+        /// camera (<see cref="TerrainDisplacement"/>), or null.
         /// </summary>
-        public void SetSurfaceOverride(UnityEngine.Object owner, Material surface)
+        public void SetSurfaceOverride(UnityEngine.Object owner, Material surface, Shader displacement = null)
         {
             if (!owner) throw new ArgumentNullException(nameof(owner));
+            if (surface || _surfaceOverrideOwner == owner) SetDisplacementShader(surface ? displacement : null);
             if (!surface)
             {
                 if (_surfaceOverrideOwner != owner) return;
@@ -170,8 +176,39 @@ namespace LoogaSoft.Terrain
                 {
                     _material.DisableKeyword("_ALPHATEST_ON");
                 }
+                _displacement = _displacementShader && _displacementShader.isSupported
+                    ? TerrainDisplacement.Read(_material) : Vector4.zero;
+                if (_displacedMaterial)
+                {
+                    _displacedMaterial.CopyPropertiesFromMaterial(_material);
+                }
             }
             MarkSurfaceChanged();
+        }
+
+        private void SetDisplacementShader(Shader shader)
+        {
+            if (_displacementShader == shader) return;
+
+            _displacementShader = shader;
+            DestroyResource(_displacedMaterial);
+            _displacedMaterial = null;
+        }
+
+        // The material that draws the tile for a camera.
+        private Material MaterialFor(Camera camera)
+        {
+            if (!TerrainDisplacement.IsNear(camera, _bounds, _displacement)) return _material;
+
+            if (!_displacedMaterial)
+            {
+                _displacedMaterial = new Material(_displacementShader)
+                {
+                    name = _material.name + " (Displacement)", hideFlags = HideFlags.HideAndDontSave
+                };
+                _displacedMaterial.CopyPropertiesFromMaterial(_material);
+            }
+            return _displacedMaterial;
         }
     }
 }

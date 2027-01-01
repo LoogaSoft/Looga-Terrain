@@ -108,6 +108,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
             LoogaTerrainEditor.DrawFoldout("Tiling", false, () => Draw("_worldUVScale", "_worldUVOffset"));
             LoogaTerrainEditor.DrawFoldout("Blending", false, DrawBlending);
             DrawFeature("_triplanar", "Triplanar Mapping", DrawTriplanar);
+            DrawFeature("_displacement", "Displacement Mapping");
             DrawFeature("_parallax", "Parallax Occlusion Mapping");
             DrawFeature("_farDetail", "Far Detail");
             LoogaTerrainEditor.DrawFoldout("Anti-Tiling", false, DrawAntiTiling);
@@ -149,7 +150,10 @@ namespace LoogaSoft.Terrain.Surface.Editor
                 EditorGUILayout.LabelField(title, EditorStyles.boldLabel);
                 foreach (string field in fields)
                 {
-                    LoogaGUILayout.PropertyField(layer.FindPropertyRelative(field));
+                    SerializedProperty property = layer.FindPropertyRelative(field);
+                    // The displacement and the parallax share the field, which has the older name.
+                    LoogaGUILayout.PropertyField(property, field == "_parallaxDepth"
+                        ? new GUIContent("Displacement Scale", property.tooltip) : null);
                 }
             }
             serializedObject.ApplyModifiedProperties();

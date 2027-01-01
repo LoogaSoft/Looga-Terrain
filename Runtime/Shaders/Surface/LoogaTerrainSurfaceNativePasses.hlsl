@@ -476,27 +476,15 @@ struct LoogaTerrainVaryings
 };
 
 #if !defined(SHADER_STAGE_COMPUTE)
-LoogaTerrainVaryings LoogaTerrainLitVertex(LoogaTerrainAttributes input)
+LoogaTerrainVaryings GetLoogaTerrainVaryings(float4 positionCS, float3 positionWS, float3 normalWS, float2 uv)
 {
     LoogaTerrainVaryings output = (LoogaTerrainVaryings)0;
     UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(output);
-    float3 positionWS;
-    float3 normalWS;
-    float2 uv;
-    GetLoogaTerrainVertex(input, positionWS, normalWS, uv);
-
-    #if defined(LOOGA_TERRAIN_MESH)
-        output.positionCS = GetLoogaTerrainMeshClipPosition(positionWS);
-    #else
-        output.positionCS = TransformWorldToHClip(positionWS);
-    #endif
+    output.positionCS = positionCS;
     output.positionWS = positionWS;
     output.positionRWS = positionWS - GetCameraPositionWS();
     output.normalWS = normalWS;
     output.uv = uv;
-    #if defined(LOOGA_TERRAIN_MESH)
-        output.cover = input.cover.z;
-    #endif
     OUTPUT_LIGHTMAP_UV(uv, unity_LightmapST, output.staticLightmapUV);
     #if defined(DYNAMICLIGHTMAP_ON)
         output.dynamicLightmapUV = uv * unity_DynamicLightmapST.xy + unity_DynamicLightmapST.zw;
@@ -507,6 +495,22 @@ LoogaTerrainVaryings LoogaTerrainLitVertex(LoogaTerrainAttributes input)
         output.fogFactor = ComputeFogFactor(output.positionCS.z);
     #endif
     return output;
+}
+
+LoogaTerrainVaryings LoogaTerrainLitVertex(LoogaTerrainAttributes input)
+{
+    float3 positionWS;
+    float3 normalWS;
+    float2 uv;
+    GetLoogaTerrainVertex(input, positionWS, normalWS, uv);
+    #if defined(LOOGA_TERRAIN_MESH)
+        LoogaTerrainVaryings output = GetLoogaTerrainVaryings(GetLoogaTerrainMeshClipPosition(positionWS), positionWS,
+            normalWS, uv);
+        output.cover = input.cover.z;
+        return output;
+    #else
+        return GetLoogaTerrainVaryings(TransformWorldToHClip(positionWS), positionWS, normalWS, uv);
+    #endif
 }
 #endif
 

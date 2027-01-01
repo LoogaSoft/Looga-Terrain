@@ -7,8 +7,16 @@ using Object = UnityEngine.Object;
 namespace LoogaSoft.Terrain.Tests
 {
     // A plain URP asset without renderer features and without camera textures. The assets of the project do not change.
-    internal sealed class TemporaryPipeline : IDisposable
+    public sealed class TemporaryPipeline : IDisposable
     {
+        public enum Path
+        {
+            Deferred,
+            Forward,
+            // The color pass draws only where its depth is the same as in the depth pass.
+            ForwardDepthPriming
+        }
+
         private readonly RenderPipelineAsset _default = GraphicsSettings.defaultRenderPipeline;
         private readonly RenderPipelineAsset _quality = QualitySettings.renderPipeline;
         private readonly UniversalRendererData _renderer = ScriptableObject.CreateInstance<UniversalRendererData>();
@@ -24,9 +32,10 @@ namespace LoogaSoft.Terrain.Tests
             GraphicsSettings.defaultRenderPipeline = QualitySettings.renderPipeline = _pipeline;
         }
 
-        internal void UseDeferred()
+        internal void Use(Path path)
         {
-            _renderer.renderingMode = RenderingMode.Deferred;
+            _renderer.renderingMode = path == Path.Deferred ? RenderingMode.Deferred : RenderingMode.Forward;
+            _renderer.depthPrimingMode = path == Path.ForwardDepthPriming ? DepthPrimingMode.Forced : DepthPrimingMode.Disabled;
         }
 
         public void Dispose()

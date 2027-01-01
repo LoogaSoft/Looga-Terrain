@@ -20,6 +20,11 @@
   (`LoogaTerrain.GroundTintPart`). It and `GroundTint` replace `LoogaTerrainSurfaceGlobals`.
 - Changed: the ground tint takes the color of the procedural grass by itself (`ILoogaGroundCoverComposer.TryGetColorMapShade`).
 - Changed: the inspectors show facts and counts as plain text. A box shows only a problem or a step that you must do.
+- Added: Displacement Mapping in the Ground tab, on by default. The ground near the camera has real bumps from the heights of its textures, with
+  the same shape in color, depth and normals. They go up and down around the average of each texture, so plants and objects keep their place. The
+  parallax takes over at the fade distance and along tile edges. Displacement Scale of a layer (before: Parallax Depth) multiplies both. Physics
+  keeps the terrain heights. Only the Looga terrain renderer shows it.
+- Added: the player setting Ground Bumps (Off, Parallax, Displacement) in the quality group Terrain. `TerrainDisplacement.Highest` sets it from code.
 - Changed: all lists in the inspectors have the Looga look and stay inside their box.
 - Changed: the Rendering tab of Looga Terrain has only Pixel Error and Shadow Texel Error. The switch of the terrain renderer is in the Overview tab
   with the name Terrain Rendering. Frustum culling, occlusion culling and
@@ -3115,8 +3120,6 @@
 - Changed: the cache files of rock faces, cliff walls and caves depend on the ground near them, not on whole terrain tiles.
 - Fixed: the first script reload after unsaved height changes stopped the editor for minutes, because all rock formations of the changed terrains
   built two times.
-- Added (test, off by default): `TerrainGroundRelief` gives the ground near the camera real bumps from the texture heights in place of the parallax.
-  It works only in the editor. Plants, objects, physics and shadow maps keep the flat ground.
 
 ## 0.1.0-preview.26 - 2026-10-14
 

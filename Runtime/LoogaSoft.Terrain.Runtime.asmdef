@@ -6,6 +6,7 @@
     "LoogaSoft.Instancing.Runtime",
     "LoogaSoft.GlobalIllumination.Runtime",
     "LoogaSoft.Lighting.Runtime",
+    "LoogaSoft.SunRays.Runtime",
     "LoogaSoft.VirtualGeometry.Runtime",
     "LoogaSoft.VirtualGeometry.Rendering",
     "LoogaSoft.Terrain.Instances",

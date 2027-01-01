@@ -326,17 +326,27 @@ float3 LoogaWeightNormal(float3 normalWS, float3 positionDx, float3 positionDy)
     return SafeNormalize(lerp(normalWS, faceNormal, blend));
 }
 
-// How much real bumps replace the parallax at a position: 1 near the camera, 0 past the fade distance.
-float LoogaReliefFade(float3 positionWS)
+// The displacement (LoogaTerrainSurfaceDisplacement.hlsl) at a position: 1 near the camera, 0 past the fade distance. Only
+// the Looga TerrainRenderer has it, and a cache page has no camera.
+float LoogaDisplacementFade(float3 positionWS)
 {
-    return _LoogaRelief.x > 0.0
-        ? 1.0 - smoothstep(_LoogaRelief.y, _LoogaRelief.z, distance(positionWS, GetCameraPositionWS())) : 0.0;
+    #if defined(LOOGA_TERRAIN_PATCHES) && !defined(LOOGA_SURFACE_VT_PAGE)
+        return _LoogaDisplacementView.x > 0.0 && _LoogaDisplacement.x > 0.0
+            ? 1.0 - smoothstep(_LoogaDisplacement.y, _LoogaDisplacement.z, distance(positionWS, GetCameraPositionWS())) : 0.0;
+    #else
+        return 0.0;
+    #endif
 }
 
-// 1 for a layer with real bumps.
-float LoogaReliefLayer(int layer)
+// The meters along a tile edge where the displacement ends. The control maps of two tiles can differ there, so only the
+// flat ground has no gaps. The parallax takes its place.
+#define LOOGA_DISPLACEMENT_TILE_EDGE 0.25
+
+// The part of the bumps that is displacement. The parallax shows the rest.
+float LoogaDisplacementShare(float3 positionWS, float2 uv)
 {
-    return _LoogaRelief.w < 0.0 || layer == (int)_LoogaRelief.w ? 1.0 : 0.0;
+    float2 tileEdge = min(uv, 1.0 - uv) * _LoogaTerrainSize.xy;
+    return LoogaDisplacementFade(positionWS) * smoothstep(0.0, LOOGA_DISPLACEMENT_TILE_EDGE, min(tileEdge.x, tileEdge.y));
 }
 
 half3 LoogaTriplanarWeights(float3 normal)
@@ -361,8 +371,8 @@ LoogaTriplanar PrepareLoogaTriplanar(float3 positionWS, float3 positionDx, float
     triplanar.positionDx = positionDx * footprintScale;
     triplanar.positionDy = positionDy * footprintScale;
     #if defined(LOOGA_SURFACE_TRIPLANAR)
-        // The faces of real bumps are small details of the layer. They must not turn to the side projections.
-        float3 weightNormal = LoogaReliefFade(positionWS) > 0.0 ? normalWS
+        // The faces of the displacement are small details of the layer. They must not turn to the side projections.
+        float3 weightNormal = LoogaDisplacementFade(positionWS) > 0.0 ? normalWS
             : LoogaWeightNormal(normalWS, positionDx, positionDy);
         triplanar.weights = LoogaTriplanarWeights(weightNormal);
         triplanar.signX = weightNormal.x < 0 ? -1.0 : 1.0;
@@ -1648,19 +1658,21 @@ half LoogaParallaxSunVisibility(int layer, float2 hitUV, float hitDepth, float2 
 // Parallax depends on the view, so it never goes into a cache page. It fades with the true camera distance: the fade
 // distance of the screen-footprint mode grows with a small viewport and at grazing angles, and turned parallax off
 // close to the camera.
-float2 LoogaParallaxOffset(LoogaTriplanar triplanar, LoogaLayerSelection selection, out half sunVisibility,
-    inout uint sampleCount)
+// displacementShare: LoogaDisplacementShare. Displaced ground has no offset, but it can need the self-shadow.
+float2 LoogaParallaxOffset(LoogaTriplanar triplanar, LoogaLayerSelection selection, float displacementShare,
+    out half sunVisibility, inout uint sampleCount)
 {
     sunVisibility = 1.0h;
     int layer = selection.indices.x;
     float cameraDistance = distance(triplanar.positionWS, GetCameraPositionWS());
-    float depth = _LoogaParallax.x * triplanar.weights.y * LoadLoogaLayer(layer, LOOGA_LAYER_ROW_HEIGHT).w
-        * (1.0 - smoothstep(_LoogaParallax.y, _LoogaParallax.z, cameraDistance))
-        * saturate((selection.weights.x - selection.weights.y) * 4.0)
-        * (1.0 - LoogaReliefFade(triplanar.positionWS) * LoogaReliefLayer(layer));
+    float scale = triplanar.weights.y * LoadLoogaLayer(layer, LOOGA_LAYER_ROW_HEIGHT).w
+        * saturate((selection.weights.x - selection.weights.y) * 4.0);
+    float depth = _LoogaParallax.x * scale * (1.0 - smoothstep(_LoogaParallax.y, _LoogaParallax.z, cameraDistance))
+        * (1.0 - displacementShare) * (1.0 - _LoogaParallaxOff);
+    float shadowDepth = depth + _LoogaDisplacement.x * scale * displacementShare * _LoogaDisplacementView.w;
     float2 offset = 0;
     UNITY_BRANCH
-    if (depth > 0.0005)
+    if (max(depth, shadowDepth) > 0.0005)
     {
         // The ray offset at the full depth. A minimum view elevation limits the offset at grazing angles.
         float3 view = normalize(triplanar.positionWS - GetCameraPositionWS());
@@ -1692,8 +1704,8 @@ float2 LoogaParallaxOffset(LoogaTriplanar triplanar, LoogaLayerSelection selecti
         }
 
         // A steep view needs fewer steps. The ray and the surface depth are fractions of the full depth.
-        int steps = (int)round(lerp(_LoogaParallax.w, 4.0, saturate((elevation - 0.25) / 0.75)));
-        float stepSize = 1.0 / steps;
+        int steps = depth > 0.0005 ? (int)round(lerp(_LoogaParallax.w, 4.0, saturate((elevation - 0.25) / 0.75))) : 0;
+        float stepSize = 1.0 / max(steps, 1);
         float previousRay = 0;
         float previousSurface = 1.0 - SampleLoogaParallaxHeight(layer, uvs.uv, uvs, offset0, offset1, offset2,
             stochasticWeights, setup.stochastic, sampleCount);
@@ -1725,7 +1737,7 @@ float2 LoogaParallaxOffset(LoogaTriplanar triplanar, LoogaLayerSelection selecti
         {
             light = normalize(light);
             LoogaTriplanar lit = triplanar;
-            lit.positionWS.xz += light.xz / max(light.y, 0.2) * depth;
+            lit.positionWS.xz += light.xz / max(light.y, 0.2) * shadowDepth;
             float2 uvLight = GetLoogaLayerProjection(lit, 1, setup.uvRow, setup.rotation).uv - uvs.uv;
             sunVisibility = LoogaParallaxSunVisibility(layer, uvs.uv + uvRay * hit, hit, uvLight, uvs, offset0,
                 offset1, offset2, stochasticWeights, setup.stochastic, sampleCount);
@@ -1851,10 +1863,10 @@ LoogaSurfaceOutput EvaluateLoogaTerrainSurface(LoogaSurfaceInput input)
     half parallaxSunVisibility = 1.0h;
     #if !defined(LOOGA_SURFACE_VT_PAGE)
         UNITY_BRANCH
-        if (_LoogaParallax.x > 0)
+        if (_LoogaParallax.x > 0 || _LoogaDisplacement.x > 0)
         {
-            triplanar.positionWS.xz += LoogaParallaxOffset(triplanar, selection, parallaxSunVisibility,
-                sampleCount);
+            triplanar.positionWS.xz += LoogaParallaxOffset(triplanar, selection,
+                LoogaDisplacementShare(input.positionWS, input.controlUV), parallaxSunVisibility, sampleCount);
         }
     #endif
     float resampleFade = LoogaResampleFade(input.cameraDistance, input.positionWS.xz);

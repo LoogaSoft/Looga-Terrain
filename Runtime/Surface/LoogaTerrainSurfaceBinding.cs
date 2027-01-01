@@ -612,7 +612,7 @@ namespace LoogaSoft.Terrain.Surface
                 _renderer = _tileRenderer;
                 _renderer.BindMaterialProperties += FillRendererValues;
             }
-            _renderer.SetSurfaceOverride(Owner, patches);
+            _renderer.SetSurfaceOverride(Owner, patches, _surface.DisplacementShader);
             // The renderer copies the surface values into its own material.
             _renderer.RefreshSurface();
         }

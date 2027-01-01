@@ -20,9 +20,8 @@ namespace LoogaSoft.Terrain
         {
             // Only for tuning and comparisons.
             LoogaGraphicsOptions.MarkDeveloperSettings("LoogaOceanWaves.PauseWhenHidden", "LoogaWaterReflectionFeature.MergeDepthDraws",
-                "LoogaWaterReflectionFeature.SkipHiddenWater", "TerrainGroundRelief.Height", "TerrainGroundRelief.Layer",
-                "TerrainGroundRelief.FadeStart", "TerrainGroundRelief.FadeEnd", "TerrainGroundRelief.EdgePixels",
-                "TerrainGroundRelief.SmallestEdge", "TerrainGroundShading.TileDistance",
+                "LoogaWaterReflectionFeature.SkipHiddenWater", "TerrainDisplacement.EdgePixels",
+                "TerrainDisplacement.SmallestEdge", "TerrainGroundShading.TileDistance",
                 "TerrainRenderer.OcclusionCulling", "TerrainRenderer.ShadowBindingReuse", "TerrainVirtualTexture.ShadeDirectly");
             LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.small-plant-density", LoogaQualityGroup.Foliage,
                 "Grass And Small Plants",
@@ -54,10 +53,13 @@ namespace LoogaSoft.Terrain
                 "Each Pixel: each pixel alone, in compute (faster, the same picture).\n" +
                 "Shared (default): pixels that look alike share one calculation, as the plants do (fastest, the ground is a little softer).",
                 new[] { "Off", "Each Pixel", "Shared" }, SetGroundShading));
-            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.ground-relief", LoogaDeveloperTopics.Ground, "Real Ground Bumps (Test)",
-                "The bumps of the ground textures near the camera.\nOff (default): parallax, an effect on a flat ground.\n" +
-                "On: real shapes. Only for a comparison in the editor: a built game does not contain it.",
-                new[] { "Off", "On" }, level => TerrainGroundRelief.Enabled = level > 0).WithProjectLevel(0));
+            LoogaGraphicsOptions.Register(new LoogaGraphicsOption("looga.ground-bumps", LoogaQualityGroup.Terrain, "Ground Bumps",
+                "How the stones and holes of the ground near the camera look.\nOff: flat.\n" +
+                "Parallax: an effect that looks deep, on a flat ground.\nDisplacement: real shapes.\n" +
+                "The terrain surface decides which of them it uses.",
+                new[] { "Off", "Parallax", "Displacement" }, new[] { 0, 2 },
+                level => TerrainDisplacement.Highest = level < 0 ? GroundBumps.Displacement : (GroundBumps)level)
+                .ForPlayers().WithProjectLevel(2));
         }
 
         private static void SetWaterReflections(int level)

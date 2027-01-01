@@ -165,6 +165,32 @@ namespace LoogaSoft.Terrain.Surface
         }
 
         /// <summary>
+        /// Displacement of the ground near the camera: the texture heights (albedo alpha) move the surface up and down around
+        /// the average of each texture. It needs the Looga TerrainRenderer. The parallax takes over where it ends.
+        /// </summary>
+        [Serializable]
+        public sealed class DisplacementSettings
+        {
+            [SerializeField] private bool _enabled = true;
+            [Tooltip("Height in meters between the lowest and the highest point of a texture. The average of the texture stays on " +
+                "the terrain surface. Displacement Scale of a layer multiplies it. Only the Looga terrain renderer shows it.")]
+            [Range(0f, 0.5f)]
+            [SerializeField] private float _height = 0.1f;
+            [Tooltip("Camera distance in meters where the displacement starts to fade out.")]
+            [Min(0f)]
+            [SerializeField] private float _fadeStart = 15f;
+            [Tooltip("Camera distance in meters where the displacement is off. A larger distance costs more.")]
+            [Range(1f, 100f)]
+            [SerializeField] private float _fadeEnd = 25f;
+
+            public bool Enabled { get => _enabled; set => _enabled = value; }
+            public float Height { get => _height; set => _height = Mathf.Clamp(value, 0f, 0.5f); }
+            public float FadeStart { get => _fadeStart; set => _fadeStart = Mathf.Max(0f, value); }
+            public float FadeEnd { get => _fadeEnd; set => _fadeEnd = Mathf.Clamp(value, 1f, 100f); }
+            public bool IsActive => _enabled && _height > 0f;
+        }
+
+        /// <summary>
         /// Detail of the far ground, where the texture detail is smaller than a pixel: coarse world strata on steep
         /// ground and the curvature of the terrain shape. Both fade in with the camera distance.
         /// </summary>
@@ -810,7 +836,8 @@ namespace LoogaSoft.Terrain.Surface
             [Tooltip("Added to the global height blend contrast for this layer. 0 = no change.")]
             [Range(-1f, 1f)]
             [SerializeField] private float _interpolationContrast;
-            [Tooltip("Multiplier of the parallax depth on this layer. 0 keeps the layer flat, for example pavement.")]
+            [Tooltip("Multiplier of the displacement height and of the parallax depth on this layer. 0 keeps the layer flat, for " +
+                "example pavement.")]
             [Range(0f, 2f)]
             [SerializeField] private float _parallaxDepth = 1f;
 
@@ -876,6 +903,7 @@ namespace LoogaSoft.Terrain.Surface
             public float HeightOffset { get => _heightOffset; set => _heightOffset = value; }
             public float HeightContrast { get => _heightContrast; set => _heightContrast = value; }
             public float InterpolationContrast { get => _interpolationContrast; set => _interpolationContrast = value; }
+            /// <summary>Multiplier of the displacement height and of the parallax depth.</summary>
             public float ParallaxDepth { get => _parallaxDepth; set => _parallaxDepth = Mathf.Clamp(value, 0f, 2f); }
             public float DetailNoiseStrength { get => _detailNoiseStrength; set => _detailNoiseStrength = value; }
             public float DistanceNoiseStrength { get => _distanceNoiseStrength; set => _distanceNoiseStrength = value; }
@@ -895,6 +923,7 @@ namespace LoogaSoft.Terrain.Surface
         public const string NativeShaderName = "Looga/Terrain/Surface";
         /// <summary>Shader name of the Looga TerrainRenderer target.</summary>
         public const string PatchesShaderName = "Looga/Terrain/Surface (Patches)";
+        public const string DisplacementShaderName = "Looga/Terrain/Surface (Displacement)";
         /// <summary>Shader name of the mesh target: the surface on a mesh over the terrain ground.</summary>
         public const string MeshShaderName = "Looga/Terrain/Surface (Mesh)";
         /// <summary>Shader keyword of the quality packing layout.</summary>
@@ -948,6 +977,7 @@ namespace LoogaSoft.Terrain.Surface
         private static readonly int Triplanar2Id = Shader.PropertyToID("_LoogaTriplanar2");
         private static readonly int ParallaxId = Shader.PropertyToID("_LoogaParallax");
         private static readonly int ParallaxShadowId = Shader.PropertyToID("_LoogaParallaxShadow");
+        private static readonly int DisplacementId = Shader.PropertyToID("_LoogaDisplacement");
         private static readonly int FarDetailId = Shader.PropertyToID("_LoogaFarDetail");
         private static readonly int FarStrataId = Shader.PropertyToID("_LoogaFarStrata");
         private static readonly int FarCurvatureId = Shader.PropertyToID("_LoogaFarCurvature");
@@ -1062,6 +1092,8 @@ namespace LoogaSoft.Terrain.Surface
 
         [SerializeField] private TriplanarSettings _triplanar = new();
 
+        [SerializeField] private DisplacementSettings _displacement = new();
+
         [SerializeField] private ParallaxSettings _parallax = new();
 
         [SerializeField] private AntiTilingSettings _antiTiling = new();
@@ -1083,12 +1115,14 @@ namespace LoogaSoft.Terrain.Surface
         // A player build has only the shaders that an asset refers to, so the names of the shaders are not sufficient.
         [SerializeField, HideInInspector] private Shader _nativeShader;
         [SerializeField, HideInInspector] private Shader _patchesShader;
+        [SerializeField, HideInInspector] private Shader _displacementShader;
         [SerializeField, HideInInspector] private Shader _meshShader;
         // Saved materials with the keywords of the surface. A player build keeps only the shader feature variants that
         // saved materials use, and the surface creates its materials at runtime. Without them the terrain rendered
         // black in players. The editor writes them before each player build (LoogaTerrainSurfaceBuildVariants).
         [SerializeField, HideInInspector] private Material _nativeVariants;
         [SerializeField, HideInInspector] private Material _patchesVariants;
+        [SerializeField, HideInInspector] private Material _displacementVariants;
         [SerializeField, HideInInspector] private Material _meshVariants;
 
         // Meters of fade distance per meter of screen footprint: a screen of 1440 pixels with a field of view of 60 degrees.
@@ -1145,6 +1179,7 @@ namespace LoogaSoft.Terrain.Surface
         public Vector3 SaturationLuminance => _saturationLuminance;
         public AntiTilingSettings AntiTiling => _antiTiling ??= new AntiTilingSettings();
         public TriplanarSettings Triplanar => _triplanar ??= new TriplanarSettings();
+        public DisplacementSettings Displacement => _displacement ??= new DisplacementSettings();
         public ParallaxSettings Parallax => _parallax ??= new ParallaxSettings();
         public FarDetailSettings FarDetail => _farDetail ??= new FarDetailSettings();
         public SurfaceFieldSettings Fields => _fields ??= new SurfaceFieldSettings();
@@ -1205,6 +1240,19 @@ namespace LoogaSoft.Terrain.Surface
             }
         }
 
+        /// <summary>The shader of the patches near the camera with displacement, or null while the surface has none.</summary>
+        public Shader DisplacementShader
+        {
+            get
+            {
+                if (!Displacement.IsActive) return null;
+#if UNITY_EDITOR
+                FindShaders();
+#endif
+                return _displacementShader;
+            }
+        }
+
         /// <summary>
         /// Shared material of the mesh target, for a mesh that shows the terrain surface over the terrain ground, for
         /// example the soil on top of a cliff wall. The renderer block holds the tile values of the terrain
@@ -1239,6 +1287,7 @@ namespace LoogaSoft.Terrain.Surface
         {
             _nativeShader = Shader.Find(NativeShaderName);
             _patchesShader = Shader.Find(PatchesShaderName);
+            _displacementShader = Shader.Find(DisplacementShaderName);
             _meshShader = Shader.Find(MeshShaderName);
         }
 
@@ -1436,6 +1485,13 @@ namespace LoogaSoft.Terrain.Surface
             NotifyChanged();
         }
 
+        /// <summary>Replaces the displacement settings.</summary>
+        public void SetDisplacement(DisplacementSettings settings)
+        {
+            _displacement = settings ?? new DisplacementSettings();
+            NotifyChanged();
+        }
+
         /// <summary>Replaces the parallax settings.</summary>
         public void SetParallax(ParallaxSettings settings)
         {
@@ -1583,6 +1639,7 @@ namespace LoogaSoft.Terrain.Surface
             FindShaders();
             bool changed = UpdateBuildVariant(ref _nativeVariants, _nativeShader, " (Native Variants)");
             changed |= UpdateBuildVariant(ref _patchesVariants, _patchesShader, " (Patches Variants)");
+            changed |= UpdateBuildVariant(ref _displacementVariants, _displacementShader, " (Displacement Variants)");
             changed |= UpdateBuildVariant(ref _meshVariants, _meshShader, " (Mesh Variants)");
             if (changed) UnityEditor.EditorUtility.SetDirty(this);
             return changed;
@@ -1593,6 +1650,7 @@ namespace LoogaSoft.Terrain.Surface
         {
             bool found = FindShader(ref _nativeShader, NativeShaderName);
             found |= FindShader(ref _patchesShader, PatchesShaderName);
+            found |= FindShader(ref _displacementShader, DisplacementShaderName);
             found |= FindShader(ref _meshShader, MeshShaderName);
             if (found) UnityEditor.EditorUtility.SetDirty(this);
         }
@@ -1653,8 +1711,15 @@ namespace LoogaSoft.Terrain.Surface
             ParallaxSettings parallax = Parallax;
             material.SetVector(ParallaxId, new Vector4(parallax.IsActive ? parallax.Depth : 0f, parallax.FadeStart,
                 Mathf.Max(parallax.FadeEnd, parallax.FadeStart + 0.01f), parallax.MaxSteps));
-            material.SetVector(ParallaxShadowId, new Vector4(parallax.IsActive ? parallax.ShadowStrength : 0f,
+            // Displacement without sun rays uses the same self-shadow.
+            DisplacementSettings displacement = Displacement;
+            material.SetVector(ParallaxShadowId, new Vector4(
+                parallax.IsActive || displacement.IsActive ? parallax.ShadowStrength : 0f,
                 parallax.ShadowSteps, parallax.ShadowSoftness, 0f));
+            material.SetVector(DisplacementId, displacement.IsActive
+                ? new Vector4(displacement.Height, displacement.FadeStart,
+                    Mathf.Max(displacement.FadeEnd, displacement.FadeStart + 0.01f), displacement.Height * LargestLayerScale())
+                : Vector4.zero);
             ApplyFarDetail(material);
             ApplyFields(material);
             foreach ((int id, Vector4 value) in CoverValues())
@@ -1666,6 +1731,16 @@ namespace LoogaSoft.Terrain.Surface
             Vector4 curvature = material.GetVector(FarCurvatureId);
             Vector4 controlNoise = material.GetVector(ControlNoiseId);
             material.SetFloat(DependencyRadiusId, (curvature.x > 0f ? curvature.y : 0f) + 1.4f * controlNoise.y);
+        }
+
+        private float LargestLayerScale()
+        {
+            float largest = 0f;
+            foreach (Layer layer in Layers)
+            {
+                largest = Mathf.Max(largest, layer.ParallaxDepth);
+            }
+            return largest;
         }
 
         /// <summary>

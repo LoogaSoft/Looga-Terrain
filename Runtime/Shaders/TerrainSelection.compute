@@ -58,8 +58,9 @@ uint2 _BuildExtent;
 uint _NodeCount;
 uint _HeightResolution;
 uint _FixedEdges;
-// Real bumps near the camera (TerrainGroundRelief.cs): x distance of the smallest patches (0 = off), y height in meters.
-float4 _ReliefSelect;
+// The displacement near the camera (TerrainDisplacement.cs): x distance of the smallest patches (0 = off), y the largest height
+// in meters, up and down.
+float4 _DisplacementSelect;
 
 uint NodeIndex(uint2 origin, uint size)
 {
@@ -191,13 +192,13 @@ bool CameraSplits(TileParameters tile, uint nodeOffset, uint2 origin, uint size)
     return metric * _CameraSettings.x > threshold * distanceToPatch;
 }
 
-// The ground with real bumps needs the smallest patches, because its triangles split a limited number of times.
-bool NeedsReliefPatch(TileParameters tile, uint nodeOffset, uint2 origin, uint size)
+// Displaced ground needs the smallest patches, because its triangles split a limited number of times.
+bool NeedsDisplacementPatch(TileParameters tile, uint nodeOffset, uint2 origin, uint size)
 {
-    if (_ReliefSelect.x <= 0) return false;
+    if (_DisplacementSelect.x <= 0) return false;
     float3 minimum, maximum;
     PatchBounds(tile, nodeOffset, origin, size, minimum, maximum);
-    return distance(clamp(_CameraPosition.xyz, minimum, maximum), _CameraPosition.xyz) < _ReliefSelect.x;
+    return distance(clamp(_CameraPosition.xyz, minimum, maximum), _CameraPosition.xyz) < _DisplacementSelect.x;
 }
 
 bool ShouldSplit(TileParameters tile, uint nodeOffset, uint2 origin, uint size)
@@ -212,7 +213,7 @@ bool ShouldSplit(TileParameters tile, uint nodeOffset, uint2 origin, uint size)
         split = true;
         if (!fixedBoundary)
         {
-            split = CameraSplits(tile, nodeOffset, origin, size) || NeedsReliefPatch(tile, nodeOffset, origin, size);
+            split = CameraSplits(tile, nodeOffset, origin, size) || NeedsDisplacementPatch(tile, nodeOffset, origin, size);
         }
     }
     return split;
@@ -228,8 +229,8 @@ void StitchedBounds(TileParameters tile, uint nodeOffset, uint2 origin, uint siz
     uint2 boundOrigin = origin / boundSize * boundSize;
     float4 bound = asfloat(LoadNode(nodeOffset + NodeIndex(boundOrigin, boundSize)));
     minimum.xz = tile.origin.xz + (float2)boundOrigin / _PatchCount * tile.size.xz;
-    minimum.y = tile.origin.y + bound.x * tile.size.y - 0.01 - _ReliefSelect.y;
-    maximum.y = tile.origin.y + bound.y * tile.size.y + 0.01 + _ReliefSelect.y;
+    minimum.y = tile.origin.y + bound.x * tile.size.y - 0.01 - _DisplacementSelect.y;
+    maximum.y = tile.origin.y + bound.y * tile.size.y + 0.01 + _DisplacementSelect.y;
 }
 
 bool IsVisible(TileParameters tile, uint nodeOffset, uint2 origin, uint size)

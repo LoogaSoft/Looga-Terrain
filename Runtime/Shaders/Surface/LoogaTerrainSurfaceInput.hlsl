@@ -60,6 +60,8 @@ CBUFFER_START(UnityPerMaterial)
     float4 _LoogaParallaxShadow;     // x main light self-shadow strength (0 = off), y steps toward the light,
                                      // z softness as a fraction of the depth
     // World colour tint. A strength of 0 or a blend mode of 0 turns it off.
+    float4 _LoogaDisplacement;       // x height in meters (0 = off), y fade start, z fade end distance, w the largest
+                                     // height of a layer in meters
     float4 _LoogaWorldColor;         // x near strength, y far strength, z fade start, w fade end distance
     float4 _LoogaWorldColor2;        // x blend mode (0 off, 1 multiply x2, 2 overlay, 3 cross-fade), y cosine of the
                                      // slope where the fade-out starts, z where it ends
@@ -92,9 +94,12 @@ CBUFFER_START(UnityPerMaterial)
     float _LoogaControlCount;        // Per tile: number of bound control maps
 CBUFFER_END
 
-// Global: the real bumps near the camera (TerrainGroundRelief.cs). x height in meters (0 = off), y fade start, z fade end
-// distance, w the only layer with bumps (-1 = all).
-float4 _LoogaRelief;
+// Globals of the bumps (TerrainDisplacement.cs). View: x 1 = the draws of this camera have displacement, y the smallest
+// triangle edge in meters, z the edge in meters for each meter of distance, w 1 = the bumps shade themselves in the
+// shader, because the shadows of the scene do not see them.
+float4 _LoogaDisplacementView;
+// 1 = no parallax.
+float _LoogaParallaxOff;
 
 TEXTURE2D_ARRAY(_LoogaAlbedoArray);
 SAMPLER(sampler_LoogaAlbedoArray);

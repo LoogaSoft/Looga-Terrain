@@ -1,6 +1,6 @@
-// Test (TerrainGroundRelief.cs): the patches of a tile near the camera with real bumps. Only the G-buffer pass has them. The
-// other passes and all property values are the same as in "Looga/Terrain/Surface (Patches)".
-Shader "Looga/Terrain/Surface (Relief)"
+// The patches of a tile near the camera with displacement (LoogaTerrainSurfaceDisplacement.hlsl). All passes of a camera have
+// the same bumps. The properties and the pass code are the same as in "Looga/Terrain/Surface (Patches)".
+Shader "Looga/Terrain/Surface (Displacement)"
 {
     Properties
     {
@@ -37,6 +37,7 @@ Shader "Looga/Terrain/Surface (Relief)"
         [HideInInspector] _LoogaTriplanar2("Triplanar 2", Vector) = (0, 0.2, 1, 0.05)
         [HideInInspector] _LoogaParallax("Parallax", Vector) = (0, 8, 25, 12)
         [HideInInspector] _LoogaParallaxShadow("Parallax Shadow", Vector) = (0, 6, 0.25, 0)
+        [HideInInspector] _LoogaDisplacement("Displacement", Vector) = (0, 15, 25, 0)
         [HideInInspector] _LoogaWorldColor("World Colour", Vector) = (0, 0, 50, 500)
         [HideInInspector] _LoogaWorldColor2("World Colour 2", Vector) = (0, -1, -2, 0)
         [HideInInspector] _LoogaGroundCover("Ground Cover", Vector) = (0, 30, 130, 2.5)
@@ -107,13 +108,13 @@ Shader "Looga/Terrain/Surface (Relief)"
 
             HLSLPROGRAM
             #pragma target 5.0
-            #pragma vertex LoogaReliefVertex
-            #pragma hull LoogaReliefHull
-            #pragma domain LoogaReliefDomain
+            #pragma vertex LoogaDisplacementVertex
+            #pragma hull LoogaDisplacementHull
+            #pragma domain LoogaDisplacementDomain
             #pragma fragment LoogaTerrainGBufferFragment
-            #pragma shader_feature_local _ LOOGA_SURFACE_PACK_QUALITY
+            #pragma shader_feature_local_fragment _ LOOGA_SURFACE_PACK_QUALITY
             #pragma shader_feature_local _ LOOGA_SURFACE_TRIPLANAR
-            #pragma shader_feature_local _ LOOGA_SURFACE_HEIGHT_BLEND
+            #pragma shader_feature_local_fragment _ LOOGA_SURFACE_HEIGHT_BLEND
             #pragma exclude_renderers gles3 glcore
             #pragma multi_compile _ EVALUATE_SH_MIXED EVALUATE_SH_VERTEX
             #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
@@ -135,16 +136,102 @@ Shader "Looga/Terrain/Surface (Relief)"
             #define LOOGA_TERRAIN_LIT_PASS 1
             #define LOOGA_TERRAIN_GBUFFER 1
             #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceNativePasses.hlsl"
-            #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceRelief.hlsl"
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceDisplacement.hlsl"
             ENDHLSL
         }
 
-        UsePass "Looga/Terrain/Surface (Patches)/FORWARDLIT"
+        Pass
+        {
+            Name "ForwardLit"
+            Tags { "LightMode" = "UniversalForward" }
+
+            HLSLPROGRAM
+            #pragma target 5.0
+            #pragma vertex LoogaDisplacementVertex
+            #pragma hull LoogaDisplacementHull
+            #pragma domain LoogaDisplacementDomain
+            #pragma fragment LoogaTerrainForwardFragment
+            #pragma shader_feature_local_fragment _ LOOGA_SURFACE_PACK_QUALITY
+            #pragma shader_feature_local _ LOOGA_SURFACE_TRIPLANAR
+            #pragma shader_feature_local_fragment _ LOOGA_SURFACE_HEIGHT_BLEND
+            #pragma exclude_renderers gles3 glcore
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile _ _ADDITIONAL_LIGHTS_VERTEX _ADDITIONAL_LIGHTS
+            #pragma multi_compile _ _LIGHT_LAYERS
+            #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile _ EVALUATE_SH_MIXED EVALUATE_SH_VERTEX
+            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BLENDING
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Fog.hlsl"
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ProbeVolumeVariants.hlsl"
+            #pragma multi_compile_instancing
+            #define LOOGA_TERRAIN_PATCHES 1
+
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #define LOOGA_TERRAIN_LIT_PASS 1
+            #define LOOGA_TERRAIN_FORWARD 1
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceNativePasses.hlsl"
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceDisplacement.hlsl"
+            ENDHLSL
+        }
 
         UsePass "Looga/Terrain/Surface (Patches)/SHADOWCASTER"
 
-        UsePass "Looga/Terrain/Surface (Patches)/DEPTHONLY"
+        Pass
+        {
+            Name "DepthOnly"
+            Tags { "LightMode" = "DepthOnly" }
+            ZWrite On
+            ColorMask R
 
-        UsePass "Looga/Terrain/Surface (Patches)/DEPTHNORMALS"
+            HLSLPROGRAM
+            #pragma target 5.0
+            #pragma vertex LoogaDisplacementVertex
+            #pragma hull LoogaDisplacementHull
+            #pragma domain LoogaDisplacementDomain
+            #pragma fragment LoogaTerrainDepthFragment
+            #pragma shader_feature_local _ LOOGA_SURFACE_TRIPLANAR
+            #pragma exclude_renderers gles3 glcore
+            #pragma multi_compile_instancing
+            #define LOOGA_TERRAIN_PATCHES 1
+
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+            #define LOOGA_TERRAIN_DEPTH_PASS 1
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceNativePasses.hlsl"
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceDisplacement.hlsl"
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "DepthNormals"
+            Tags { "LightMode" = "DepthNormals" }
+            ZWrite On
+
+            HLSLPROGRAM
+            #pragma target 5.0
+            #pragma vertex LoogaDisplacementVertex
+            #pragma hull LoogaDisplacementHull
+            #pragma domain LoogaDisplacementDomain
+            #pragma fragment LoogaTerrainDepthNormalsFragment
+            #pragma shader_feature_local _ LOOGA_SURFACE_TRIPLANAR
+            #pragma exclude_renderers gles3 glcore
+            #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl"
+            #pragma multi_compile_instancing
+            #define LOOGA_TERRAIN_PATCHES 1
+
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+            #define LOOGA_TERRAIN_DEPTH_PASS 1
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceNativePasses.hlsl"
+            #include "Packages/com.loogasoft.loogaterrain/Runtime/Shaders/Surface/LoogaTerrainSurfaceDisplacement.hlsl"
+            ENDHLSL
+        }
     }
 }

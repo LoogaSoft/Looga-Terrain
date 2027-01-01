@@ -46,6 +46,8 @@ Shader "Hidden/Looga/Terrain/BatchedShadows"
         static uint _DrawLodBase;
         float3 _LightDirection;
         float3 _LightPosition;
+        // Global, in meters (LoogaShadowGround.cs): displaced ground goes below the heights of the terrain.
+        float _LoogaShadowGroundLowering;
         uint LoogaNeighborSize(float2 cell)
         {
             int tile = _ShadowTile;
@@ -114,6 +116,7 @@ Shader "Hidden/Looga/Terrain/BatchedShadows"
             uv = LoogaPatchUV(grid, packed);
             Tile tile = _DrawTiles[_ShadowTile];
             world = tile.origin.xyz + float3(uv.x * tile.size.x, Height(uv) * tile.size.y, uv.y * tile.size.z);
+            world.y -= _LoogaShadowGroundLowering;
             float step = 1.0 / (_DrawHeightResolution - 1);
             float2 low = max(0, uv-step), high = min(1, uv+step);
             float dx = (Height(float2(high.x, uv.y))-Height(float2(low.x, uv.y))) * tile.size.y;
