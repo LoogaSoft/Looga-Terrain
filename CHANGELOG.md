@@ -52,8 +52,9 @@
 - Changed: the virtual texture stores the emission of Looga surfaces in 8 bits. Only a page producer, for example for MicroSplat, has high range.
 - Changed: a Looga surface always reads packed layer maps. Removed: `PackControls` and `ShareGroundWithPlants` of `LoogaTerrain`.
 - Changed: Steep Slopes has the name Triplanar Mapping, and Depth Near Camera has the name Parallax Occlusion Mapping. Both show only once.
-- Changed: Looga Terrain and the inspector of a surface have the tabs Textures (also Blending) and Shading (Bumps, Detail and Color). Each feature
-  has its own switch, and a mode shows only its own values.
+- Changed: Looga Terrain and the inspector of a surface have the tabs Textures and Shading, without foldouts. Textures has the settings that always
+  apply: the texture arrays, virtual texturing and blending. Shading has one list of all features with their switches, and shows the settings of the
+  selected feature below it. A mode shows only its own values. Normal Noise is one feature with a count, and Noise Height has the name Height Noise.
 - Added: the Layers tab of Looga Terrain, also in the inspector of a surface. It shows one layer at a time with a preview, arrows to the previous and
   next layer, and all its settings. It replaces the layer list: buttons add, remove and move a layer. A layer that the terrains use keeps its number.
 - Changed: the array builder always makes a missing height and occlusion from the normal map, as MicroSplat does, and always compresses with normal

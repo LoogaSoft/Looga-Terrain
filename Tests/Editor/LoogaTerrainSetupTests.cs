@@ -381,6 +381,50 @@ namespace LoogaSoft.Terrain.Tests
         }
 
         [Test]
+        public void ShadingTabDrawsAndSwitchesEachFeature()
+        {
+            var surface = ScriptableObject.CreateInstance<LoogaTerrainSurface>();
+            surface.name = "Feature Test";
+            surface.SetLayers(new[] { new LoogaTerrainSurface.Layer() });
+            surface.WorldColor.Blend = LoogaTerrainSurface.WorldColorBlend.CrossFade;
+            LoogaTerrain world = CreateWorld();
+            world.Surface = surface;
+            var editor = (LoogaTerrainSurfaceEditor)UnityEditor.Editor.CreateEditor(surface);
+            SessionState.SetInt(LoogaTerrainEditor.TabKey, 3);
+            var window = ScriptableObject.CreateInstance<InspectorWindow>();
+            try
+            {
+                window.Inspector = UnityEditor.Editor.CreateEditor(world);
+                window.Show();
+                foreach (TerrainFeature feature in editor.Features)
+                {
+                    SessionState.SetString(LoogaTerrainSurfaceEditor.FeatureKey, feature.Title);
+                    bool before = feature.IsOn();
+                    for (int step = 1; step <= 2; step++)
+                    {
+                        feature.Switch(before == (step == 2));
+                        editor.serializedObject.ApplyModifiedProperties();
+                        Assert.That(feature.IsOn(), Is.EqualTo(before == (step == 2)), feature.Title);
+                        // Unity logs an exception in the inspector as an error, which fails the test.
+                        window.SendEvent(new Event { type = EventType.Layout });
+                        window.SendEvent(new Event { type = EventType.Repaint });
+                    }
+                }
+                Assert.That(surface.WorldColor.Blend, Is.EqualTo(LoogaTerrainSurface.WorldColorBlend.CrossFade));
+                Assert.That(editor.Features.Select(feature => feature.Title), Is.Unique);
+            }
+            finally
+            {
+                Object.DestroyImmediate(window.Inspector);
+                window.Close();
+                SessionState.EraseInt(LoogaTerrainEditor.TabKey);
+                SessionState.EraseString(LoogaTerrainSurfaceEditor.FeatureKey);
+                Object.DestroyImmediate(editor);
+                Object.DestroyImmediate(surface);
+            }
+        }
+
+        [Test]
         public void SurfaceTabsDrawWithoutASurface([Values(2, 3, 4)] int tab)
         {
             CreateTerrain(null);
