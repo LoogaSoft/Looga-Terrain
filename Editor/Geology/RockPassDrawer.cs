@@ -1,3 +1,4 @@
+using LoogaSoft.Inspector.Editor;
 using LoogaSoft.Terrain.Geology;
 using UnityEditor;
 using UnityEngine;
@@ -47,14 +48,14 @@ namespace LoogaSoft.Terrain.Editor
 
         private static void DrawField(Rect area, ref float y, SerializedProperty field)
         {
-            float height = EditorGUI.GetPropertyHeight(field, true);
-            EditorGUI.PropertyField(new Rect(area.x, y, area.width, height), field, true);
+            float height = LoogaGUI.GetPropertyHeight(field);
+            LoogaGUI.PropertyField(new Rect(area.x, y, area.width, height), field);
             y += height + EditorGUIUtility.standardVerticalSpacing;
         }
 
         private static float FieldHeight(SerializedProperty field)
         {
-            return EditorGUI.GetPropertyHeight(field, true) + EditorGUIUtility.standardVerticalSpacing;
+            return LoogaGUI.GetPropertyHeight(field) + EditorGUIUtility.standardVerticalSpacing;
         }
 
         private static RockPassKind Kind(SerializedProperty property)

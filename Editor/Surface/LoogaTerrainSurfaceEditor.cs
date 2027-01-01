@@ -1,3 +1,4 @@
+using LoogaSoft.Inspector.Editor;
 using UnityEditor;
 using UnityEngine;
 using ArrayState = LoogaSoft.Terrain.Surface.Editor.LoogaTerrainSurfaceArrayBuilder.ArrayState;
@@ -45,7 +46,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
                     case "_maskArray":
                         using (new EditorGUI.DisabledScope(true))
                         {
-                            EditorGUILayout.PropertyField(property, true);
+                            LoogaGUILayout.PropertyField(property, true);
                         }
                         // The state describes one surface. Multi-object editing shows the fields only.
                         if (property.name == "_maskArray" && targets.Length == 1)
@@ -57,7 +58,7 @@ namespace LoogaSoft.Terrain.Surface.Editor
                         EditorGUILayout.IntPopup(property, ResolutionLabels, Resolutions);
                         break;
                     default:
-                        EditorGUILayout.PropertyField(property, true);
+                        LoogaGUILayout.PropertyField(property, true);
                         break;
                 }
             }

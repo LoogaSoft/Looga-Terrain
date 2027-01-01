@@ -1,3 +1,4 @@
+using LoogaSoft.Inspector.Editor;
 using LoogaSoft.Terrain.Geology;
 using Unity.Mathematics;
 using UnityEditor;
@@ -12,7 +13,7 @@ namespace LoogaSoft.Terrain.Editor
         public override void OnInspectorGUI()
         {
             serializedObject.Update();
-            DrawPropertiesExcluding(serializedObject, "m_Script");
+            LoogaGUILayout.PropertyFields(serializedObject, "m_Script");
             bool changed = serializedObject.ApplyModifiedProperties();
 
             BasaltArch arch = (BasaltArch)target;

@@ -18,13 +18,13 @@ namespace LoogaSoft.Terrain.Editor
             {
                 EditorGUILayout.ObjectField("Group", world ? world.FindGroup(tile.transform)?.Root : null, typeof(Transform), true);
             }
-            EditorGUILayout.PropertyField(serializedObject.FindProperty("_data.ControlMaps"),
+            LoogaGUILayout.PropertyField(serializedObject.FindProperty("_data.ControlMaps"),
                 new GUIContent("Saved Ground Data", "The texture layers of this terrain. Empty: the terrain data holds them."));
             // Only a terrain with an exported surface, for example from MicroSplat, has its own materials.
             if (!world || !world.FindSurface(tile.transform))
             {
-                EditorGUILayout.PropertyField(serializedObject.FindProperty("_data.SurfaceMaterial"));
-                EditorGUILayout.PropertyField(serializedObject.FindProperty("_data.PageProducer"));
+                LoogaGUILayout.PropertyField(serializedObject.FindProperty("_data.SurfaceMaterial"));
+                LoogaGUILayout.PropertyField(serializedObject.FindProperty("_data.PageProducer"));
             }
             serializedObject.ApplyModifiedProperties();
 

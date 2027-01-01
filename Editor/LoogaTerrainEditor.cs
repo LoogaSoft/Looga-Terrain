@@ -252,7 +252,7 @@ namespace LoogaSoft.Terrain.Editor
                 SerializedProperty group = groups.GetArrayElementAtIndex(index);
                 Rect row = EditorGUILayout.GetControlRect();
                 float toggles = ToggleColumn * GroupToggles.Length + 22f;
-                EditorGUI.PropertyField(new Rect(row.x, row.y, row.width - toggles, row.height),
+                LoogaGUI.PropertyField(new Rect(row.x, row.y, row.width - toggles, row.height),
                     group.FindPropertyRelative("Root"), GUIContent.none);
                 for (int column = 0; column < GroupToggles.Length; column++)
                 {
@@ -419,7 +419,7 @@ namespace LoogaSoft.Terrain.Editor
                 if (!root) continue;
 
                 EditorGUI.indentLevel++;
-                EditorGUILayout.PropertyField(group.FindPropertyRelative("Surface"),
+                LoogaGUILayout.PropertyField(group.FindPropertyRelative("Surface"),
                     new GUIContent(root.name, "Another surface for these terrains. Empty: the surface above."));
                 EditorGUI.indentLevel--;
             }
@@ -452,8 +452,8 @@ namespace LoogaSoft.Terrain.Editor
 
             SerializedObject serialized = GetSerialized(World.VirtualTextureSettings);
             serialized.Update();
-            EditorGUILayout.PropertyField(serialized.FindProperty("_residentPages"));
-            EditorGUILayout.PropertyField(serialized.FindProperty("_compressCache"));
+            LoogaGUILayout.PropertyField(serialized.FindProperty("_residentPages"));
+            LoogaGUILayout.PropertyField(serialized.FindProperty("_compressCache"));
             serialized.ApplyModifiedProperties();
             DrawFoldout("Virtual Texturing Advanced", false, () => DrawAsset(World.VirtualTextureSettings), "Advanced");
             DrawFoldout("Virtual Texturing State", false, DrawVirtualTextureState, "State");
@@ -653,14 +653,14 @@ namespace LoogaSoft.Terrain.Editor
                 enter = false;
                 if (Array.IndexOf(skipped, child.name) < 0)
                 {
-                    EditorGUILayout.PropertyField(child, true);
+                    LoogaGUILayout.PropertyField(child, true);
                 }
             }
         }
 
         private void Draw(string path, string label, string tooltip)
         {
-            EditorGUILayout.PropertyField(serializedObject.FindProperty(path), new GUIContent(label, tooltip), true);
+            LoogaGUILayout.PropertyField(serializedObject.FindProperty(path), new GUIContent(label, tooltip), true);
         }
 
         private void DrawAsset(UnityEngine.Object asset)

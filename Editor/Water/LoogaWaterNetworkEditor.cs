@@ -21,7 +21,9 @@ namespace LoogaSoft.Terrain.Editor
 
         public override void OnInspectorGUI()
         {
-            base.OnInspectorGUI();
+            serializedObject.Update();
+            LoogaGUILayout.PropertyFields(serializedObject);
+            serializedObject.ApplyModifiedProperties();
             var network = (LoogaWaterNetwork)target;
             WaterNetworkGraph graph = network.Graph;
 

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using LoogaSoft.Inspector.Editor;
 using LoogaSoft.Instancing;
 using UnityEditor;
 using UnityEngine;
@@ -74,8 +75,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             }
             if (expanded)
             {
-                EditorGUILayout.PropertyField(name);
-                EditorGUILayout.PropertyField(variant.FindPropertyRelative("_weight"));
+                LoogaGUILayout.PropertyField(name);
+                LoogaGUILayout.PropertyField(variant.FindPropertyRelative("_weight"));
                 SerializedProperty values = variant.FindPropertyRelative("_values");
                 for (int value = 0; value < values.arraySize; value++)
                 {
@@ -119,8 +120,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 EditorGUILayout.EndVertical();
                 return true;
             }
-            EditorGUILayout.PropertyField(value.FindPropertyRelative("_operation"));
-            EditorGUILayout.PropertyField(mode);
+            LoogaGUILayout.PropertyField(value.FindPropertyRelative("_operation"));
+            LoogaGUILayout.PropertyField(mode);
             bool random = mode.enumValueIndex == (int)LoogaMaterialEffector.ValueMode.Random;
             _available.TryGetValue(property.stringValue, out Available available);
             DrawVector(value.FindPropertyRelative("_value"), random ? "Minimum" : "Value", available);

@@ -20,6 +20,7 @@
   (`LoogaTerrain.GroundTintPart`). It and `GroundTint` replace `LoogaTerrainSurfaceGlobals`.
 - Changed: the ground tint takes the color of the procedural grass by itself (`ILoogaGroundCoverComposer.TryGetColorMapShade`).
 - Changed: the inspectors show facts and counts as plain text. A box shows only a problem or a step that you must do.
+- Changed: all lists in the inspectors have the Looga look and stay inside their box, for example Cameras in the Rendering tab.
 - Changed: the Overview tab has an Edit button on each feature. The column of virtual texturing in the terrain groups has the name VT. The VT
   and Plants columns are gray while their main switch is off.
 - Fixed: a change of the far plant color did not reach the stored ground pages.

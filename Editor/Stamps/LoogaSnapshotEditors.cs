@@ -14,7 +14,9 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         public override void OnInspectorGUI()
         {
             LoogaBanner.DrawFor(target.GetType());
-            DrawDefaultInspector();
+            serializedObject.Update();
+            LoogaGUILayout.PropertyFields(serializedObject);
+            serializedObject.ApplyModifiedProperties();
             ((LoogaHeightSnapshot)target).GetLimits(_limits);
             if (_limits.Count == 0)
             {
@@ -42,7 +44,9 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         public override void OnInspectorGUI()
         {
             LoogaBanner.DrawFor(target.GetType());
-            DrawDefaultInspector();
+            serializedObject.Update();
+            LoogaGUILayout.PropertyFields(serializedObject);
+            serializedObject.ApplyModifiedProperties();
             string problem = FindProblem((LoogaSnapshotLimit)target);
             if (problem != null)
             {

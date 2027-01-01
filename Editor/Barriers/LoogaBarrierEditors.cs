@@ -1,3 +1,4 @@
+using LoogaSoft.Inspector.Editor;
 using Unity.Mathematics;
 using UnityEditor;
 using UnityEngine;
@@ -13,7 +14,7 @@ namespace LoogaSoft.Terrain.Barriers.Editor
         {
             serializedObject.Update();
             EditorGUI.BeginChangeCheck();
-            DrawPropertiesExcluding(serializedObject, "m_Script");
+            LoogaGUILayout.PropertyFields(serializedObject, "m_Script");
             bool changed = EditorGUI.EndChangeCheck();
             serializedObject.ApplyModifiedProperties();
             // The inspector asks for the build. OnValidate does not, so loading a scene does not rebuild the runs.
@@ -110,7 +111,7 @@ namespace LoogaSoft.Terrain.Barriers.Editor
         {
             serializedObject.Update();
             EditorGUI.BeginChangeCheck();
-            DrawPropertiesExcluding(serializedObject, "m_Script");
+            LoogaGUILayout.PropertyFields(serializedObject, "m_Script");
             bool changed = EditorGUI.EndChangeCheck();
             serializedObject.ApplyModifiedProperties();
             if (!changed)

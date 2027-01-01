@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using LoogaSoft.Inspector.Editor;
 using LoogaSoft.Terrain.Water;
 using UnityEditor;
 using UnityEngine;
@@ -13,7 +14,9 @@ namespace LoogaSoft.Terrain.Editor
     {
         public override void OnInspectorGUI()
         {
-            base.OnInspectorGUI();
+            serializedObject.Update();
+            LoogaGUILayout.PropertyFields(serializedObject);
+            serializedObject.ApplyModifiedProperties();
             var shape = (LoogaRiverShape)target;
 
             EditorGUILayout.Space();

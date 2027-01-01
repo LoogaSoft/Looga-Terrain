@@ -2,6 +2,7 @@
   "name": "LoogaSoft.Terrain.Barriers.Editor",
   "rootNamespace": "LoogaSoft.Terrain.Barriers.Editor",
   "references": [
+    "LoogaSoft.Inspector.Editor",
     "LoogaSoft.Instancing.Runtime",
     "LoogaSoft.Terrain.Barriers",
     "Unity.Mathematics",
