@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using LoogaSoft.Instancing;
+using LoogaSoft.Terrain.Stamps.Editor;
 using NUnit.Framework;
 using Unity.Mathematics;
 using UnityEditor.SceneManagement;
@@ -324,6 +325,30 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             stamp.SetSpawning(1f, 0, 0f, false);
             _world.RebuildPlacements();
             Assert.That(set.GetPlacementCount(stamp, _prefab), Is.EqualTo(0), "Empty result removes the entry");
+        }
+
+        [Test]
+        public void LoogaTerrainControlsTheInstanceSet()
+        {
+            var terrain = _world.gameObject.AddComponent<LoogaTerrain>();
+            terrain.ObjectDrawDistance = 6000f;
+            terrain.ObjectShadowDistance = 500f;
+            AddObjectStamp(1f, false);
+            _world.RebuildPlacements();
+            InstanceSet set = _world.PlacementSet;
+            Assert.That(set.gameObject, Is.EqualTo(_world.gameObject));
+            Assert.That(set.MaxDistance, Is.EqualTo(6000f));
+            Assert.That(set.ShadowDistance, Is.EqualTo(500f));
+
+            terrain.ObjectDrawDistance = 2000f;
+            terrain.Apply();
+            Assert.That(set.MaxDistance, Is.EqualTo(2000f));
+
+            LoogaStampWorldEditor.UpdateVisibility(_world.gameObject);
+            Assert.That(set.hideFlags & HideFlags.HideInInspector, Is.Not.EqualTo(HideFlags.None));
+            Object.DestroyImmediate(terrain);
+            LoogaStampWorldEditor.UpdateVisibility(_world.gameObject);
+            Assert.That(set.hideFlags & HideFlags.HideInInspector, Is.EqualTo(HideFlags.None));
         }
 
         // A path along z = 500 with an object clear of 20 m + 10 m smoothness. The cell row at z = 508 goes, rows more

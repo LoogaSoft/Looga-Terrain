@@ -58,7 +58,7 @@ namespace LoogaSoft.Terrain.Stamps
 
         // Turned off only by scripts, for example for a long job.
         [SerializeField, HideInInspector] private bool _updateInEditor = true;
-        // Holds the object stamp placements. The world creates it as a child on the first write.
+        // Holds and draws the placed objects. The world adds it to its own object on the first write.
         [SerializeField, HideInInspector] private InstanceSet _placementSet;
 
         // Detail layers that the detail stamps painted at the last placement write. The list is saved with the scene.
@@ -946,6 +946,14 @@ namespace LoogaSoft.Terrain.Stamps
         {
             _placementSet = set;
             AdoptStoredPlacements(null);
+        }
+
+        /// <summary>
+        /// Takes a copy of the instance set with the same placements in world space. The stored placements stay valid.
+        /// </summary>
+        internal void MovePlacementSet(InstanceSet copy)
+        {
+            _placementSet = copy;
         }
 
         /// <summary>
@@ -4103,9 +4111,16 @@ namespace LoogaSoft.Terrain.Stamps
         private InstanceSet AcquirePlacementSet()
         {
             if (_placementSet) return _placementSet;
-            var holder = new GameObject("Looga placements");
-            holder.transform.SetParent(transform, false);
-            _placementSet = holder.AddComponent<InstanceSet>();
+            if (!TryGetComponent(out _placementSet))
+            {
+                _placementSet = gameObject.AddComponent<InstanceSet>();
+            }
+            // Looga Terrain shows the settings of the set, so the Inspector hides both components beside it.
+            _placementSet.hideFlags |= hideFlags & HideFlags.HideInInspector;
+            if (TryGetComponent(out LoogaTerrain terrain))
+            {
+                terrain.ApplyPlacedObjects();
+            }
             return _placementSet;
         }
         #endregion

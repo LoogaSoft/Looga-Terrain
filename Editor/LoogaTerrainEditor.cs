@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using LoogaSoft.Inspector.Editor;
+using LoogaSoft.Instancing;
 using LoogaSoft.Terrain.Stamps;
 using LoogaSoft.Terrain.Stamps.Editor;
 using LoogaSoft.Terrain.Surface;
@@ -75,6 +76,8 @@ namespace LoogaSoft.Terrain.Editor
                     Keywords = "share with plants pages resident compress cache" },
                 new() { Tab = "Plants", Title = "Plants", Toggle = "_renderPlants", Draw = DrawPlants,
                     Keywords = "vegetation trees grass preview shadow distance streaming limits overrides" },
+                new() { Tab = "Plants", Title = "Placed Objects", Draw = DrawPlacedObjects,
+                    Keywords = "object stamps trees rocks instances count colliders draw distance shadow distance" },
                 new() { Tab = "Plants", Title = "Wind", Toggle = "_useWind", Draw = DrawWind,
                     Keywords = "direction strength gust lean waves" },
                 new() { Tab = "Plants", Title = "Color Grades", Toggle = "_useGrades", Draw = DrawGrades,
@@ -449,6 +452,19 @@ namespace LoogaSoft.Terrain.Editor
             serializedObject.Update();
             DrawFoldout("Plants Advanced", false, () =>
                 DrawChildren(serializedObject.FindProperty("_plantSettings"), "ShadowDistance"), "Advanced");
+        }
+
+        // The distances are settings of Looga Terrain, not of the instance set: an undo of the set would copy all its
+        // placements.
+        private void DrawPlacedObjects()
+        {
+            InstanceSet set = _owner.TryGetComponent(out LoogaStampWorld stamps) ? stamps.PlacementSet : null;
+            EditorGUILayout.LabelField(set && set.EntryCount > 0
+                ? set.PlacementCount.ToString("N0") + " objects, " + set.ColliderCount.ToString("N0") + " colliders"
+                : "The object stamps have placed no objects.", EditorStyles.wordWrappedMiniLabel);
+            Draw("_objectDrawDistance", "Draw Distance", "No placed object draws beyond this distance, in meters. The " +
+                "settings of one object can make its distance shorter.");
+            Draw("_objectShadowDistance", "Shadow Distance", "No placed object casts a shadow beyond this distance, in meters.");
         }
 
         private void DrawWind()

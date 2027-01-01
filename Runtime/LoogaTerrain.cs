@@ -58,6 +58,12 @@ namespace LoogaSoft.Terrain
         [SerializeField] private bool _previewPlantsInEditor = true;
         [SerializeField] private TerrainPlantSettings _plantSettings = TerrainPlantSettings.Default;
 
+        [Header("Placed Objects")]
+        [Tooltip("No object of the object stamps draws beyond this distance, in meters.")]
+        [SerializeField, Delayed] private float _objectDrawDistance = 1000f;
+        [Tooltip("No object of the object stamps casts a shadow beyond this distance, in meters.")]
+        [SerializeField, Delayed] private float _objectShadowDistance = 1000f;
+
         [Header("Rendering")]
         [SerializeField] private bool _renderTerrain = true;
         [SerializeField] private TerrainDetailSettings _detail = TerrainDetailSettings.Default;
@@ -137,6 +143,20 @@ namespace LoogaSoft.Terrain
             set => _plantSettings = value.Normalized();
         }
 
+        /// <summary>The largest draw distance of the objects that the object stamps place, in meters.</summary>
+        public float ObjectDrawDistance
+        {
+            get => _objectDrawDistance;
+            set => _objectDrawDistance = Mathf.Max(1f, value);
+        }
+
+        /// <summary>The largest shadow distance of the objects that the object stamps place, in meters.</summary>
+        public float ObjectShadowDistance
+        {
+            get => _objectShadowDistance;
+            set => _objectShadowDistance = Mathf.Max(0f, value);
+        }
+
         public bool RenderTerrain
         {
             get => _renderTerrain;
@@ -205,6 +225,7 @@ namespace LoogaSoft.Terrain
             }
             ApplyCameras();
             ApplyFeatures(true);
+            ApplyPlacedObjects();
             ConnectTiles();
             ApplyGroundCache();
         }
@@ -227,6 +248,8 @@ namespace LoogaSoft.Terrain
         {
             _detail = _detail.Normalized();
             _plantSettings = _plantSettings.Normalized();
+            ObjectDrawDistance = _objectDrawDistance;
+            ObjectShadowDistance = _objectShadowDistance;
             _grades.Normalize();
             _covering.Normalize();
             QueueApply();
@@ -274,9 +297,25 @@ namespace LoogaSoft.Terrain
             ApplyCameras();
             ApplyFeatures(true);
             UpdateFeatures();
+            ApplyPlacedObjects();
             // A changed group can add terrains or remove them.
             ConnectTiles();
             ApplyGroundCache();
+        }
+
+        /// <summary>
+        /// Gives the settings of the placed objects to the instance set on this object. A stamp world makes the set and
+        /// fills it.
+        /// </summary>
+        internal void ApplyPlacedObjects()
+        {
+            if (!TryGetComponent(out InstanceSet set)) return;
+
+            set.SetDistances(_objectDrawDistance, _objectShadowDistance);
+            if (_vegetationSettings && set.QualitySource != _vegetationSettings)
+            {
+                set.SetQualitySource(_vegetationSettings);
+            }
         }
 
         /// <summary>Assigns the rendering assets of the package. The setup calls this.</summary>

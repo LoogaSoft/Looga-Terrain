@@ -1,4 +1,5 @@
 using LoogaSoft.Inspector.Editor;
+using LoogaSoft.Instancing;
 using UnityEditor;
 using UnityEngine;
 
@@ -32,18 +33,33 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             _panel.Draw();
         }
 
-        /// <summary>Hides the stamp world of an object with Looga Terrain, and shows it on any other object.</summary>
+        /// <summary>
+        /// Hides the stamp world and its instance set on an object with Looga Terrain, and shows them on any other object.
+        /// </summary>
         internal static void UpdateVisibility(GameObject owner)
         {
-            if (!owner || !owner.TryGetComponent(out LoogaStampWorld world)) return;
+            if (!owner) return;
 
-            bool hide = owner.TryGetComponent(out LoogaTerrain _);
-            bool hidden = (world.hideFlags & HideFlags.HideInInspector) != 0;
-            if (hide == hidden) return;
+            // Without its stamp world, the set has no other controls than its own.
+            bool hide = owner.TryGetComponent(out LoogaStampWorld world) && owner.TryGetComponent(out LoogaTerrain _);
+            bool changed = world && SetHidden(world, hide);
+            if (owner.TryGetComponent(out InstanceSet set) && (!world || world.PlacementSet == set))
+            {
+                changed |= SetHidden(set, hide);
+            }
+            if (!changed) return;
 
-            world.hideFlags ^= HideFlags.HideInInspector;
             // An open Inspector reads the flag only when it makes its editors.
             EditorApplication.delayCall += () => ActiveEditorTracker.sharedTracker.ForceRebuild();
+        }
+
+        private static bool SetHidden(Component component, bool hide)
+        {
+            bool hidden = (component.hideFlags & HideFlags.HideInInspector) != 0;
+            if (hide == hidden) return false;
+
+            component.hideFlags ^= HideFlags.HideInInspector;
+            return true;
         }
     }
 }

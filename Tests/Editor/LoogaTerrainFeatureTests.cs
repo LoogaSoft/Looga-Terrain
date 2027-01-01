@@ -1,8 +1,10 @@
 using LoogaSoft.Instancing;
 using LoogaSoft.Lighting;
 using LoogaSoft.Terrain.Editor;
+using LoogaSoft.Terrain.Stamps;
 using LoogaSoft.Terrain.Surface;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -168,6 +170,48 @@ namespace LoogaSoft.Terrain.Tests
             host.AddComponent<VegetationWindField>();
             Assert.That(LoogaTerrainUpgrade.Upgrade(_scene, out _), Is.False);
             Assert.That(host.GetComponent<VegetationWindField>(), Is.Not.Null);
+        }
+
+        [Test]
+        public void UpgradeMovesThePlacedObjectsOnce([Values(false, true)] bool samePlace)
+        {
+            GameObject prefab = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            LoogaTerrain world = CreateWorld();
+            var stamps = world.gameObject.AddComponent<LoogaStampWorld>();
+            var owner = new GameObject("Trees").AddComponent<LoogaObjectStamp>();
+            owner.transform.SetParent(world.transform, false);
+            var holder = new GameObject("Stamp Placements");
+            holder.transform.position = samePlace ? Vector3.zero : Vector3.up;
+            var old = holder.AddComponent<InstanceSet>();
+            old.ConfigureRendering(InstanceWorldContentKind.SceneObject, 6000f, 800f, 0, InstanceQualitySettings.Default,
+                InstanceVisibilityMode.Direct);
+            InstanceSet.Placement[] placements =
+            {
+                new() { Position = Vector3.right, Scale = Vector3.one }, new() { Position = Vector3.left, Scale = Vector3.one }
+            };
+            old.SetEntry(owner, prefab, placements, true, 3);
+            stamps.SetPlacementSet(old);
+            var vines = new GameObject("Vines").AddComponent<InstanceSurfaceScatter>();
+            vines.SetHosts(old, new[] { prefab }, null, null, 0, 0f);
+
+            Assert.That(LoogaTerrainUpgrade.Upgrade(_scene, out string report), Is.EqualTo(samePlace));
+            if (!samePlace)
+            {
+                Assert.That(stamps.PlacementSet, Is.SameAs(old));
+                return;
+            }
+            Assert.That(report, Does.Contain("placed objects"));
+            Assert.That(!holder, "The empty object must go.");
+            InstanceSet set = stamps.PlacementSet;
+            Assert.That(set.gameObject, Is.EqualTo(world.gameObject));
+            Assert.That(set.enabled);
+            Assert.That(set.MatchesEntry(owner, prefab, placements, true, 3));
+            Assert.That(set.ColliderCount, Is.EqualTo(2));
+            Assert.That(world.ObjectDrawDistance, Is.EqualTo(6000f));
+            Assert.That(set.MaxDistance, Is.EqualTo(6000f));
+            Assert.That(set.ShadowDistance, Is.EqualTo(800f));
+            Assert.That(new SerializedObject(vines).FindProperty("_hostSet").objectReferenceValue, Is.SameAs(set));
+            Assert.That(LoogaTerrainUpgrade.Upgrade(_scene, out _), Is.False);
         }
 
         private static LoogaTerrain CreateWorld()

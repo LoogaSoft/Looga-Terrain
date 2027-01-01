@@ -4,6 +4,7 @@ using LoogaSoft.Instancing;
 using LoogaSoft.Lighting;
 using LoogaSoft.Terrain.Instances;
 using LoogaSoft.Terrain.Stamps;
+using LoogaSoft.Terrain.Stamps.Editor;
 using LoogaSoft.Terrain.Surface;
 using UnityEditor;
 using UnityEditor.Build;
@@ -75,6 +76,16 @@ namespace LoogaSoft.Terrain.Editor
         {
             GameObject[] roots = scene.GetRootGameObjects();
             bool upgraded = UpgradeTerrains(scene, roots, out report);
+            // A new Looga Terrain gives its settings to the set, so the set moves before the features.
+            foreach (LoogaStampWorld stamps in Find<LoogaStampWorld>(roots))
+            {
+                if (!MovePlacements(stamps)) continue;
+
+                report = (report + " Moved the placed objects to " + stamps.name + ".").Trim();
+                upgraded = true;
+                // The old set had collider objects at the scene root, which are gone.
+                roots = scene.GetRootGameObjects();
+            }
             LoogaTerrain world = Find<LoogaTerrain>(roots).FirstOrDefault();
             // A scene without terrains keeps its separate features.
             if (!world || world.OwnsFeatures) return upgraded;
@@ -82,6 +93,48 @@ namespace LoogaSoft.Terrain.Editor
             string moved = MoveFeatures(world, false);
             report = (report + (moved.Length > 0 ? " Moved " + moved + " to Looga Terrain on " + world.name + "." : "")).Trim();
             return upgraded || moved.Length > 0;
+        }
+
+        // Earlier versions kept the instance set of the stamps on an object of its own. The placements are relative to the
+        // set, so only a set at the place of the stamp world moves. Any other set stays and works as before.
+        private static bool MovePlacements(LoogaStampWorld stamps)
+        {
+            InstanceSet old = stamps.PlacementSet;
+            if (!old || old.gameObject == stamps.gameObject || old.gameObject.layer != stamps.gameObject.layer ||
+                old.transform.localToWorldMatrix != stamps.transform.localToWorldMatrix ||
+                stamps.TryGetComponent(out InstanceSet _) || PrefabUtility.IsPartOfPrefabInstance(old)) return false;
+
+            if (stamps.TryGetComponent(out LoogaTerrain world))
+            {
+                world.ObjectDrawDistance = old.MaxDistance;
+                world.ObjectShadowDistance = old.ShadowDistance;
+            }
+            bool enabled = old.enabled;
+            var set = stamps.gameObject.AddComponent<InstanceSet>();
+            set.enabled = false;
+            // The old set stops first, so the objects never draw two times.
+            old.enabled = false;
+            EditorUtility.CopySerialized(old, set);
+            stamps.MovePlacementSet(set);
+            GameObject[] roots = stamps.gameObject.scene.GetRootGameObjects();
+            foreach (InstanceSurfaceScatter scatter in Find<InstanceSurfaceScatter>(roots))
+            {
+                var serialized = new SerializedObject(scatter);
+                SerializedProperty host = serialized.FindProperty("_hostSet");
+                if (host.objectReferenceValue != old) continue;
+
+                host.objectReferenceValue = set;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+            }
+            GameObject holder = old.gameObject;
+            Object.DestroyImmediate(old);
+            if (holder.transform.childCount == 0 && holder.GetComponents<Component>().Length == 1)
+            {
+                Object.DestroyImmediate(holder);
+            }
+            set.enabled = enabled;
+            LoogaStampWorldEditor.UpdateVisibility(stamps.gameObject);
+            return true;
         }
 
         /// <summary>
