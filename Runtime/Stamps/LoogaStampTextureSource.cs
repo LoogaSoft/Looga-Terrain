@@ -204,11 +204,13 @@ namespace LoogaSoft.Terrain.Stamps
         }
 
         /// <summary>The weight noise texture that the evaluation uses: from an active source, else the noise.</summary>
-        /// <param name="second">True for the second weight noise.</param>
-        internal static Texture WeightNoiseTextureOf(Component stamp, StampWeightNoise noise, bool second)
+        /// <param name="noise">The weight noise of the level, or null without that level.</param>
+        /// <param name="level">Level from 0 to 3. A source supplies only the textures of the first two levels.</param>
+        internal static Texture WeightNoiseTextureOf(Component stamp, StampWeightNoise noise, int level)
         {
-            Texture supplied = !TryGetActive(stamp, out LoogaStampTextureSource source) ? null
-                : second ? source.Weight2NoiseTexture : source.WeightNoiseTexture;
+            if (noise == null) return null;
+            Texture supplied = level > 1 || !TryGetActive(stamp, out LoogaStampTextureSource source) ? null
+                : level == 1 ? source.Weight2NoiseTexture : source.WeightNoiseTexture;
             return supplied ? supplied : noise.Texture;
         }
 
@@ -226,9 +228,9 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 return true;
             }
-            (StampWeightNoise first, StampWeightNoise second) = NoisesOf(stamp);
-            return WaitsForNoise(first, source._weightNoiseTexture) ||
-                WaitsForNoise(second, source._weight2NoiseTexture);
+            return stamp is LoogaPlacementModifier placement &&
+                (WaitsForNoise(placement.GetWeightNoise(0), source._weightNoiseTexture) ||
+                    WaitsForNoise(placement.GetWeightNoise(1), source._weight2NoiseTexture));
         }
 
         /// <summary>
@@ -246,8 +248,8 @@ namespace LoogaSoft.Terrain.Stamps
         {
             StampFalloff falloff = FalloffOf(stamp);
             if (falloff != null && falloff.Shape == FalloffShape.Texture && falloff.HasTexture) return true;
-            (StampWeightNoise first, StampWeightNoise second) = NoisesOf(stamp);
-            return UsesSerializedNoise(first) || UsesSerializedNoise(second);
+            return stamp is LoogaPlacementModifier placement &&
+                (UsesSerializedNoise(placement.GetWeightNoise(0)) || UsesSerializedNoise(placement.GetWeightNoise(1)));
         }
 
         private static bool UsesSerializedNoise(StampWeightNoise noise)
@@ -265,17 +267,6 @@ namespace LoogaSoft.Terrain.Stamps
                 LoogaObjectStamp s => s.Falloff,
                 LoogaDetailStamp s => s.Falloff,
                 _ => null
-            };
-        }
-
-        private static (StampWeightNoise first, StampWeightNoise second) NoisesOf(Component stamp)
-        {
-            return stamp switch
-            {
-                LoogaObjectStamp s => (s.WeightNoise, s.Weight2Noise),
-                LoogaDetailStamp s => (s.WeightNoise, s.Weight2Noise),
-                LoogaClearStamp s => (s.WeightNoise, s.Weight2Noise),
-                _ => (null, null)
             };
         }
 

@@ -24,38 +24,37 @@ float4 _NoiseTransform;
 float2 _SampleStep;
 float _Weight;
 
-// Weight noise of a type from StampNoise.hlsl. Parameters: x frequency, y amplitude, z offset, w balance. Texture: x, y
-// scale and z, w offset.
-int _WeightNoiseType;
-int _WeightNoiseSpace;
-float4 _WeightNoiseParams;
-Texture2D<float4> _WeightNoiseTexture;
-float4 _WeightNoiseScaleOffset;
-float4 _WeightNoiseChannel;
-int _Weight2NoiseType;
-int _Weight2NoiseSpace;
-float4 _Weight2NoiseParams;
-Texture2D<float4> _Weight2NoiseTexture;
-float4 _Weight2NoiseScaleOffset;
-float4 _Weight2NoiseChannel;
-int _Weight2NoiseOperation;
+// One level of the weight noise, with a type from StampNoise.hlsl. Params: x frequency, y amplitude, z offset, w balance.
+// Texture: x, y scale and z, w offset. The first level has no operation.
+#define LOOGA_WEIGHT_NOISE(name) \
+    int name##Type; \
+    int name##Space; \
+    int name##Operation; \
+    float4 name##Params; \
+    Texture2D<float4> name##Texture; \
+    float4 name##ScaleOffset; \
+    float4 name##Channel;
+LOOGA_WEIGHT_NOISE(_WeightNoise)
+LOOGA_WEIGHT_NOISE(_Weight2Noise)
+LOOGA_WEIGHT_NOISE(_Weight3Noise)
+LOOGA_WEIGHT_NOISE(_Weight4Noise)
 
 // Height filter. Range and smoothness are in heightmap texture units (metres / real height).
 int _UseHeightFilter;
 float2 _HeightFilterRange;
 float2 _HeightFilterSmoothness;
 float _HeightFilterWeight;
-int _HeightFilterNoiseType;
-float4 _HeightFilterNoiseParams;
+int _HeightFilterNoiseLevelCount;
+float4 _HeightFilterNoiseLevels[LOOGA_NOISE_LEVELS];
 float _RealHeight;
 Texture2D<float> _Heightmap;
-// Slope filter. Range and smoothness are in radians.
+// Slope filter. Range and smoothness are in radians, the noise is in degrees.
 int _UseSlopeFilter;
 float2 _SlopeFilterRange;
 float2 _SlopeFilterSmoothness;
 float _SlopeFilterWeight;
-int _SlopeFilterNoiseType;
-float4 _SlopeFilterNoiseParams;
+int _SlopeFilterNoiseLevelCount;
+float4 _SlopeFilterNoiseLevels[LOOGA_NOISE_LEVELS];
 // Steepness of the tile in radians, on the heightmap samples (TerrainFieldMaps.GetSteepness).
 Texture2D<float> _Steepness;
 float _SlopeFilterReach;
@@ -105,56 +104,70 @@ float WeightNoiseTexture(Texture2D<float4> noiseTexture, FalloffInput position, 
     return dot(value, channel) * parameters.y + parameters.w;
 }
 
-// 1 + first noise, then the second noise combined by its operation.
+float WeightNoiseValue(FalloffInput position, int type, int space, float4 parameters, Texture2D<float4> noiseTexture,
+    float4 scaleOffset, float4 channel)
+{
+    float value;
+    if (type == LOOGA_NOISE_TEXTURE)
+    {
+        value = WeightNoiseTexture(noiseTexture, position, space, scaleOffset, channel, parameters);
+    }
+    else
+    {
+        value = TypedNoiseValue(type, space == LOOGA_NOISE_SPACE_STAMP ? position.stampUv : position.worldNoiseUv,
+            parameters);
+    }
+    return value;
+}
+
+float CombineWeightNoise(float result, int operation, float value)
+{
+    if (operation == LOOGA_NOISE_ADD)
+    {
+        result += value;
+    }
+    else if (operation == LOOGA_NOISE_SUBTRACT)
+    {
+        result -= value;
+    }
+    else if (operation == LOOGA_NOISE_MULTIPLY)
+    {
+        result *= value;
+    }
+    else if (operation == LOOGA_NOISE_MULTIPLY_ONE_PLUS)
+    {
+        result *= 1 + value;
+    }
+    else if (operation == LOOGA_NOISE_MIN)
+    {
+        result = min(result, value);
+    }
+    else
+    {
+        result = max(result, value);
+    }
+    return result;
+}
+
+#define LOOGA_WEIGHT_NOISE_VALUE(name, position) WeightNoiseValue(position, name##Type, name##Space, name##Params, \
+    name##Texture, name##ScaleOffset, name##Channel)
+#define LOOGA_COMBINE_WEIGHT_NOISE(name, position, result) \
+    if (name##Type != LOOGA_NOISE_NONE) \
+    { \
+        result = CombineWeightNoise(result, name##Operation, LOOGA_WEIGHT_NOISE_VALUE(name, position)); \
+    }
+
+// 1 + first noise, then each of the other noises combined by its operation. A texture as the first noise gives the weight.
 float FilterWeightNoise(FalloffInput position)
 {
-    float2 uv0 = _WeightNoiseSpace == LOOGA_NOISE_SPACE_STAMP ? position.stampUv : position.worldNoiseUv;
-    float2 uv1 = _Weight2NoiseSpace == LOOGA_NOISE_SPACE_STAMP ? position.stampUv : position.worldNoiseUv;
     float result = 1;
-    if (_WeightNoiseType == LOOGA_NOISE_TEXTURE)
+    if (_WeightNoiseType != LOOGA_NOISE_NONE)
     {
-        result = WeightNoiseTexture(_WeightNoiseTexture, position, _WeightNoiseSpace, _WeightNoiseScaleOffset,
-            _WeightNoiseChannel, _WeightNoiseParams);
+        result = (_WeightNoiseType == LOOGA_NOISE_TEXTURE ? 0 : 1) + LOOGA_WEIGHT_NOISE_VALUE(_WeightNoise, position);
     }
-    else if (_WeightNoiseType != LOOGA_NOISE_NONE)
-    {
-        result = 1 + TypedNoiseValue(_WeightNoiseType, uv0, _WeightNoiseParams);
-    }
-    if (_Weight2NoiseType == LOOGA_NOISE_NONE) return result;
-    float result2;
-    if (_Weight2NoiseType == LOOGA_NOISE_TEXTURE)
-    {
-        result2 = WeightNoiseTexture(_Weight2NoiseTexture, position, _Weight2NoiseSpace, _Weight2NoiseScaleOffset,
-            _Weight2NoiseChannel, _Weight2NoiseParams);
-    }
-    else
-    {
-        result2 = TypedNoiseValue(_Weight2NoiseType, uv1, _Weight2NoiseParams);
-    }
-    if (_Weight2NoiseOperation == LOOGA_NOISE_ADD)
-    {
-        result += result2;
-    }
-    else if (_Weight2NoiseOperation == LOOGA_NOISE_SUBTRACT)
-    {
-        result -= result2;
-    }
-    else if (_Weight2NoiseOperation == LOOGA_NOISE_MULTIPLY)
-    {
-        result *= result2;
-    }
-    else if (_Weight2NoiseOperation == LOOGA_NOISE_MULTIPLY_ONE_PLUS)
-    {
-        result *= 1 + result2;
-    }
-    else if (_Weight2NoiseOperation == LOOGA_NOISE_MIN)
-    {
-        result = min(result, result2);
-    }
-    else
-    {
-        result = max(result, result2);
-    }
+    LOOGA_COMBINE_WEIGHT_NOISE(_Weight2Noise, position, result)
+    LOOGA_COMBINE_WEIGHT_NOISE(_Weight3Noise, position, result)
+    LOOGA_COMBINE_WEIGHT_NOISE(_Weight4Noise, position, result)
     return result;
 }
 
@@ -278,19 +291,17 @@ float FilterWeight(FalloffInput position)
     if (_UseHeightFilter)
     {
         float filtered = height;
-        if (_HeightFilterNoiseType == LOOGA_NOISE_FBM)
-        {
-            filtered += NoiseValue(noiseUv, _HeightFilterNoiseParams) / _RealHeight;
-        }
+        float noise = 0;
+        LOOGA_ADD_NOISE(noise, noiseUv, _HeightFilterNoiseLevelCount, _HeightFilterNoiseLevels, 0)
+        filtered += noise / _RealHeight;
         result *= lerp(1, RangeWeight(_HeightFilterRange, _HeightFilterSmoothness, filtered), _HeightFilterWeight);
     }
     if (_UseSlopeFilter)
     {
         float slope = GroundSteepnessWithin(position.tileUv);
-        if (_SlopeFilterNoiseType == LOOGA_NOISE_FBM)
-        {
-            slope += NoiseValue(noiseUv, _SlopeFilterNoiseParams);
-        }
+        float noise = 0;
+        LOOGA_ADD_NOISE(noise, noiseUv, _SlopeFilterNoiseLevelCount, _SlopeFilterNoiseLevels, 0)
+        slope += radians(noise);
         result *= lerp(1, RangeWeight(_SlopeFilterRange, _SlopeFilterSmoothness, slope), _SlopeFilterWeight);
     }
     if (_UseWaterFilter)

@@ -106,18 +106,15 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     break;
                 case LoogaClearStamp clear:
                     Add(sources, clear.Falloff);
-                    Add(sources, clear.WeightNoise);
-                    Add(sources, clear.Weight2Noise);
+                    AddWeightNoise(sources, clear);
                     break;
                 case LoogaObjectStamp objects:
                     Add(sources, objects.Falloff);
-                    Add(sources, objects.WeightNoise);
-                    Add(sources, objects.Weight2Noise);
+                    AddWeightNoise(sources, objects);
                     break;
                 case LoogaDetailStamp details:
                     Add(sources, details.Falloff);
-                    Add(sources, details.WeightNoise);
-                    Add(sources, details.Weight2Noise);
+                    AddWeightNoise(sources, details);
                     break;
             }
         }
@@ -127,9 +124,12 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             if (falloff != null) sources.Add(falloff.TextureId);
         }
 
-        private static void Add(HashSet<EntityId> sources, StampWeightNoise noise)
+        private static void AddWeightNoise(HashSet<EntityId> sources, LoogaPlacementModifier stamp)
         {
-            if (noise != null) sources.Add(noise.TextureId);
+            for (int level = 0; level < StampNoise.MostLevels; level++)
+            {
+                if (stamp.GetWeightNoise(level) is { } noise) sources.Add(noise.TextureId);
+            }
         }
 
         // The textures of the loaded materials.

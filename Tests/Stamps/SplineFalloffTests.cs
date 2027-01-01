@@ -153,19 +153,39 @@ namespace LoogaSoft.Terrain.Stamps.Tests
         [Test]
         public void SplinePathSetsHeightInsideItsWidth()
         {
-            var container = new GameObject("Path spline").AddComponent<SplineContainer>();
-            container.transform.SetParent(_world.transform, false);
-            container.Spline = new Spline(new[] { new BezierKnot(new float3(10, 30, 50)), new BezierKnot(new float3(90, 30, 50)) });
-            var path = new GameObject("Path").AddComponent<LoogaSplinePath>();
-            path.transform.SetParent(_world.transform, false);
-            path.SetSpline(container, new List<LoogaSplinePath.SplineWidths>(), FalloffEasing.Linear);
-            path.SetHeight(HeightCombineMode.Override, 4f, 6f, 0f, null, FalloffEasing.Linear);
-            path.SetDistanceField(256, 64, 13f, 6f);
+            AddPath();
             ushort[] tile = Evaluate();
             Assert.That(Mathf.Abs(tile[Index(50f, 50f)] - Steps(30f)), Is.LessThanOrEqualTo(1), "On the path");
             Assert.That(tile[Index(50f, 80f)], Is.EqualTo(Steps(20f)), "Beyond width and smoothness");
             int embankment = tile[Index(50f, 57f)];
             Assert.That(embankment, Is.GreaterThan(Steps(20f)).And.LessThan(Steps(30f)), "On the embankment");
+        }
+
+        // The path is 4 m wide to each side. Four levels of 1 m make it 8 m wide, so the embankment at 7 m is level.
+        [Test]
+        public void WidthNoiseLevelsOfAPathAddUp()
+        {
+            LoogaSplinePath path = AddPath();
+            var level = new StampNoiseLevel(StampNoiseType.Fbm, 0f, 2f, 0f, -0.5f);
+            path.WidthNoise.Set(StampNoiseType.Fbm, 0f, 2f, 0f, -0.5f);
+            path.WidthNoise.SetMoreLevels(level, level, level);
+            Assert.That(Evaluate()[Index(50f, 57f)], Is.EqualTo(Steps(30f)).Within(1));
+        }
+
+        [Test]
+        public void EmbankmentNoiseLevelsOfAPathAddUp()
+        {
+            LoogaSplinePath path = AddPath();
+            int plain = Evaluate()[Index(50f, 57f)];
+            path.EmbankmentNoise.Set(StampNoiseType.Fbm, 0f, 8f, 0f, -0.5f);
+            path.MarkChanged();
+            int one = Evaluate()[Index(50f, 57f)];
+            var level = new StampNoiseLevel(StampNoiseType.Fbm, 0f, 2f, 0f, -0.5f);
+            path.EmbankmentNoise.Set(StampNoiseType.Fbm, 0f, 2f, 0f, -0.5f);
+            path.EmbankmentNoise.SetMoreLevels(level, level, level);
+            path.MarkChanged();
+            Assert.That(one, Is.LessThan(plain));
+            Assert.That(Evaluate()[Index(50f, 57f)], Is.EqualTo(one).Within(1));
         }
 
         [Test]
@@ -206,6 +226,19 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             var area = container.gameObject.AddComponent<LoogaSplineArea>();
             area.Set(container, 256, 20f, false);
             return area;
+        }
+
+        private LoogaSplinePath AddPath()
+        {
+            var container = new GameObject("Path spline").AddComponent<SplineContainer>();
+            container.transform.SetParent(_world.transform, false);
+            container.Spline = new Spline(new[] { new BezierKnot(new float3(10, 30, 50)), new BezierKnot(new float3(90, 30, 50)) });
+            var path = new GameObject("Path").AddComponent<LoogaSplinePath>();
+            path.transform.SetParent(_world.transform, false);
+            path.SetSpline(container, new List<LoogaSplinePath.SplineWidths>(), FalloffEasing.Linear);
+            path.SetHeight(HeightCombineMode.Override, 4f, 6f, 0f, null, FalloffEasing.Linear);
+            path.SetDistanceField(256, 64, 13f, 6f);
+            return path;
         }
 
         private LoogaHeightStamp AddStamp(HeightCombineMode mode, float height, FalloffShape shape)

@@ -19,14 +19,12 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int HeightFilterRangeId = Shader.PropertyToID("_HeightFilterRange");
         private static readonly int HeightFilterSmoothnessId = Shader.PropertyToID("_HeightFilterSmoothness");
         private static readonly int HeightFilterWeightId = Shader.PropertyToID("_HeightFilterWeight");
-        private static readonly int HeightFilterNoiseTypeId = Shader.PropertyToID("_HeightFilterNoiseType");
-        private static readonly int HeightFilterNoiseParamsId = Shader.PropertyToID("_HeightFilterNoiseParams");
+        private static readonly StampNoiseUniforms HeightFilterNoise = new("_HeightFilterNoise");
         private static readonly int UseSlopeFilterId = Shader.PropertyToID("_UseSlopeFilter");
         private static readonly int SlopeFilterRangeId = Shader.PropertyToID("_SlopeFilterRange");
         private static readonly int SlopeFilterSmoothnessId = Shader.PropertyToID("_SlopeFilterSmoothness");
         private static readonly int SlopeFilterWeightId = Shader.PropertyToID("_SlopeFilterWeight");
-        private static readonly int SlopeFilterNoiseTypeId = Shader.PropertyToID("_SlopeFilterNoiseType");
-        private static readonly int SlopeFilterNoiseParamsId = Shader.PropertyToID("_SlopeFilterNoiseParams");
+        private static readonly StampNoiseUniforms SlopeFilterNoise = new("_SlopeFilterNoise");
         private static readonly int SlopeFilterReachId = Shader.PropertyToID("_SlopeFilterReach");
         private static readonly int SlopeFilterReachFadeId = Shader.PropertyToID("_SlopeFilterReachFade");
 
@@ -64,8 +62,7 @@ namespace LoogaSoft.Terrain.Stamps
             material.SetVector(HeightFilterRangeId, filter.Range / tile.RealHeight);
             material.SetVector(HeightFilterSmoothnessId, filter.Smoothness / tile.RealHeight);
             material.SetFloat(HeightFilterWeightId, filter.Weight);
-            material.SetInteger(HeightFilterNoiseTypeId, (int)filter.Noise.Type);
-            material.SetVector(HeightFilterNoiseParamsId, filter.Noise.Parameters);
+            HeightFilterNoise.Set(material, filter.Noise);
         }
 
         /// <param name="reach">The filter reads the steepest ground within this distance, in metres.</param>
@@ -79,8 +76,7 @@ namespace LoogaSoft.Terrain.Stamps
             material.SetVector(SlopeFilterRangeId, filter.Range * Mathf.Deg2Rad);
             material.SetVector(SlopeFilterSmoothnessId, filter.Smoothness * Mathf.Deg2Rad);
             material.SetFloat(SlopeFilterWeightId, filter.Weight);
-            material.SetInteger(SlopeFilterNoiseTypeId, (int)filter.Noise.Type);
-            material.SetVector(SlopeFilterNoiseParamsId, filter.Noise.Parameters);
+            SlopeFilterNoise.Set(material, filter.Noise);
         }
     }
 }

@@ -55,9 +55,8 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int UsePaintedAreaId = Shader.PropertyToID("_UsePaintedArea");
         private static readonly int PaintedAreaId = Shader.PropertyToID("_PaintedArea");
         private static readonly int PaintedAreaWorldToLocalId = Shader.PropertyToID("_PaintedAreaWorldToLocal");
-        private static readonly int NoiseTypeId = Shader.PropertyToID("_NoiseType");
         private static readonly int NoiseSpaceId = Shader.PropertyToID("_NoiseSpace");
-        private static readonly int NoiseParamsId = Shader.PropertyToID("_NoiseParams");
+        private static readonly StampNoiseUniforms EdgeNoise = new("_Noise");
         private static readonly int PathDistanceId = Shader.PropertyToID("_PathDistance");
         private static readonly int PathWidthId = Shader.PropertyToID("_PathWidth");
         private static readonly int PathSmoothnessId = Shader.PropertyToID("_PathSmoothness");
@@ -67,8 +66,7 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int PathUseTrenchCurveId = Shader.PropertyToID("_PathUseTrenchCurve");
         private static readonly int PathTrenchCurveId = Shader.PropertyToID("_PathTrenchCurve");
         private static readonly int PathEasingId = Shader.PropertyToID("_PathEasing");
-        private static readonly int PathNoiseTypeId = Shader.PropertyToID("_PathNoiseType");
-        private static readonly int PathNoiseParamsId = Shader.PropertyToID("_PathNoiseParams");
+        private static readonly StampNoiseUniforms PathNoise = new("_PathNoise");
         private static readonly int OutputId = Shader.PropertyToID("_Output");
         private static readonly int SeamAId = Shader.PropertyToID("_SeamA");
         private static readonly int SeamBId = Shader.PropertyToID("_SeamB");
@@ -83,10 +81,10 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int WaterRealHeightId = Shader.PropertyToID("_WaterRealHeight");
         private static readonly int WaterBandSettingsId = Shader.PropertyToID("_WaterBandSettings");
         private static readonly int WaterBandRangesId = Shader.PropertyToID("_WaterBandRanges");
-        private static readonly int WaterBandNoisesId = Shader.PropertyToID("_WaterBandNoises");
+        private static readonly int WaterBandNoiseLevelsId = Shader.PropertyToID("_WaterBandNoiseLevels");
         private static readonly Vector4[] WaterBandSettings = new Vector4[3];
         private static readonly Vector4[] WaterBandRanges = new Vector4[3];
-        private static readonly Vector4[] WaterBandNoises = new Vector4[3];
+        private static readonly Vector4[] WaterBandNoiseLevels = new Vector4[3 * StampNoise.MostLevels];
         private static readonly int SnapshotId = Shader.PropertyToID("_Snapshot");
         private static readonly int SnapshotOffsetId = Shader.PropertyToID("_SnapshotOffset");
         private static readonly int PadFieldId = Shader.PropertyToID("_PadField");
@@ -96,15 +94,13 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int WaterBedRimId = Shader.PropertyToID("_WaterBedRim");
         private static readonly int WaterBedStrengthId = Shader.PropertyToID("_WaterBedStrength");
         private static readonly int WaterBedNotFoundId = Shader.PropertyToID("_WaterBedNotFound");
-        private static readonly int WaterBedNoiseTypeId = Shader.PropertyToID("_WaterBedNoiseType");
-        private static readonly int WaterBedNoiseParamsId = Shader.PropertyToID("_WaterBedNoiseParams");
+        private static readonly StampNoiseUniforms WaterBedNoise = new("_WaterBedNoise");
         private static readonly int WaterBedDropId = Shader.PropertyToID("_WaterBedDrop");
         private static readonly int WaterBedKeepDepthId = Shader.PropertyToID("_WaterBedKeepDepth");
         private static readonly int WaterBedUseDropAreaId = Shader.PropertyToID("_WaterBedUseDropArea");
         private static readonly int WaterBedDropAreaFadeId = Shader.PropertyToID("_WaterBedDropAreaFade");
         private static readonly int WaterBedDropAreaId = Shader.PropertyToID("_WaterBedDropArea");
-        private static readonly int WaterBedDropNoiseTypeId = Shader.PropertyToID("_WaterBedDropNoiseType");
-        private static readonly int WaterBedDropNoiseParamsId = Shader.PropertyToID("_WaterBedDropNoiseParams");
+        private static readonly StampNoiseUniforms WaterBedDropNoise = new("_WaterBedDropNoise");
 
         private static readonly Vector4[] ChannelMasks =
         {
@@ -1029,10 +1025,8 @@ namespace LoogaSoft.Terrain.Stamps
             target.SetVector(FalloffTextureParamsId, falloff.TextureAmplitudeBalance);
             target.SetVector(FalloffTextureTransformId, new Vector4(falloff.TextureRotation, falloff.TextureScale,
                 falloff.TextureOffset.x, falloff.TextureOffset.y));
-            target.SetInt(NoiseTypeId, (int)falloff.NoiseType);
             target.SetInt(NoiseSpaceId, (int)falloff.NoiseSpace);
-            target.SetVector(NoiseParamsId, new Vector4(falloff.NoiseFrequency, falloff.NoiseAmplitude,
-                falloff.NoiseOffset, falloff.NoiseBalance));
+            EdgeNoise.Set(target, falloff);
         }
 
         private void SetLimitParameters(IParameterTarget target, in StampTile tile, LoogaSnapshotLimit limit,
@@ -1057,8 +1051,7 @@ namespace LoogaSoft.Terrain.Stamps
                 : Vector4.zero);
             target.SetFloat(WaterBedStrengthId, bed.Strength);
             target.SetFloat(WaterBedNotFoundId, WaterDistanceField.NotFound);
-            target.SetInt(WaterBedNoiseTypeId, (int)bed.BedNoise.Type);
-            target.SetVector(WaterBedNoiseParamsId, bed.BedNoise.Parameters);
+            WaterBedNoise.Set(target, bed.BedNoise);
             target.SetVector(WaterBedDropId, new Vector4(bed.DropDepth, bed.DropStart, bed.DropWidth, 0f));
             target.SetFloat(WaterBedKeepDepthId, bed.KeepDepth);
             bool dropArea = bed.DropArea;
@@ -1066,8 +1059,7 @@ namespace LoogaSoft.Terrain.Stamps
             target.SetFloat(WaterBedDropAreaFadeId, bed.DropAreaFade);
             target.SetTexture(WaterBedDropAreaId,
                 dropArea ? _distanceField.GetArea(tile, bed.DropArea) : Texture2D.blackTexture);
-            target.SetInt(WaterBedDropNoiseTypeId, (int)bed.DropNoise.Type);
-            target.SetVector(WaterBedDropNoiseParamsId, bed.DropNoise.Parameters);
+            WaterBedDropNoise.Set(target, bed.DropNoise);
         }
 
         /// <summary>Sets the uniforms of WaterFilter.hlsl. Texture and placement passes share them.</summary>
@@ -1085,15 +1077,15 @@ namespace LoogaSoft.Terrain.Stamps
             SetWaterBand(2, filter.LowGroundHeight);
             target.SetVectorArray(WaterBandSettingsId, WaterBandSettings);
             target.SetVectorArray(WaterBandRangesId, WaterBandRanges);
-            target.SetVectorArray(WaterBandNoisesId, WaterBandNoises);
+            target.SetVectorArray(WaterBandNoiseLevelsId, WaterBandNoiseLevels);
         }
 
         private static void SetWaterBand(int band, StampRangeFilter filter)
         {
-            WaterBandSettings[band] = new Vector4(filter.Enabled ? 1f : 0f, filter.Weight, (int)filter.Noise.Type, 0f);
+            int levels = filter.Noise.CollectLevels(WaterBandNoiseLevels, band * StampNoise.MostLevels);
+            WaterBandSettings[band] = new Vector4(filter.Enabled ? 1f : 0f, filter.Weight, levels, 0f);
             WaterBandRanges[band] = new Vector4(filter.Range.x, filter.Range.y, filter.Smoothness.x,
                 filter.Smoothness.y);
-            WaterBandNoises[band] = filter.Noise.Parameters;
         }
 
         private static void SetPathParameters(IParameterTarget target, LoogaSplinePath path, Texture distance)
@@ -1107,8 +1099,7 @@ namespace LoogaSoft.Terrain.Stamps
             target.SetFloat(PathTrenchId, path.Trench);
             target.SetInt(PathUseTrenchCurveId, path.UseTrenchCurve ? 1 : 0);
             target.SetInt(PathEasingId, (int)path.EmbankmentEasing);
-            target.SetInt(PathNoiseTypeId, (int)path.EmbankmentNoise.Type);
-            target.SetVector(PathNoiseParamsId, path.EmbankmentNoise.Parameters);
+            PathNoise.Set(target, path.EmbankmentNoise);
             target.SetInt(CombineModeId, (int)path.Mode);
         }
         #endregion

@@ -8,16 +8,18 @@ using UnityEngine;
 namespace LoogaSoft.Terrain.Stamps.Editor
 {
     /// <summary>
-    /// A list of noise levels with a preview of each level. A level is a noise that the stamp already has: the list shows it
-    /// when its type is not None. The list starts empty, and a removed level keeps its values.
+    /// A list of noise levels with a preview of each level. The list shows a level when its type is not None. It starts
+    /// empty, and a removed level keeps its values. The user can close a list that has levels.
     /// </summary>
     internal static class StampNoiseList
     {
         private const float ButtonWidth = 22f;
+        private const float CountWidth = 60f;
+        private const float HeaderGap = 6f;
         private const float LabelWidth = 76f;
         private const float IndentWidth = 15f;
 
-        /// <summary>One noise of a stamp.</summary>
+        /// <summary>One noise level of a stamp.</summary>
         internal readonly struct Level
         {
             /// <summary>The saved type. None = the level is not in use.</summary>
@@ -38,8 +40,11 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         }
 
         private static GUIStyle _rowStyle;
+        private static GUIStyle _countStyle;
 
-        internal static void Draw(GUIContent title, params Level[] levels)
+        /// <param name="more">The array with the other levels of the noise. It grows when the user adds a level.</param>
+        /// <returns>True when the list is open and has levels.</returns>
+        internal static bool Draw(GUIContent title, SerializedProperty more, Level[] levels)
         {
             int indent = EditorGUI.indentLevel;
             EditorGUILayout.Space(2f);
@@ -47,29 +52,61 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             GUILayout.Space(indent * IndentWidth);
             EditorGUI.indentLevel = 0;
             EditorGUILayout.BeginVertical(LoogaEditorFoldouts.FoldoutBoxStyle);
-            DrawHeader(title, levels);
-            foreach (Level level in levels)
+            int count = levels.Count(level => level.IsUsed);
+            DrawHeader(title, more, levels, count);
+            bool isOpen = count > 0 && more.isExpanded;
+            if (isOpen)
             {
-                if (level.IsUsed)
+                foreach (Level level in levels)
                 {
-                    DrawLevel(level);
+                    if (level.IsUsed)
+                    {
+                        DrawLevel(level);
+                    }
                 }
             }
             EditorGUILayout.EndVertical();
             EditorGUILayout.EndHorizontal();
             EditorGUI.indentLevel = indent;
             EditorGUILayout.Space(2f);
+            return isOpen;
         }
 
-        /// <summary>Puts the first free level in use.</summary>
-        internal static void Add(IEnumerable<Level> levels)
+        /// <summary>Puts the first free level in use, or adds a level to the array. Opens the list.</summary>
+        internal static void Add(SerializedProperty more, IReadOnlyList<Level> levels)
         {
+            more.isExpanded = true;
             foreach (Level level in levels)
             {
                 if (level.IsUsed) continue;
                 level.Type.intValue = (int)StampNoiseType.Fbm;
                 return;
             }
+            if (levels.Count >= StampNoise.MostLevels) return;
+
+            // A new level is finer and weaker than the level before it, like the next octave.
+            SerializedProperty type = levels[^1].Type;
+            // The names of a falloff are "_noiseType" and "_noiseFrequency". Those of a noise are "_type" and "_frequency".
+            bool isFalloff = type.name == "_noiseType";
+            string prefix = type.propertyPath[..^"type".Length];
+            float ValueOf(string name) => type.serializedObject.FindProperty(
+                prefix + (isFalloff ? ObjectNames.NicifyVariableName(name) : name)).floatValue;
+            float frequency = ValueOf("frequency");
+            float amplitude = ValueOf("amplitude");
+            float balance = ValueOf("balance");
+            int index = more.arraySize;
+            more.arraySize = index + 1;
+            SerializedProperty added = more.GetArrayElementAtIndex(index);
+            added.FindPropertyRelative("_type").intValue = (int)StampNoiseType.Fbm;
+            added.FindPropertyRelative("_frequency").floatValue = 2f * frequency;
+            added.FindPropertyRelative("_amplitude").floatValue = 0.5f * amplitude;
+            added.FindPropertyRelative("_offset").floatValue = 0f;
+            added.FindPropertyRelative("_balance").floatValue = balance;
+            if (added.FindPropertyRelative("_texture") is not { } texture) return;
+            texture.objectReferenceValue = null;
+            added.FindPropertyRelative("_textureScaleOffset").vector4Value = new Vector4(1f, 1f, 0f, 0f);
+            added.FindPropertyRelative("_textureChannel").intValue = 0;
+            added.FindPropertyRelative("_operation").intValue = (int)StampNoiseOperation.Add;
         }
 
         internal static void Remove(in Level level)
@@ -77,23 +114,64 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             level.Type.intValue = (int)StampNoiseType.None;
         }
 
-        private static void DrawHeader(GUIContent title, Level[] levels)
+        private static void DrawHeader(GUIContent title, SerializedProperty more, Level[] levels, int count)
         {
             Rect row = EditorGUILayout.GetControlRect();
             var button = new Rect(row.xMax - ButtonWidth, row.y, ButtonWidth, row.height);
-            EditorGUI.LabelField(new Rect(row.x, row.y, row.width - ButtonWidth, row.height), title);
-            bool isFull = levels.All(level => level.IsUsed);
-            string tooltip = !isFull ? "Add a level of noise"
-                : levels.Length == 1 ? "This noise has one level." : $"This noise has {levels.Length} levels at most.";
+            var label = new Rect(row.x, row.y, row.width - ButtonWidth - HeaderGap, row.height);
+            if (count > 0)
+            {
+                DrawFoldout(label, more, count);
+                label.xMin += LoogaEditorStyle.FoldoutTriangleSize + HeaderGap;
+            }
+            EditorGUI.LabelField(label, title);
+            bool isFull = levels.Length >= StampNoise.MostLevels && count == levels.Length;
+            string tooltip = isFull ? $"A noise has {StampNoise.MostLevels} levels at most." : "Add a level of noise";
             using (new EditorGUI.DisabledScope(isFull))
             {
                 if (GUI.Button(button, new GUIContent("+", tooltip), EditorStyles.miniButton))
                 {
-                    Add(levels);
+                    Add(more, levels);
                     // The layout of this event does not have the new level.
                     GUIUtility.ExitGUI();
                 }
             }
+        }
+
+        // The triangle of the header. A closed list shows how many levels it has.
+        private static void DrawFoldout(Rect header, SerializedProperty more, int count)
+        {
+            Event current = Event.current;
+            bool isHovered = header.Contains(current.mousePosition);
+            if (isHovered)
+            {
+                LoogaEditorFoldouts.DrawHoverRect(header);
+            }
+            if (current.type == EventType.MouseMove && EditorWindow.mouseOverWindow)
+            {
+                EditorWindow.mouseOverWindow.Repaint();
+            }
+
+            // Unity hides the click while a filter is off, but the user must be able to open its noise.
+            bool wasEnabled = GUI.enabled;
+            GUI.enabled = true;
+            if (isHovered && current.type == EventType.MouseDown && current.button == 0)
+            {
+                more.isExpanded = !more.isExpanded;
+                current.Use();
+                // The layout of this event has the old rows.
+                GUIUtility.ExitGUI();
+            }
+            GUI.enabled = wasEnabled;
+
+            const float size = LoogaEditorStyle.FoldoutTriangleSize;
+            LoogaEditorStyle.DrawFoldoutTriangle(new Rect(header.x, header.y + 0.5f * (header.height - size), size, size),
+                more.isExpanded);
+            if (more.isExpanded) return;
+
+            _countStyle ??= new GUIStyle(EditorStyles.miniLabel) { alignment = TextAnchor.MiddleRight };
+            GUI.Label(new Rect(header.xMax - CountWidth, header.y, CountWidth, header.height),
+                count == 1 ? "1 level" : count + " levels", _countStyle);
         }
 
         private static void DrawLevel(in Level level)

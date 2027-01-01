@@ -1,3 +1,4 @@
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -190,6 +191,27 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             area.transform.SetParent(_world.transform, false);
             area.Set(new[] { source }, 256, 32f);
             return area;
+        }
+
+        // The ground at x 60 m is 10 m past the edge and 1 m above the water. Four levels move it into the range of a band,
+        // three levels do not.
+        [Test]
+        public void NoiseLevelsOfEachBandAddUp([Values(0, 1, 2)] int band, [Values(3, 4)] int levels)
+        {
+            LoogaTextureStamp stamp = AddShoreStamp(CreateArea(9f));
+            StampWaterFilter filter = stamp.WaterFilter;
+            StampRangeFilter moved = band == 0 ? filter.EdgeBand : band == 1 ? filter.LowGroundDistance : filter.LowGroundHeight;
+            if (band != 0)
+            {
+                Band(filter.LowGroundDistance, -StampWaterFilter.Unlimited, 20f, 0f);
+                Band(filter.LowGroundHeight, -StampWaterFilter.Unlimited, 5f, 0f);
+            }
+            float value = band == 2 ? -0.15f : -2f;
+            Band(moved, -StampWaterFilter.Unlimited, band == 2 ? 0.5f : 3f, 0f);
+            moved.Noise.Set(StampNoiseType.Fbm, 0f, 2f * value, 0f, -0.5f);
+            moved.Noise.SetMoreLevels(Enumerable.Repeat(new StampNoiseLevel(StampNoiseType.Fbm, 0f, 2f * value, 0f, -0.5f),
+                levels - 1).ToArray());
+            Assert.That(Shore(EvaluateTextures(), 60f), Is.EqualTo(levels == 4 ? 255 : 0));
         }
 
         // A global base layer, then a global shore layer that only the water filter limits.

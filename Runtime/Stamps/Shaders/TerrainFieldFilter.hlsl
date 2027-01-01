@@ -21,11 +21,12 @@ Texture2D<float> _TerrainFieldRelief;
 #define LOOGA_FIELD_RELIEF 14
 // R canopy, G object foot distance (metres), B undergrowth, from the placements of the field sources (PlacementFieldMaps.cs).
 Texture2D<float4> _TerrainFieldPlacements;
-// For each filter: x = 1 if enabled, y = field index (TerrainField), z = weight, w = noise type.
+// For each filter: x = 1 if enabled, y = field index (TerrainField), z = weight, w = count of noise levels.
 float4 _FieldFilterSettings[2];
 // For each filter: xy = range, zw = smoothness, in the unit of the field.
 float4 _FieldFilterRanges[2];
-float4 _FieldFilterNoise[2];
+// The noise levels of the first filter, then those of the second.
+float4 _FieldFilterNoiseLevels[2 * LOOGA_NOISE_LEVELS];
 
 float TerrainFieldValue(int field, float2 tileUv)
 {
@@ -59,10 +60,9 @@ float FieldFilterWeight(float2 tileUv, float2 noiseUv)
         float4 settings = _FieldFilterSettings[i];
         if (settings.x < 0.5) continue;
         float value = TerrainFieldValue((int)settings.y, tileUv);
-        if ((int)settings.w == LOOGA_NOISE_FBM)
-        {
-            value += TypedNoiseValue((int)settings.w, noiseUv, _FieldFilterNoise[i]);
-        }
+        float noise = 0;
+        LOOGA_ADD_NOISE(noise, noiseUv, settings.w, _FieldFilterNoiseLevels, i * LOOGA_NOISE_LEVELS)
+        value += noise;
         float4 range = _FieldFilterRanges[i];
         result *= lerp(1, RangeWeight(range.xy, range.zw, value), settings.z);
     }

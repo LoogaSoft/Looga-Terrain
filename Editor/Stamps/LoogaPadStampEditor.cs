@@ -46,7 +46,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             base.DrawSetting(name);
             if (name == "_noiseSize")
             {
-                StampPreview.DrawNoise(Stamp, StampNoiseType.Fbm, ((LoogaPadStamp)target).NoiseParameters, " of the fade");
+                StampPreview.DrawNoise(Stamp, ((LoogaPadStamp)target).NoiseParameters, " of the fade");
             }
         }
 

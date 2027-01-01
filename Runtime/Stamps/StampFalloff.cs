@@ -41,6 +41,28 @@ namespace LoogaSoft.Terrain.Stamps
         // Older versions saved a second Fbm type with this value.
         private const StampNoiseType OldPreciseFbm = (StampNoiseType)5;
 
+        /// <summary>Most levels of one noise. It must agree with LOOGA_NOISE_LEVELS in StampNoise.hlsl.</summary>
+        internal const int MostLevels = 4;
+
+        /// <summary>Writes the levels that have an effect one after the other and returns their count.</summary>
+        internal static int Collect(StampNoiseType type, Vector4 first, StampNoiseLevel[] more, Vector4[] levels, int start)
+        {
+            int count = 0;
+            if (type == StampNoiseType.Fbm)
+            {
+                levels[start + count++] = first;
+            }
+            foreach (StampNoiseLevel level in more)
+            {
+                if (count == MostLevels) break;
+                if (level.Type == StampNoiseType.Fbm)
+                {
+                    levels[start + count++] = level.Parameters;
+                }
+            }
+            return count;
+        }
+
         /// <summary>The noise type of a saved value.</summary>
         internal static StampNoiseType TypeOf(StampNoiseType saved)
         {
@@ -116,6 +138,7 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private float _noiseAmplitude = 1f;
         [SerializeField] private float _noiseOffset;
         [SerializeField, Range(-0.5f, 0.5f)] private float _noiseBalance;
+        [SerializeField] private StampNoiseLevel[] _moreNoiseLevels = Array.Empty<StampNoiseLevel>();
 
         public FalloffShape Shape => _shape;
         public Vector2 Range => _range;
@@ -148,6 +171,13 @@ namespace LoogaSoft.Terrain.Stamps
         public float NoiseAmplitude => _noiseAmplitude;
         public float NoiseOffset => _noiseOffset;
         public float NoiseBalance => _noiseBalance;
+
+        /// <summary>Writes the parameters of the noise levels for the shaders and returns their count.</summary>
+        internal int CollectNoiseLevels(Vector4[] levels)
+        {
+            var first = new Vector4(_noiseFrequency, _noiseAmplitude, _noiseOffset, _noiseBalance);
+            return StampNoise.Collect(NoiseType, first, _moreNoiseLevels, levels, 0);
+        }
 
         /// <summary>Sets the falloff shape. Converters and tests use it.</summary>
         public void SetShape(FalloffShape shape, Vector2 range, FalloffEasing easing)
@@ -231,7 +261,13 @@ namespace LoogaSoft.Terrain.Stamps
             _paintedArea = area;
         }
 
-        /// <summary>Sets the edge noise. Amplitude is in metres.</summary>
+        /// <summary>Sets the levels of the edge noise after the first level. They use the space of the first level.</summary>
+        public void SetMoreNoiseLevels(params StampNoiseLevel[] levels)
+        {
+            _moreNoiseLevels = levels;
+        }
+
+        /// <summary>Sets the edge noise to one level. Amplitude is in metres.</summary>
         public void SetNoise(StampNoiseType type, StampNoiseSpace space, float frequency, float amplitude, float offset,
             float balance)
         {
@@ -241,6 +277,7 @@ namespace LoogaSoft.Terrain.Stamps
             _noiseAmplitude = amplitude;
             _noiseOffset = offset;
             _noiseBalance = balance;
+            _moreNoiseLevels = Array.Empty<StampNoiseLevel>();
         }
     }
 }

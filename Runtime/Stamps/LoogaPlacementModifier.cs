@@ -41,6 +41,9 @@ namespace LoogaSoft.Terrain.Stamps
         /// </summary>
         internal virtual bool UpgradeData(in StampUpgrade upgrade) => false;
 
+        /// <summary>The weight noise of a level from 0 to 3, or null without that level.</summary>
+        internal virtual StampWeightNoise GetWeightNoise(int level) => null;
+
         /// <summary>World XZ rectangle that decides which tiles get the modifier.</summary>
         internal abstract Rect GetCullRect();
 

@@ -84,7 +84,7 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int FieldPlacementsId = Shader.PropertyToID("_TerrainFieldPlacements");
         private static readonly int FieldFilterSettingsId = Shader.PropertyToID("_FieldFilterSettings");
         private static readonly int FieldFilterRangesId = Shader.PropertyToID("_FieldFilterRanges");
-        private static readonly int FieldFilterNoiseId = Shader.PropertyToID("_FieldFilterNoise");
+        private static readonly int FieldFilterNoiseLevelsId = Shader.PropertyToID("_FieldFilterNoiseLevels");
 
         /// <summary>The field maps of one tile. See TerrainField for the channels.</summary>
         internal sealed class TileFields
@@ -168,7 +168,7 @@ namespace LoogaSoft.Terrain.Stamps
         // Filter uniforms. Only the main thread binds filters.
         private static readonly Vector4[] FilterSettings = new Vector4[2];
         private static readonly Vector4[] FilterRanges = new Vector4[2];
-        private static readonly Vector4[] FilterNoise = new Vector4[2];
+        private static readonly Vector4[] FilterNoiseLevels = new Vector4[2 * StampNoise.MostLevels];
         private TileFields _current;
         // Steepness map of the last tile and its terrain.
         private RenderTexture _steepness;
@@ -705,7 +705,7 @@ namespace LoogaSoft.Terrain.Stamps
             SetFilter(1, Available(second, fields, placements) ? second : null);
             material.SetVectorArray(FieldFilterSettingsId, FilterSettings);
             material.SetVectorArray(FieldFilterRangesId, FilterRanges);
-            material.SetVectorArray(FieldFilterNoiseId, FilterNoise);
+            material.SetVectorArray(FieldFilterNoiseLevelsId, FilterNoiseLevels);
             material.SetTexture(FieldShapeId, fields != null && fields.Shape ? fields.Shape : Texture2D.blackTexture);
             material.SetTexture(FieldFacesId, fields != null && fields.Faces ? fields.Faces : Texture2D.blackTexture);
             material.SetTexture(FieldWaterId, fields != null && fields.Water ? fields.Water : Texture2D.blackTexture);
@@ -768,17 +768,17 @@ namespace LoogaSoft.Terrain.Stamps
                 TerrainField.FlowAreaSmooth;
         }
 
-        // Settings: x = 1 if enabled, y = field index, z = weight, w = noise type. Ranges: xy range, zw smoothness.
+        // Settings: x = 1 if enabled, y = field index, z = weight, w = noise levels. Ranges: xy range, zw smoothness.
         private static void SetFilter(int index, TerrainFieldFilter filter)
         {
             bool enabled = filter is { Enabled: true };
+            int levels = enabled ? filter.Noise.CollectLevels(FilterNoiseLevels, index * StampNoise.MostLevels) : 0;
             FilterSettings[index] = enabled
-                ? new Vector4(1f, (int)filter.Field, filter.Weight, (int)filter.Noise.Type)
+                ? new Vector4(1f, (int)filter.Field, filter.Weight, levels)
                 : Vector4.zero;
             FilterRanges[index] = enabled
                 ? new Vector4(filter.Range.x, filter.Range.y, filter.Smoothness.x, filter.Smoothness.y)
                 : Vector4.zero;
-            FilterNoise[index] = enabled ? filter.Noise.Parameters : Vector4.zero;
         }
 
         // Slots row by row from the bottom left: slot 4 is the tile, slot 5 its right neighbour, slot 7 its top one.

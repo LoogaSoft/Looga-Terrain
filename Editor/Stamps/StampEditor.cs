@@ -17,6 +17,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         private const string FilterKey = "LoogaSoft.Terrain.Stamps.Filter.";
         private const string WeightNoise = "_weightNoise";
         private const string SecondWeightNoise = "_weight2Noise";
+        private const string MoreWeightNoise = "_moreWeightNoise";
         private const string SlopeFilter = "_slopeFilter";
         private const string TextureFilter = "_textureFilterEnabled";
         private const string ClampTexture = "_clampFalloffTexture";
@@ -134,7 +135,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     hasFilters = true;
                     continue;
                 }
-                if (name == SecondWeightNoise || FalloffSettings.Contains(name) || !IsShown(name)) continue;
+                if (name is SecondWeightNoise or MoreWeightNoise || FalloffSettings.Contains(name) || !IsShown(name)) continue;
 
                 if (property.type == nameof(StampFalloff))
                 {
@@ -146,7 +147,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 }
                 else if (property.type == nameof(StampNoiseSettings))
                 {
-                    DrawNoise(property, HeightStrength, " m");
+                    DrawNoise(property, HeightStrength, " m", true);
                 }
                 else
                 {
@@ -258,13 +259,23 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             DrawChildren(falloff, "_easing");
 
             SerializedProperty noise = falloff.FindPropertyRelative("_noiseType");
-            StampNoiseList.Draw(new GUIContent("Edge Noise", noise.tooltip), new StampNoiseList.Level(noise, SimpleNoise,
-                () => StampPreview.DrawEdgeNoise(Stamp, falloff),
-                () =>
-                {
-                    DrawChildren(falloff, "_noiseSpace");
-                    DrawNoiseFields(falloff, "_noise", EdgeStrength);
-                }));
+            SerializedProperty more = falloff.FindPropertyRelative("_moreNoiseLevels");
+            var levels = new List<StampNoiseList.Level>
+            {
+                new StampNoiseList.Level(noise, SimpleNoise, () => StampPreview.DrawEdgeNoise(Stamp, falloff),
+                    () =>
+                    {
+                        DrawChildren(falloff, "_noiseSpace");
+                        DrawNoiseFields(falloff, "_noise", EdgeStrength);
+                    })
+            };
+            foreach (SerializedProperty level in Elements(more))
+            {
+                levels.Add(new StampNoiseList.Level(level.FindPropertyRelative("_type"), SimpleNoise,
+                    () => StampPreview.DrawEdgeNoiseLevel(Stamp, falloff, level),
+                    () => DrawNoiseFields(level, "_", EdgeStrength)));
+            }
+            StampNoiseList.Draw(new GUIContent("Edge Noise", noise.tooltip), more, levels.ToArray());
         }
 
         private static void DrawHardness(SerializedProperty range)
@@ -275,36 +286,39 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         #endregion
 
         #region Noise
+        // Placement stamps have two fixed levels before the array, and each level after the first one has an operation. The
+        // levels of a texture stamp add up.
         private void DrawWeightNoise(SerializedProperty first)
         {
             EditorGUILayout.Space();
             SerializedProperty second = serializedObject.FindProperty(SecondWeightNoise);
-            StampNoiseType[] types = second == null ? ShapeNoise : AllNoise;
-            var title = new GUIContent("Weight Noise", "Noise in the weight of the stamp. It makes thin and dense places.");
-            StampNoiseList.Level level = WeightLevel(first, types, false);
-            if (second == null)
+            SerializedProperty more = second == null ? first.FindPropertyRelative("_moreLevels")
+                : serializedObject.FindProperty(MoreWeightNoise);
+            var noises = new List<SerializedProperty> { first };
+            if (second != null)
             {
-                StampNoiseList.Draw(title, level);
-                return;
+                noises.Add(second);
             }
+            noises.AddRange(Elements(more));
 
-            StampNoiseList.Level secondLevel = WeightLevel(second, types, true);
-            StampNoiseList.Draw(title, level, secondLevel);
-            if (level.IsUsed && secondLevel.IsUsed)
+            StampNoiseType[] types = second == null ? ShapeNoise : AllNoise;
+            StampNoiseList.Level[] levels = noises.Select((noise, index) => WeightLevel(noise, types, index)).ToArray();
+            bool isOpen = StampNoiseList.Draw(new GUIContent("Weight Noise",
+                "Noise in the weight of the stamp. It makes thin and dense places."), more, levels);
+            if (isOpen && levels.Count(level => level.IsUsed) > 1)
             {
-                StampPreview.DrawWeightNoise(Stamp, first, second);
+                StampPreview.DrawWeightNoise(Stamp, noises);
             }
         }
 
-        private StampNoiseList.Level WeightLevel(SerializedProperty noise, StampNoiseType[] types, bool isSecond)
+        private StampNoiseList.Level WeightLevel(SerializedProperty noise, StampNoiseType[] types, int index)
         {
             return new StampNoiseList.Level(noise.FindPropertyRelative("_type"), types,
-                () => StampPreview.DrawWeightLevel(Stamp, noise, isSecond),
+                () => StampPreview.DrawWeightLevel(Stamp, noise, index),
                 () =>
                 {
-                    if (isSecond)
+                    if (index > 0 && noise.FindPropertyRelative("_operation") is { } operation)
                     {
-                        SerializedProperty operation = noise.FindPropertyRelative("_operation");
                         StampFields.Enum(EditorGUILayout.GetControlRect(), operation, new GUIContent("Combine", operation.tooltip),
                             (StampNoiseOperation[])Enum.GetValues(typeof(StampNoiseOperation)),
                             value => ObjectNames.NicifyVariableName(value.ToString()));
@@ -326,12 +340,25 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 });
         }
 
-        // Noise that adds to a value, with one level.
-        private void DrawNoise(SerializedProperty noise, StampFields.Limits strength, string unit)
+        // Noise that adds to a value. Its levels add up.
+        /// <param name="showsSum">Shows the sum of the levels below the open list.</param>
+        private void DrawNoise(SerializedProperty noise, StampFields.Limits strength, string unit, bool showsSum)
         {
-            StampNoiseList.Draw(LabelOf(noise), new StampNoiseList.Level(noise.FindPropertyRelative("_type"), SimpleNoise,
-                () => StampPreview.DrawNoiseLevel(Stamp, noise, unit),
-                () => DrawNoiseFields(noise, "_", strength)));
+            SerializedProperty more = noise.FindPropertyRelative("_moreLevels");
+            StampNoiseList.Level[] levels = Elements(more).Prepend(noise).Select(level => new StampNoiseList.Level(
+                level.FindPropertyRelative("_type"), SimpleNoise,
+                () => StampPreview.DrawNoiseLevel(Stamp, level, unit),
+                () => DrawNoiseFields(level, "_", strength))).ToArray();
+            bool isOpen = StampNoiseList.Draw(LabelOf(noise), more, levels);
+            if (isOpen && showsSum && levels.Count(level => level.IsUsed) > 1)
+            {
+                StampPreview.DrawNoise(Stamp, noise, unit);
+            }
+        }
+
+        private static IEnumerable<SerializedProperty> Elements(SerializedProperty array)
+        {
+            return Enumerable.Range(0, array.arraySize).Select(array.GetArrayElementAtIndex);
         }
 
         private static void DrawNoiseFields(SerializedProperty parent, string prefix, StampFields.Limits strength)
@@ -515,7 +542,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 DrawChildren(filter, "_smoothness");
             }
             DrawChildren(filter, "_weight");
-            DrawNoise(filter.FindPropertyRelative("_noise"), EdgeStrength, unit);
+            DrawNoise(filter.FindPropertyRelative("_noise"), EdgeStrength, unit, false);
             StampPreview.DrawRange(Stamp, filter, limits, unit);
         }
         #endregion

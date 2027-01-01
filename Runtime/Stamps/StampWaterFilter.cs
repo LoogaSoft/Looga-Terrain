@@ -69,8 +69,7 @@ namespace LoogaSoft.Terrain.Stamps
         // applies fully.
         private bool UpperLimited(StampRangeFilter filter)
         {
-            float noise = filter.Noise.Type == StampNoiseType.None ? 0f : Mathf.Abs(filter.Noise.Amplitude);
-            return filter.Weight >= 1f && filter.Range.y + filter.Smoothness.y + noise < _area.MaxDistance;
+            return filter.Weight >= 1f && filter.Range.y + filter.Smoothness.y + filter.Noise.Reach < _area.MaxDistance;
         }
     }
 }

@@ -1,3 +1,4 @@
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -118,6 +119,18 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             }
             Assert.That(largest, Is.LessThanOrEqualTo(limit + 1));
             Assert.That(largest, Is.GreaterThanOrEqualTo(limit - 1), "The limit is reached on the hill flanks");
+        }
+
+        // Each level of constant noise lifts the ground by 0.5 m.
+        [Test]
+        public void HeightNoiseLevelsAddUp([Values(1, 2, 4)] int levels)
+        {
+            AddFlat(20f);
+            LoogaSmoothStamp smooth = AddSmooth(2f, 100f);
+            smooth.HeightNoise.Set(StampNoiseType.Fbm, 0f, 1f, 0f, -0.5f);
+            smooth.HeightNoise.SetMoreLevels(Enumerable.Repeat(new StampNoiseLevel(StampNoiseType.Fbm, 0f, 1f, 0f, -0.5f),
+                levels - 1).ToArray());
+            Assert.That(Evaluate()[0][64 * Resolution + 64], Is.EqualTo(Steps(20f + 0.5f * levels)).Within(2));
         }
 
         // Flat ground at 10 m, water at 9.9 m over x 20 to 50 m. With the rim rule the banks rise to 9.9 + 0.5 m.

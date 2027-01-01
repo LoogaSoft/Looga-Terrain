@@ -34,6 +34,8 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private StampWeightNoise _weightNoise = new StampWeightNoise();
         [Tooltip("Combines with the first weight noise by its operation.")]
         [SerializeField] private StampWeightNoise _weight2Noise = new StampWeightNoise();
+        [Tooltip("Up to two more weight noises. Each combines with the noises before it by its operation.")]
+        [SerializeField] private StampWeightNoise[] _moreWeightNoise = System.Array.Empty<StampWeightNoise>();
         [Tooltip("Slope of the ground in degrees: 0 = level, 90 = vertical.")]
         [SerializeField] private StampRangeFilter _slopeFilter = new StampRangeFilter();
         [Tooltip("Distance in metres, for objects only. The slope filter reads the steepest ground within it, so objects also " +
@@ -72,6 +74,18 @@ namespace LoogaSoft.Terrain.Stamps
         public bool ClampFalloffTexture => _clampFalloffTexture;
         public StampWeightNoise WeightNoise => _weightNoise;
         public StampWeightNoise Weight2Noise => _weight2Noise;
+
+        internal override StampWeightNoise GetWeightNoise(int level)
+        {
+            return StampWeightNoise.LevelOf(level, _weightNoise, _weight2Noise, _moreWeightNoise);
+        }
+
+        /// <summary>Sets the third and the fourth weight noise.</summary>
+        public void SetMoreWeightNoise(params StampWeightNoise[] noises)
+        {
+            _moreWeightNoise = noises;
+        }
+
         public StampRangeFilter SlopeFilter => _slopeFilter;
         /// <summary>Distance in metres within which the slope filter reads the steepest ground, for objects only.</summary>
         public float SlopeReach => _slopeReach;

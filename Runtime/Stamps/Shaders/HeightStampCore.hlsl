@@ -48,8 +48,8 @@ int _PathUseTrenchCurve;
 Texture2D<float> _PathTrenchCurve;
 SamplerState sampler_PathTrenchCurve;
 int _PathEasing;
-int _PathNoiseType;
-float4 _PathNoiseParams;
+int _PathNoiseLevelCount;
+float4 _PathNoiseLevels[LOOGA_NOISE_LEVELS];
 // Extra full-effect width (metres) where the path stands above the old ground, reached at _PathFillRamp metres of fill.
 float _PathFillShoulder;
 float _PathFillRamp;
@@ -67,8 +67,8 @@ float4 _WaterBedParams;
 float4 _WaterBedRim;
 float _WaterBedStrength;
 float _WaterBedNotFound;
-int _WaterBedNoiseType;
-float4 _WaterBedNoiseParams;
+int _WaterBedNoiseLevelCount;
+float4 _WaterBedNoiseLevels[LOOGA_NOISE_LEVELS];
 // Drop-off beyond the shelf: x = extra depth, y = start distance, z = width, all in metres. Noise moves the start.
 float4 _WaterBedDrop;
 // Ground this far below the bed keeps its height, in metres.
@@ -78,11 +78,11 @@ int _WaterBedUseDropArea;
 float _WaterBedDropAreaFade;
 Texture2D<float4> _WaterBedDropArea;
 SamplerState sampler_WaterBedDropArea;
-int _WaterBedDropNoiseType;
-float4 _WaterBedDropNoiseParams;
+int _WaterBedDropNoiseLevelCount;
+float4 _WaterBedDropNoiseLevels[LOOGA_NOISE_LEVELS];
 
 // Pads. The field holds x = smallest distance outside a pad as a part of its fade (0 or less inside) and y = world height
-// of the pad ground. The noise is like _NoiseParams, with its amplitude as a part of the fade.
+// of the pad ground. The noise is like one level of _NoiseLevels, with its amplitude as a part of the fade.
 Texture2D<float4> _PadField;
 SamplerState sampler_PadField;
 float4 _PadNoiseParams;
@@ -167,18 +167,14 @@ float WaterBedHeight(float oldHeight, FalloffInput input)
         {
             float fraction = 1 - exp(distance * _WaterBedParams.y);
             float depth = maxDepth * fraction;
-            if (_WaterBedNoiseType == LOOGA_NOISE_FBM)
-            {
-                depth += TypedNoiseValue(_WaterBedNoiseType, NoiseUv(tileUv), _WaterBedNoiseParams) * fraction;
-            }
+            float noise = 0;
+            LOOGA_ADD_NOISE(noise, NoiseUv(tileUv), _WaterBedNoiseLevelCount, _WaterBedNoiseLevels, 0)
+            depth += noise * fraction;
             if (_WaterBedDrop.x > 0)
             {
                 // A smooth step from the drop-off start, so the slope has no crease at either end.
                 float start = _WaterBedDrop.y;
-                if (_WaterBedDropNoiseType == LOOGA_NOISE_FBM)
-                {
-                    start += TypedNoiseValue(_WaterBedDropNoiseType, NoiseUv(tileUv), _WaterBedDropNoiseParams);
-                }
+                LOOGA_ADD_NOISE(start, NoiseUv(tileUv), _WaterBedDropNoiseLevelCount, _WaterBedDropNoiseLevels, 0)
                 float inside = distance < -0.5 * _WaterBedNotFound ? _WaterBedNotFound : -distance;
                 float drop = smoothstep(0, 1, saturate((inside - start) / max(_WaterBedDrop.z, 1)));
                 if (_WaterBedUseDropArea)
@@ -259,12 +255,14 @@ float PathHeight(float oldHeight, float2 tileUv)
     float edge = width + _PathSmoothness;
     float weight = 1 - saturate((distance - width) / max(0.001, edge - width));
     weight = EasePath(weight);
-    if (_PathNoiseType == LOOGA_NOISE_FBM)
+    if (_PathNoiseLevelCount > 0)
     {
         // The noise lowers the embankment most at weight 0.5 and not at all at weight 0 or 1.
         float strength = 1.0 - abs(weight - 0.5) * 2;
         strength = 1 - (1 - strength) * (1 - strength);
-        pathHeight -= abs(TypedNoiseValue(_PathNoiseType, NoiseUv(tileUv), _PathNoiseParams) * strength);
+        float noise = 0;
+        LOOGA_ADD_NOISE(noise, NoiseUv(tileUv), _PathNoiseLevelCount, _PathNoiseLevels, 0)
+        pathHeight -= abs(noise * strength);
     }
     pathHeight -= _TerrainHeight;
 

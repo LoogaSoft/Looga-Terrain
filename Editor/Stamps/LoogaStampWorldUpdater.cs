@@ -1169,20 +1169,12 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                     if (Contains(changed, place.HeightTextureId) || Contains(changed, place.FalloffTextureId)) return true;
                 }
             }
-            if (modifier is LoogaObjectStamp objects && (Contains(changed, objects.WeightNoise.TextureId) ||
-                Contains(changed, objects.Weight2Noise.TextureId)))
+            if (modifier is LoogaPlacementModifier placement)
             {
-                return true;
-            }
-            if (modifier is LoogaDetailStamp details && (Contains(changed, details.WeightNoise.TextureId) ||
-                Contains(changed, details.Weight2Noise.TextureId)))
-            {
-                return true;
-            }
-            if (modifier is LoogaClearStamp clear && (Contains(changed, clear.WeightNoise.TextureId) ||
-                Contains(changed, clear.Weight2Noise.TextureId)))
-            {
-                return true;
+                for (int level = 0; level < StampNoise.MostLevels; level++)
+                {
+                    if (placement.GetWeightNoise(level) is { } noise && Contains(changed, noise.TextureId)) return true;
+                }
             }
             StampFalloff falloff = FalloffOf(modifier);
             return falloff != null && Contains(changed, falloff.TextureId);
@@ -1289,8 +1281,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             LoogaSplinePath path = PathOf(modifier);
             if (path)
             {
-                float noise = path.WidthNoise.Type == StampNoiseType.None ? 0f : Mathf.Abs(path.WidthNoise.Amplitude);
-                return 2f * (path.SearchDistance + path.GetMaximumWidth()) + noise;
+                return 2f * (path.SearchDistance + path.GetMaximumWidth()) + path.WidthNoise.Reach;
             }
             if (modifier is LoogaPadStamp pads) return pads.LargestFade();
             LoogaSplineArea area = FalloffOf(modifier)?.SplineArea;

@@ -124,6 +124,35 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             }
         }
 
+        // A level without a type has no effect, also when it is the first one.
+        [TestCase(FalloffApply.Weight)]
+        [TestCase(FalloffApply.Sink)]
+        public void EdgeNoiseLevelsAddUp(FalloffApply apply)
+        {
+            AddStamp(HeightCombineMode.Override, new Vector3(100f, 20f, 50f), 400f, FalloffShape.Global);
+            LoogaHeightStamp hill = AddStamp(HeightCombineMode.Max, new Vector3(50f, 60f, 50f), 60f, FalloffShape.Range);
+            hill.Falloff.SetShape(FalloffShape.Range, new Vector2(0f, 1f), FalloffEasing.Linear);
+            hill.SetFalloffApply(apply, 1.2f);
+            ushort[] Evaluate()
+            {
+                hill.MarkChanged();
+                using StampHeights heights = _world.EvaluateHeights();
+                return heights.ReadTile(0);
+            }
+            ushort[] plain = Evaluate();
+            hill.Falloff.SetNoise(StampNoiseType.Fbm, StampNoiseSpace.World, 0f, 12f, 0f, -0.5f);
+            ushort[] one = Evaluate();
+            hill.Falloff.SetNoise(StampNoiseType.None, StampNoiseSpace.World, 0f, 50f, 0f, -0.5f);
+            var level = new StampNoiseLevel(StampNoiseType.Fbm, 0f, 6f, 0f, -0.5f);
+            hill.Falloff.SetMoreNoiseLevels(level, new StampNoiseLevel(StampNoiseType.None, 0f, 50f, 0f, -0.5f), level);
+            ushort[] two = Evaluate();
+            Assert.That(one, Is.Not.EqualTo(plain));
+            for (int index = 0; index < one.Length; index++)
+            {
+                Assert.That(two[index], Is.EqualTo(one[index]).Within(1), "Sample " + index);
+            }
+        }
+
         // A white stamp from 20 m to 60 m with sink 1.2 meets the 20 m ground at weight 1/6. Weight mode mixes it in
         // over the whole band instead.
         [Test]

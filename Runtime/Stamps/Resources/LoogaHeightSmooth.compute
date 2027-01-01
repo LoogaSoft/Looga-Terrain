@@ -49,8 +49,8 @@ RWTexture2D<float> _Target;
 // Limits in heightmap texture units, noise in metres.
 float _MaxChange;
 float _Strength;
-int _HeightNoiseType;
-float4 _HeightNoiseParams;
+int _HeightNoiseLevelCount;
+float4 _HeightNoiseLevels[LOOGA_NOISE_LEVELS];
 // Water rim: x = signed distance, y = water level of the first water filter area.
 int _KeepAboveWater;
 int _KeepUnderwater;
@@ -199,10 +199,9 @@ void ApplySmooth(uint3 id : SV_DispatchThreadID)
         return;
     }
     float result = _BlurredIn[apron];
-    if (_HeightNoiseType == LOOGA_NOISE_FBM)
-    {
-        result += TypedNoiseValue(_HeightNoiseType, input.worldNoiseUv, _HeightNoiseParams) / _RealHeight;
-    }
+    float noise = 0;
+    LOOGA_ADD_NOISE(noise, input.worldNoiseUv, _HeightNoiseLevelCount, _HeightNoiseLevels, 0)
+    result += noise / _RealHeight;
     result = clamp(result, height - _MaxChange, height + _MaxChange);
     if (_KeepAboveWater || _KeepUnderwater)
     {

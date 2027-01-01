@@ -61,9 +61,11 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int TextureLayerWeightsId = Shader.PropertyToID("_TextureLayerWeights");
         private static readonly int ClearMaskId = Shader.PropertyToID("_ClearMask");
         private static readonly int PathMaskId = Shader.PropertyToID("_PathMask");
-        private static readonly int[] WeightNoiseIds = NoiseIds("_WeightNoise");
-        private static readonly int[] Weight2NoiseIds = NoiseIds("_Weight2Noise");
-        private static readonly int Weight2NoiseOperationId = Shader.PropertyToID("_Weight2NoiseOperation");
+        // The levels of the weight noise. The first level has no operation.
+        private static readonly int[][] WeightNoiseIds =
+        {
+            NoiseIds("_WeightNoise"), NoiseIds("_Weight2Noise"), NoiseIds("_Weight3Noise"), NoiseIds("_Weight4Noise")
+        };
         private static readonly int WeightRangeId = Shader.PropertyToID("_WeightRange");
         private static readonly int PathDistanceId = Shader.PropertyToID("_PathDistance");
         private static readonly int MaskWidthId = Shader.PropertyToID("_MaskWidth");
@@ -619,11 +621,7 @@ namespace LoogaSoft.Terrain.Stamps
             StampFilterBinding.SetStamp(_material, tile, clear.transform, weight, clear.ClampFalloffTexture);
             HeightStampEvaluator.SetFalloff(_target, tile, clear.Falloff, _distanceFields, _waterFields,
                 LoogaStampTextureSource.FalloffTextureOf(clear, clear.Falloff));
-            SetNoise(WeightNoiseIds, clear.WeightNoise,
-                LoogaStampTextureSource.WeightNoiseTextureOf(clear, clear.WeightNoise, false));
-            SetNoise(Weight2NoiseIds, clear.Weight2Noise,
-                LoogaStampTextureSource.WeightNoiseTextureOf(clear, clear.Weight2Noise, true));
-            _material.SetInteger(Weight2NoiseOperationId, (int)clear.Weight2Noise.Operation);
+            SetWeightNoise(clear);
             StampFilterBinding.SetHeightFilter(_material, tile, clear.HeightFilter, true);
             StampFilterBinding.SetSlopeFilter(_material, clear.SlopeFilter, _hasSteepness, details ? 0f : clear.SlopeReach);
             HeightStampEvaluator.SetWaterFilter(_target, tile, clear.WaterFilter, _waterFields);
@@ -646,11 +644,7 @@ namespace LoogaSoft.Terrain.Stamps
             StampFilterBinding.SetStamp(_material, tile, stamp.transform, stamp.Weight, stamp.ClampFalloffTexture);
             HeightStampEvaluator.SetFalloff(_target, tile, stamp.Falloff, _distanceFields, _waterFields,
                 LoogaStampTextureSource.FalloffTextureOf(stamp, stamp.Falloff));
-            SetNoise(WeightNoiseIds, stamp.WeightNoise,
-                LoogaStampTextureSource.WeightNoiseTextureOf(stamp, stamp.WeightNoise, false));
-            SetNoise(Weight2NoiseIds, stamp.Weight2Noise,
-                LoogaStampTextureSource.WeightNoiseTextureOf(stamp, stamp.Weight2Noise, true));
-            _material.SetInteger(Weight2NoiseOperationId, (int)stamp.Weight2Noise.Operation);
+            SetWeightNoise(stamp);
             StampFilterBinding.SetHeightFilter(_material, tile, stamp.HeightFilter, true);
             StampFilterBinding.SetSlopeFilter(_material, stamp.SlopeFilter, _hasSteepness, stamp.SlopeReach);
             _material.SetInteger(FloatsOnWaterId, stamp.FloatsOnWater ? 1 : 0);
@@ -964,11 +958,7 @@ namespace LoogaSoft.Terrain.Stamps
             StampFilterBinding.SetStamp(_material, tile, stamp.transform, stamp.Weight, stamp.ClampFalloffTexture);
             HeightStampEvaluator.SetFalloff(_target, tile, stamp.Falloff, _distanceFields, _waterFields,
                 LoogaStampTextureSource.FalloffTextureOf(stamp, stamp.Falloff));
-            SetNoise(WeightNoiseIds, stamp.WeightNoise,
-                LoogaStampTextureSource.WeightNoiseTextureOf(stamp, stamp.WeightNoise, false));
-            SetNoise(Weight2NoiseIds, stamp.Weight2Noise,
-                LoogaStampTextureSource.WeightNoiseTextureOf(stamp, stamp.Weight2Noise, true));
-            _material.SetInteger(Weight2NoiseOperationId, (int)stamp.Weight2Noise.Operation);
+            SetWeightNoise(stamp);
             StampFilterBinding.SetHeightFilter(_material, tile, stamp.HeightFilter, true);
             StampFilterBinding.SetSlopeFilter(_material, stamp.SlopeFilter, _hasSteepness, stamp.SlopeReach,
                 stamp.SlopeReachFade);
@@ -1062,8 +1052,18 @@ namespace LoogaSoft.Terrain.Stamps
             {
                 Shader.PropertyToID(prefix + "Type"), Shader.PropertyToID(prefix + "Space"),
                 Shader.PropertyToID(prefix + "Params"), Shader.PropertyToID(prefix + "Texture"),
-                Shader.PropertyToID(prefix + "ScaleOffset"), Shader.PropertyToID(prefix + "Channel")
+                Shader.PropertyToID(prefix + "ScaleOffset"), Shader.PropertyToID(prefix + "Channel"),
+                Shader.PropertyToID(prefix + "Operation")
             };
+        }
+
+        private void SetWeightNoise(LoogaPlacementModifier stamp)
+        {
+            for (int level = 0; level < WeightNoiseIds.Length; level++)
+            {
+                StampWeightNoise noise = stamp.GetWeightNoise(level);
+                SetNoise(WeightNoiseIds[level], noise, LoogaStampTextureSource.WeightNoiseTextureOf(stamp, noise, level));
+            }
         }
 
         // The noise texture is the texture that the evaluation uses (WeightNoiseTextureOf).
@@ -1078,6 +1078,7 @@ namespace LoogaSoft.Terrain.Stamps
             _material.SetTexture(ids[3], texture ? noiseTexture : Texture2D.grayTexture);
             _material.SetVector(ids[4], noise != null ? noise.TextureScaleOffset : new Vector4(1f, 1f, 0f, 0f));
             _material.SetVector(ids[5], ChannelMasks[noise != null ? noise.TextureChannel : 0]);
+            _material.SetInteger(ids[6], noise != null ? (int)noise.Operation : 0);
         }
         #endregion
 

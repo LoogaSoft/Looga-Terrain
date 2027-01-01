@@ -89,7 +89,7 @@ namespace LoogaSoft.Terrain.Stamps
         /// least this, so the bed does not step where the field ends.
         /// </summary>
         public float FullDepthDistance => Mathf.Max(2f * _shelfWidth,
-            _dropDepth > 0f ? _dropStart + _dropWidth + Mathf.Abs(_dropNoise.Amplitude) : 0f);
+            _dropDepth > 0f ? _dropStart + _dropWidth + _dropNoise.Reach : 0f);
         public float BeachMaxHeight => _beachMaxHeight;
         public float RimHeight => _rimHeight;
         public float RimWidth => _rimWidth;

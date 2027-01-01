@@ -49,8 +49,7 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int TileToStampId = Shader.PropertyToID("_TileToStamp");
         private static readonly int MaxChangeId = Shader.PropertyToID("_MaxChange");
         private static readonly int StrengthId = Shader.PropertyToID("_Strength");
-        private static readonly int HeightNoiseTypeId = Shader.PropertyToID("_HeightNoiseType");
-        private static readonly int HeightNoiseParamsId = Shader.PropertyToID("_HeightNoiseParams");
+        private static readonly StampNoiseUniforms HeightNoise = new("_HeightNoise");
         private static readonly int KeepAboveWaterId = Shader.PropertyToID("_KeepAboveWater");
         private static readonly int KeepUnderwaterId = Shader.PropertyToID("_KeepUnderwater");
         private static readonly int RimFieldId = Shader.PropertyToID("_RimField");
@@ -293,8 +292,7 @@ namespace LoogaSoft.Terrain.Stamps
                 HeightStampEvaluator.SetFalloff(_target, tile, stamp.Falloff, splineFields, waterFields);
                 _compute.SetFloat(MaxChangeId, stamp.MaxChange / tile.RealHeight);
                 _compute.SetFloat(StrengthId, stamp.Strength);
-                _compute.SetInt(HeightNoiseTypeId, (int)stamp.HeightNoise.Type);
-                _compute.SetVector(HeightNoiseParamsId, stamp.HeightNoise.Parameters);
+                HeightNoise.Set(_compute, stamp.HeightNoise);
                 bool rim = stamp.KeepAboveWater && stamp.WaterFilter.Area;
                 bool underwater = stamp.KeepUnderwater && stamp.WaterFilter.Area;
                 _compute.SetInt(KeepAboveWaterId, rim ? 1 : 0);
@@ -370,8 +368,7 @@ namespace LoogaSoft.Terrain.Stamps
                 compute.SetFloat(StepAxisId, step);
                 compute.SetFloat(StepDiagonalId, step * Mathf.Sqrt(2f));
                 compute.SetFloat(StrengthId, stamp.Strength);
-                compute.SetInt(HeightNoiseTypeId, (int)stamp.HeightNoise.Type);
-                compute.SetVector(HeightNoiseParamsId, stamp.HeightNoise.Parameters);
+                HeightNoise.Set(compute, stamp.HeightNoise);
 
                 compute.SetTexture(_steepKernel, ApronInId, apron);
                 compute.SetTexture(_steepKernel, SteepId, steep);

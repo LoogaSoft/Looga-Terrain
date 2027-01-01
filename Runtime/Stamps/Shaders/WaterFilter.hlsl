@@ -15,20 +15,18 @@ Texture2D<float4> _WaterField;
 // World height of the terrain position, and the height of one heightmap texture unit, in metres.
 float _WaterTerrainHeight;
 float _WaterRealHeight;
-// For each band: x = enabled, y = filter weight, z = noise type. Range: xy = range, zw = smoothness. Noise: the noise
-// parameters, in metres.
+// For each band: x = enabled, y = filter weight, z = count of noise levels. Range: xy = range, zw = smoothness. Noise:
+// the levels of each band, in metres.
 float4 _WaterBandSettings[3];
 float4 _WaterBandRanges[3];
-float4 _WaterBandNoises[3];
+float4 _WaterBandNoiseLevels[3 * LOOGA_NOISE_LEVELS];
 
 float WaterBand(int band, float value, float2 noiseUv)
 {
     float4 settings = _WaterBandSettings[band];
-    int noiseType = (int)round(settings.z);
-    if (noiseType == LOOGA_NOISE_FBM)
-    {
-        value += TypedNoiseValue(noiseType, noiseUv, _WaterBandNoises[band]);
-    }
+    float noise = 0;
+    LOOGA_ADD_NOISE(noise, noiseUv, round(settings.z), _WaterBandNoiseLevels, band * LOOGA_NOISE_LEVELS)
+    value += noise;
     float4 range = _WaterBandRanges[band];
     return lerp(1, RangeWeight(range.xy, range.zw, value), settings.y);
 }

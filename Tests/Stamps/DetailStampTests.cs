@@ -160,6 +160,41 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(maximum - minimum, Is.GreaterThan(100));
         }
 
+        // Constant noise: 1 - 0.5, then multiply by 0.5, add 0.5, and the minimum with the last level.
+        [TestCase(0.9f, 191)]
+        [TestCase(0.3f, 76)]
+        public void WeightNoiseLevelsCombineInOrder(float last, int expected)
+        {
+            LoogaDetailStamp stamp = AddDetailStamp(0, 1f);
+            SetConstant(stamp.WeightNoise, -0.5f, StampNoiseOperation.Add);
+            SetConstant(stamp.Weight2Noise, 0.5f, StampNoiseOperation.Multiply);
+            var third = new StampWeightNoise();
+            var fourth = new StampWeightNoise();
+            SetConstant(third, 0.5f, StampNoiseOperation.Add);
+            SetConstant(fourth, last, StampNoiseOperation.Min);
+            stamp.SetMoreWeightNoise(third, fourth);
+            AssertLayer(_world.EvaluatePlacements(), 0, expected);
+        }
+
+        // The third level uses its own texture.
+        [Test]
+        public void AThirdWeightNoiseLevelReadsItsTexture()
+        {
+            LoogaDetailStamp stamp = AddDetailStamp(0, 1f);
+            var third = new StampWeightNoise();
+            third.Set(StampNoiseType.Texture, StampNoiseSpace.World, 0f, 0.3f, 0f, 0f);
+            third.SetTexture(Texture2D.whiteTexture, new Vector4(1f, 1f, 0f, 0f), 0);
+            third.SetOperation(StampNoiseOperation.Multiply);
+            stamp.SetMoreWeightNoise(third);
+            AssertLayer(_world.EvaluatePlacements(), 0, 76);
+        }
+
+        private static void SetConstant(StampWeightNoise noise, float value, StampNoiseOperation operation)
+        {
+            noise.Set(StampNoiseType.Fbm, StampNoiseSpace.World, 0f, 2f * value, 0f, -0.5f);
+            noise.SetOperation(operation);
+        }
+
         [Test]
         public void WriteReplacesOnlyThePaintedLayers()
         {

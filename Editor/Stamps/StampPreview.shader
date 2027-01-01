@@ -87,9 +87,9 @@ Shader "Hidden/Looga/Stamp Preview"
             float EdgeFalloff(FalloffInput position, float distance)
             {
                 float falloff = EaseFalloff(AreaWeight(distance, _AreaRange));
-                if (_NoiseType == LOOGA_NOISE_FBM)
+                if (_NoiseLevelCount > 0)
                 {
-                    float noise = NoiseValue(position.worldNoiseUv, _NoiseParams) * (1 - falloff);
+                    float noise = EdgeNoise(position) * (1 - falloff);
                     falloff = EaseFalloff(AreaWeight(distance, _AreaRange - noise));
                 }
                 return falloff;
@@ -209,7 +209,8 @@ Shader "Hidden/Looga/Stamp Preview"
                 }
                 else if (_PreviewMode == MODE_NOISE)
                 {
-                    float noise = TypedNoiseValue(_NoiseType, position.worldNoiseUv, _NoiseParams);
+                    float noise = 0;
+                    LOOGA_ADD_NOISE(noise, position.worldNoiseUv, _NoiseLevelCount, _NoiseLevels, 0)
                     value = (noise - _PreviewSpan.x) / max(0.00001, _PreviewSpan.y - _PreviewSpan.x);
                 }
                 else if (_PreviewMode == MODE_WEIGHT_NOISE)
@@ -219,10 +220,7 @@ Shader "Hidden/Looga/Stamp Preview"
                 else if (_PreviewMode == MODE_RANGE)
                 {
                     float filtered = lerp(_PreviewSpan.x, _PreviewSpan.y, input.uv.x);
-                    if (_NoiseType == LOOGA_NOISE_FBM)
-                    {
-                        filtered += NoiseValue(position.worldNoiseUv, _NoiseParams);
-                    }
+                    LOOGA_ADD_NOISE(filtered, position.worldNoiseUv, _NoiseLevelCount, _NoiseLevels, 0)
                     value = lerp(1, RangeWeight(_PreviewRange, _PreviewSmoothness, filtered), _Weight);
                 }
                 else if (_PreviewMode == MODE_HEIGHT)

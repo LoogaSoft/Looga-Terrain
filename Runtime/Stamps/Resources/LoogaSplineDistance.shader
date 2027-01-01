@@ -69,8 +69,8 @@ Shader "Hidden/Looga/SplineDistance"
             StructuredBuffer<float2> _Widths;
             int _WidthCount;
             int _WidthEasing;
-            int _WidthNoiseType;
-            float4 _WidthNoiseParams;
+            int _WidthNoiseLevelCount;
+            float4 _WidthNoiseLevels[LOOGA_NOISE_LEVELS];
 
             // Overlap blend of a path: the weight falls by e for each blend distance from the spline centre line, and
             // fades out from the inner to the outer distance outside the width. 0 = the nearest spline sets the height.
@@ -290,10 +290,9 @@ Shader "Hidden/Looga/SplineDistance"
                 }
 
                 float width = WidthAt(knot);
-                if (_WidthNoiseType != 0)
-                {
-                    width += abs(NoiseValue(position / 1000.0, _WidthNoiseParams));
-                }
+                float noise = 0;
+                LOOGA_ADD_NOISE(noise, position / 1000.0, _WidthNoiseLevelCount, _WidthNoiseLevels, 0)
+                width += abs(noise);
                 float outside = max(0, sqrt(bestSquared) - width);
                 float signedDistance = parity ? -outside : outside;
                 if (_PadFade > 0)

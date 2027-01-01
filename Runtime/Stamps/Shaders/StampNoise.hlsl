@@ -107,6 +107,20 @@ float NoiseValue(float2 position, float4 parameters)
     return (FractalNoise(position * parameters.x + parameters.z) - parameters.w) * parameters.y;
 }
 
+// Most levels of one noise. Must agree with StampNoise.MostLevels in StampFalloff.cs.
+#define LOOGA_NOISE_LEVELS 4
+
+// Adds the levels of an FBM noise to a sum. The levels are a uniform array of NoiseValue parameters. It is a macro, so the
+// shader does not copy the array.
+#define LOOGA_ADD_NOISE(sum, position, count, levels, first) \
+    { \
+        [loop] \
+        for (int noiseLevel = 0; noiseLevel < min((int)(count), LOOGA_NOISE_LEVELS); noiseLevel++) \
+        { \
+            sum += NoiseValue(position, levels[(first) + noiseLevel]); \
+        } \
+    }
+
 // Like NoiseValue, for the FBM, Worley and worm FBM noise types. Other types give 0.
 float TypedNoiseValue(int type, float2 position, float4 parameters)
 {

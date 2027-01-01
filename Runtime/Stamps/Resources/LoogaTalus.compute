@@ -59,8 +59,8 @@ float _StepDiagonal;
 float _Strength;
 float2 _ApronOrigin;
 float _TexelSize;
-int _HeightNoiseType;
-float4 _HeightNoiseParams;
+int _HeightNoiseLevelCount;
+float4 _HeightNoiseLevels[LOOGA_NOISE_LEVELS];
 
 static const int2 Offsets[8] =
 {
@@ -247,10 +247,11 @@ void ApplyTalus(uint3 id : SV_DispatchThreadID)
         _Target[id.xy] = height;
         return;
     }
-    if (_HeightNoiseType == LOOGA_NOISE_FBM)
+    if (_HeightNoiseLevelCount > 0)
     {
-        float noise = TypedNoiseValue(_HeightNoiseType, input.worldNoiseUv, _HeightNoiseParams) / _RealHeight;
-        raise = max(0.0, raise + noise * saturate(raise / max(_ApronHeight, 1e-6)));
+        float noise = 0;
+        LOOGA_ADD_NOISE(noise, input.worldNoiseUv, _HeightNoiseLevelCount, _HeightNoiseLevels, 0)
+        raise = max(0.0, raise + noise / _RealHeight * saturate(raise / max(_ApronHeight, 1e-6)));
     }
     _Target[id.xy] = clamp(height + raise * weight, 0, MAXIMUM_HEIGHT);
 }

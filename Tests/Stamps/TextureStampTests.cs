@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using Unity.Mathematics;
 using UnityEditor.SceneManagement;
@@ -241,6 +242,52 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(source.TakeChangedRegion(out _), Is.False, "Taken once");
             source.SetFalloffTexture(Texture2D.whiteTexture);
             Assert.That(stamp.Revision, Is.Not.EqualTo(revision), "Revision without a region");
+        }
+
+        // The flat test terrain has the value 0. Four levels of 1.5 move it into a range from 5, three levels do not.
+        [Test]
+        public void NoiseLevelsOfAFilterAddUp([Values("Height", "Slope", "Field", "Field 2")] string name,
+            [Values(3, 4)] int levels)
+        {
+            AddStamp(0, 1f, FalloffShape.Global);
+            LoogaTextureStamp filtered = AddStamp(1, 1f, FalloffShape.Global);
+            var range = new Vector2(5f, 80f);
+            StampNoiseSettings noise;
+            if (name.StartsWith("Field"))
+            {
+                TerrainFieldFilter field = name == "Field" ? filtered.FieldFilter : filtered.FieldFilter2;
+                field.Set(true, TerrainField.Relief, range, Vector2.zero);
+                noise = field.Noise;
+            }
+            else
+            {
+                StampRangeFilter filter = name == "Height" ? filtered.HeightFilter : filtered.SlopeFilter;
+                filter.Set(true, range, Vector2.zero, 1f);
+                noise = filter.Noise;
+            }
+            SetLevels(noise, levels, 1.5f);
+            Assert.That(Weight(Evaluate(), 1, 50f, 50f), Is.EqualTo(levels == 4 ? 255 : 0));
+        }
+
+        [Test]
+        public void WeightNoiseLevelsAddToTheWeight()
+        {
+            AddStamp(0, 1f, FalloffShape.Global);
+            LoogaTextureStamp stamp = AddStamp(1, 1f, FalloffShape.Global);
+            SetLevels(stamp.WeightNoise, 4, -0.125f);
+            Assert.That(Weight(Evaluate(), 1, 50f, 50f), Is.InRange(126, 129));
+        }
+
+        // Noise with frequency 0 and balance -0.5 has half of its amplitude everywhere.
+        private static StampNoiseLevel Constant(float value)
+        {
+            return new StampNoiseLevel(StampNoiseType.Fbm, 0f, 2f * value, 0f, -0.5f);
+        }
+
+        private static void SetLevels(StampNoiseSettings noise, int count, float value)
+        {
+            noise.Set(StampNoiseType.Fbm, 0f, 2f * value, 0f, -0.5f);
+            noise.SetMoreLevels(Enumerable.Repeat(Constant(value), count - 1).ToArray());
         }
 
         private LoogaTextureStamp AddStamp(int layer, float weight, FalloffShape shape)

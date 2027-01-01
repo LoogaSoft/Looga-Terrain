@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace LoogaSoft.Terrain.Stamps
@@ -107,16 +108,46 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField] private float _amplitude = 1f;
         [SerializeField] private float _offset;
         [SerializeField, Range(-0.5f, 0.5f)] private float _balance;
+        [SerializeField] private StampNoiseLevel[] _moreLevels = Array.Empty<StampNoiseLevel>();
 
         public StampNoiseType Type => StampNoise.TypeOf(_type);
         public float Frequency => _frequency;
         public float Amplitude => _amplitude;
         public float Offset => _offset;
         public float Balance => _balance;
+        /// <summary>The levels after the first level.</summary>
+        public IReadOnlyList<StampNoiseLevel> MoreLevels => _moreLevels;
+
+        /// <summary>The largest change that the noise can make, as the sum of the strengths of its levels.</summary>
+        internal float Reach
+        {
+            get
+            {
+                float reach = Type == StampNoiseType.None ? 0f : Mathf.Abs(_amplitude);
+                foreach (StampNoiseLevel level in _moreLevels)
+                {
+                    reach += level.Type == StampNoiseType.None ? 0f : Mathf.Abs(level.Parameters.y);
+                }
+                return reach;
+            }
+        }
 
         /// <summary>Frequency, amplitude, offset and balance as one vector for the shaders.</summary>
         internal Vector4 Parameters => new Vector4(_frequency, _amplitude, _offset, _balance);
 
+        /// <summary>Writes the parameters of the levels for the shaders and returns their count.</summary>
+        internal int CollectLevels(Vector4[] levels, int start)
+        {
+            return StampNoise.Collect(Type, Parameters, _moreLevels, levels, start);
+        }
+
+        /// <summary>Sets the levels after the first level.</summary>
+        public void SetMoreLevels(params StampNoiseLevel[] levels)
+        {
+            _moreLevels = levels;
+        }
+
+        /// <summary>Sets the noise to one level.</summary>
         public void Set(StampNoiseType type, float frequency, float amplitude, float offset, float balance)
         {
             _type = type;
@@ -124,6 +155,7 @@ namespace LoogaSoft.Terrain.Stamps
             _amplitude = amplitude;
             _offset = offset;
             _balance = balance;
+            _moreLevels = Array.Empty<StampNoiseLevel>();
         }
     }
 }

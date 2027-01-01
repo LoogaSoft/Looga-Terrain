@@ -121,6 +121,32 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             Assert.That(At(line, 52f), Is.EqualTo(LowLevel + 0.2f).Within(0.02f), "Nearer to the low pool");
         }
 
+        // Four levels of 0.25 m make the bed 1 m deeper.
+        [Test]
+        public void BedNoiseLevelsAddUp()
+        {
+            SetLevels(_bed.BedNoise, 0.25f);
+            Assert.That(At(Evaluate(), 25f), Is.EqualTo(HighLevel - Depth - 1f).Within(0.02f));
+        }
+
+        // The middle of a pool is 15 m from its edge. Four levels of 4 m move the drop-off past it.
+        [TestCase(0f, 2f)]
+        [TestCase(4f, 0f)]
+        public void DropNoiseLevelsAddUp(float value, float expected)
+        {
+            _bed.SetDropOff(2f, 4f, 1f);
+            SetLevels(_bed.DropNoise, value);
+            Assert.That(At(Evaluate(), 25f), Is.EqualTo(HighLevel - Depth - expected).Within(0.02f));
+        }
+
+        // Four levels of noise with the same value everywhere.
+        private static void SetLevels(StampNoiseSettings noise, float value)
+        {
+            var level = new StampNoiseLevel(StampNoiseType.Fbm, 0f, 2f * value, 0f, -0.5f);
+            noise.Set(StampNoiseType.Fbm, 0f, 2f * value, 0f, -0.5f);
+            noise.SetMoreLevels(level, level, level);
+        }
+
         // Heights in metres along x through the middle of both pools.
         private float[] Evaluate()
         {

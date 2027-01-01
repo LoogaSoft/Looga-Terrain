@@ -40,8 +40,7 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int WidthsId = Shader.PropertyToID("_Widths");
         private static readonly int WidthCountId = Shader.PropertyToID("_WidthCount");
         private static readonly int WidthEasingId = Shader.PropertyToID("_WidthEasing");
-        private static readonly int WidthNoiseTypeId = Shader.PropertyToID("_WidthNoiseType");
-        private static readonly int WidthNoiseParamsId = Shader.PropertyToID("_WidthNoiseParams");
+        private static readonly StampNoiseUniforms WidthNoise = new("_WidthNoise");
         private static readonly int OverlapBlendId = Shader.PropertyToID("_OverlapBlend");
         private static readonly int BlendInnerId = Shader.PropertyToID("_BlendInner");
         private static readonly int BlendOuterId = Shader.PropertyToID("_BlendOuter");
@@ -373,9 +372,7 @@ namespace LoogaSoft.Terrain.Stamps
             _material.SetInteger(AreaModeId, areaMode ? 1 : 0);
             _material.SetInteger(WidthCountId, _widths.Count);
             _material.SetInteger(WidthEasingId, (int)widthEasing);
-            bool useNoise = widthNoise != null && widthNoise.Type != StampNoiseType.None && widthNoise.Amplitude != 0f;
-            _material.SetInteger(WidthNoiseTypeId, useNoise ? 1 : 0);
-            _material.SetVector(WidthNoiseParamsId, widthNoise != null ? widthNoise.Parameters : Vector4.zero);
+            WidthNoise.Set(_material, widthNoise);
 
             RenderTexture previous = RenderTexture.active;
             Graphics.Blit(_front, _back, _material, DistancePass);

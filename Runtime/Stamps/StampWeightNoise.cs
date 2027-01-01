@@ -38,8 +38,20 @@ namespace LoogaSoft.Terrain.Stamps
         [SerializeField, Range(0, 3)] private int _textureChannel;
 
         [Header("Combine")]
-        [Tooltip("Second weight noise only: how the noise combines with the first weight noise.")]
+        [Tooltip("How the noise combines with the noises before it. The first weight noise ignores it.")]
         [SerializeField] private StampNoiseOperation _operation = StampNoiseOperation.Add;
+
+        /// <summary>The weight noise of a level from 0 to 3, or null without that level.</summary>
+        internal static StampWeightNoise LevelOf(int level, StampWeightNoise first, StampWeightNoise second,
+            StampWeightNoise[] more)
+        {
+            return level switch
+            {
+                0 => first,
+                1 => second,
+                _ => level - 2 < more.Length ? more[level - 2] : null
+            };
+        }
 
         public StampNoiseType Type => StampNoise.TypeOf(_type);
         public StampNoiseSpace Space => _space;

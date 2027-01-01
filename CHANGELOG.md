@@ -19,7 +19,12 @@
 - Changed: the inspectors of all stamps show only the settings that have an effect: those of the selected falloff shape and of the selected noise
   type. All filters are in one list with switches, and the settings of the selected filter are below it. Hidden settings keep their values.
 - Changed: the noises of a stamp are lists. A list is empty until you add a level with the + button. Each level has a preview at its left side. A removed
-  level keeps its values. The weight noise of object, detail and clear stamps has two levels, and all other noises have one.
+  level keeps its values. Each noise of a stamp has up to four levels. Levels add up, and a preview shows them together. In the weight noise of
+  object, detail and clear stamps, each level has a setting for how it combines with the levels before it. Pads keep their one edge noise.
+  A list with levels can be closed, and then shows only its name and its number of levels.
+- Added: `StampNoiseLevel`, `StampNoiseSettings.SetMoreLevels`, `StampFalloff.SetMoreNoiseLevels` and `SetMoreWeightNoise` of the placement stamps.
+  `Set` and `SetNoise` give a noise one level.
+- Fixed: the noise of slope filters is in degrees, as its inspector shows. Before, the strength was in radians and about 57 times too strong.
 - Changed: most number fields of the stamps are sliders. The number field next to a slider also accepts values outside the slider.
 - Added: previews in the inspectors of the stamps: the falloff, each noise, the range of each filter, the shape of a height stamp and the texture of a
   texture stamp. They use the shaders of the stamps, so they show the pattern of the terrain. All stamps of one kind can be edited together, except

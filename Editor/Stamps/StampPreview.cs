@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -78,12 +79,17 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         private static readonly int NoiseTransformId = Shader.PropertyToID("_NoiseTransform");
         private static readonly int SampleStepId = Shader.PropertyToID("_SampleStep");
         private static readonly int WeightId = Shader.PropertyToID("_Weight");
-        private static readonly int NoiseTypeId = Shader.PropertyToID("_NoiseType");
+        private static readonly int NoiseCountId = Shader.PropertyToID("_NoiseLevelCount");
         private static readonly int NoiseSpaceId = Shader.PropertyToID("_NoiseSpace");
-        private static readonly int NoiseParamsId = Shader.PropertyToID("_NoiseParams");
-        private static readonly WeightNoiseIds FirstNoise = new WeightNoiseIds("_WeightNoise");
-        private static readonly WeightNoiseIds SecondNoise = new WeightNoiseIds("_Weight2Noise");
-        private static readonly int SecondOperationId = Shader.PropertyToID("_Weight2NoiseOperation");
+        private static readonly int NoiseLevelsId = Shader.PropertyToID("_NoiseLevels");
+        private static readonly WeightNoiseIds[] WeightNoises =
+        {
+            new WeightNoiseIds("_WeightNoise"), new WeightNoiseIds("_Weight2Noise"), new WeightNoiseIds("_Weight3Noise"),
+            new WeightNoiseIds("_Weight4Noise")
+        };
+
+        // The levels of the noise that the preview shows.
+        private static readonly Vector4[] Levels = new Vector4[StampNoise.MostLevels];
 
         private static readonly List<LoogaStampPlace> Places = new();
         private static Material _material;
@@ -109,6 +115,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             internal readonly int Texture;
             internal readonly int ScaleOffset;
             internal readonly int Channel;
+            internal readonly int Operation;
 
             internal WeightNoiseIds(string prefix)
             {
@@ -118,6 +125,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 Texture = Shader.PropertyToID(prefix + "Texture");
                 ScaleOffset = Shader.PropertyToID(prefix + "ScaleOffset");
                 Channel = Shader.PropertyToID(prefix + "Channel");
+                Operation = Shader.PropertyToID(prefix + "Operation");
             }
         }
 
@@ -248,107 +256,175 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             _material.SetInteger(UsePaintedAreaId, painted ? 1 : 0);
             _material.SetTexture(PaintedAreaId, painted ? painted.GetTexture() : Texture2D.whiteTexture);
             _material.SetMatrix(PaintedAreaWorldToLocalId, painted ? painted.transform.worldToLocalMatrix : Matrix4x4.identity);
-            _material.SetInteger(NoiseTypeId, falloff.FindPropertyRelative("_noiseType").intValue);
             _material.SetInteger(NoiseSpaceId, falloff.FindPropertyRelative("_noiseSpace").intValue);
-            _material.SetVector(NoiseParamsId, FalloffNoiseParameters(falloff));
+            var noiseType = (StampNoiseType)falloff.FindPropertyRelative("_noiseType").intValue;
+            SetNoise(CollectLevels(noiseType, FalloffNoiseParameters(falloff), falloff.FindPropertyRelative("_moreNoiseLevels")));
         }
         #endregion
 
         #region Noise
         /// <summary>Shows one noise level that adds to a value.</summary>
-        internal static void DrawNoiseLevel(Component stamp, SerializedProperty noise, string unit)
+        internal static void DrawNoiseLevel(Component stamp, SerializedProperty level, string unit)
         {
-            DrawNoise(stamp, WeightNoiseType(noise), NoiseParameters(noise), unit, false, true);
+            DrawNoise(stamp, CollectLevels(TypeOf(level), NoiseParameters(level), null), unit, false, true);
         }
 
-        /// <summary>Shows the noise that moves the edge of a falloff.</summary>
+        /// <summary>Shows the first level of the noise that moves the edge of a falloff.</summary>
         internal static void DrawEdgeNoise(Component stamp, SerializedProperty falloff)
         {
             var type = (StampNoiseType)falloff.FindPropertyRelative("_noiseType").intValue;
-            bool isStampSpace = falloff.FindPropertyRelative("_noiseSpace").intValue == (int)StampNoiseSpace.Stamp;
-            DrawNoise(stamp, StampNoise.TypeOf(type), FalloffNoiseParameters(falloff), " m", isStampSpace, true);
+            DrawNoise(stamp, CollectLevels(type, FalloffNoiseParameters(falloff), null), " m", IsEdgeInStampSpace(falloff), true);
         }
 
-        /// <summary>Shows noise that adds to a value.</summary>
+        /// <summary>Shows another level of the noise that moves the edge of a falloff.</summary>
+        internal static void DrawEdgeNoiseLevel(Component stamp, SerializedProperty falloff, SerializedProperty level)
+        {
+            DrawNoise(stamp, CollectLevels(TypeOf(level), NoiseParameters(level), null), " m", IsEdgeInStampSpace(falloff), true);
+        }
+
+        /// <summary>Shows noise with one level that adds to a value.</summary>
         /// <param name="parameters">Frequency, amplitude, offset and balance.</param>
-        internal static void DrawNoise(Component stamp, StampNoiseType type, Vector4 parameters, string unit)
+        internal static void DrawNoise(Component stamp, Vector4 parameters, string unit)
         {
-            DrawNoise(stamp, type, parameters, unit, false, false);
+            DrawNoise(stamp, CollectLevels(StampNoiseType.Fbm, parameters, null), unit, false, false);
         }
 
-        private static void DrawNoise(Component stamp, StampNoiseType type, Vector4 parameters, string unit, bool isStampSpace,
-            bool isLevel)
+        /// <summary>Shows the sum of the levels of a noise that adds to a value.</summary>
+        internal static void DrawNoise(Component stamp, SerializedProperty noise, string unit)
         {
-            Vector2 values = type == StampNoiseType.Worley ? new Vector2(0f, 1f)
-                : type == StampNoiseType.WormFbm ? new Vector2(-1f, 1f)
-                : new Vector2(-0.5f, 0.5f);
-            values = (values - parameters.w * Vector2.one) * parameters.y;
-            var span = new Vector2(Mathf.Min(values.x, values.y), Mathf.Max(values.x, values.y));
-            float metres = NoiseMetres(parameters.x, NoiseCells);
+            DrawNoise(stamp, CollectLevels(noise), unit, false, false);
+        }
+
+        // Draws the first levels of the Levels array.
+        private static void DrawNoise(Component stamp, int count, string unit, bool isStampSpace, bool isLevel)
+        {
+            Vector2 span = Vector2.zero;
+            for (int level = 0; level < count; level++)
+            {
+                Vector4 parameters = Levels[level];
+                float middle = -parameters.w * parameters.y;
+                float half = 0.5f * Mathf.Abs(parameters.y);
+                span += new Vector2(middle - half, middle + half);
+            }
+            float metres = NoiseMetres(LowestFrequency(count), NoiseCells);
             // In stamp space, one noise unit is the whole stamp.
             Area area = isStampSpace
                 ? new Area(Vector2.zero, new Vector2(StampMapping.NoiseUnit, 0f), new Vector2(0f, StampMapping.NoiseUnit))
                 : Area.Around(stamp.transform, metres);
             string caption = (isStampSpace ? "Whole stamp" : Metres(metres) + " across") + "\n" + span.x.ToString("0.##") +
                 " to " + span.y.ToString("0.##") + unit;
+            if (count > 1)
+            {
+                caption += "\nAll levels";
+            }
             if (!Begin(Square(Vector2.one), caption, Mode.Noise, area, out Rect rect, isLevel)) return;
 
-            _material.SetInteger(NoiseTypeId, (int)type);
-            _material.SetVector(NoiseParamsId, parameters);
+            SetNoise(count);
             _material.SetVector(SpanId, span);
             End(rect);
         }
 
-        /// <summary>Shows the weight that two weight noises give together.</summary>
-        internal static void DrawWeightNoise(Component stamp, SerializedProperty first, SerializedProperty second)
+        // Writes the levels that have an effect to the Levels array and returns their count, like StampNoise.Collect.
+        private static int CollectLevels(StampNoiseType type, Vector4 first, SerializedProperty more)
         {
-            DrawWeightNoise(stamp, first, second, false);
+            int count = 0;
+            if (StampNoise.TypeOf(type) == StampNoiseType.Fbm)
+            {
+                Levels[count++] = first;
+            }
+            for (int index = 0; more != null && index < more.arraySize && count < Levels.Length; index++)
+            {
+                SerializedProperty level = more.GetArrayElementAtIndex(index);
+                if (TypeOf(level) == StampNoiseType.Fbm)
+                {
+                    Levels[count++] = NoiseParameters(level);
+                }
+            }
+            return count;
         }
 
-        /// <summary>Shows the weight that one level of the weight noise gives without the other level.</summary>
-        internal static void DrawWeightLevel(Component stamp, SerializedProperty noise, bool isSecond)
+        private static int CollectLevels(SerializedProperty noise)
         {
-            DrawWeightNoise(stamp, isSecond ? null : noise, isSecond ? noise : null, true);
+            return CollectLevels(TypeOf(noise), NoiseParameters(noise), noise.FindPropertyRelative("_moreLevels"));
         }
 
-        private static void DrawWeightNoise(Component stamp, SerializedProperty first, SerializedProperty second, bool isLevel)
+        private static void SetNoise(int count)
+        {
+            _material.SetInteger(NoiseCountId, count);
+            _material.SetVectorArray(NoiseLevelsId, Levels);
+        }
+
+        private static float LowestFrequency(int count)
+        {
+            float frequency = count > 0 ? Mathf.Abs(Levels[0].x) : 0f;
+            for (int level = 1; level < count; level++)
+            {
+                frequency = Mathf.Min(frequency, Mathf.Abs(Levels[level].x));
+            }
+            return frequency;
+        }
+
+        private static bool IsEdgeInStampSpace(SerializedProperty falloff)
+        {
+            return falloff.FindPropertyRelative("_noiseSpace").intValue == (int)StampNoiseSpace.Stamp;
+        }
+
+        /// <summary>Shows the weight that all levels of a weight noise give together.</summary>
+        internal static void DrawWeightNoise(Component stamp, IReadOnlyList<SerializedProperty> levels)
+        {
+            DrawWeightNoise(stamp, levels, false);
+        }
+
+        /// <summary>Shows the weight that one level of the weight noise gives without the other levels.</summary>
+        internal static void DrawWeightLevel(Component stamp, SerializedProperty noise, int index)
+        {
+            var levels = new SerializedProperty[index + 1];
+            levels[index] = noise;
+            DrawWeightNoise(stamp, levels, true);
+        }
+
+        private static void DrawWeightNoise(Component stamp, IReadOnlyList<SerializedProperty> levels, bool isLevel)
         {
             // Noise in stamp space shows the whole stamp.
-            bool isStampSpace = IsStampSpace(first) || IsStampSpace(second);
-            float metres = Mathf.Max(WeightNoiseMetres(first), WeightNoiseMetres(second));
+            bool isStampSpace = levels.Any(IsStampSpace);
+            float metres = levels.Max(WeightNoiseMetres);
             Area area = isStampSpace ? Area.Of(stamp.transform) : Area.Around(stamp.transform, metres);
             Vector2 size = area.Size;
             string caption = isStampSpace ? "Whole stamp" : Metres(metres) + " across";
             if (!isLevel)
             {
-                caption += "\nBoth levels\nWhite = full weight";
+                caption += "\nAll levels\nWhite = full weight";
             }
             if (!Begin(Square(size), caption, Mode.WeightNoise, area, out Rect rect, isLevel)) return;
 
             _material.SetVector(NoiseTransformId, new Vector4(0f, 0f, size.x, size.y) / StampMapping.NoiseUnit);
-            SetWeightNoise(stamp, first, false, FirstNoise);
-            SetWeightNoise(stamp, second, true, SecondNoise);
-            int operation = second?.FindPropertyRelative("_operation").intValue ?? 0;
-            // Without the other level the weight is 1, so the maximum of both would always be white.
-            bool isMaximum = isLevel && operation == (int)StampNoiseOperation.Max;
-            _material.SetInteger(SecondOperationId, isMaximum ? (int)StampNoiseOperation.Multiply : operation);
+            for (int index = 0; index < WeightNoises.Length; index++)
+            {
+                SetWeightNoise(stamp, index < levels.Count ? levels[index] : null, index, isLevel);
+            }
             End(rect);
         }
 
-        private static void SetWeightNoise(Component stamp, SerializedProperty noise, bool isSecond, in WeightNoiseIds ids)
+        private static void SetWeightNoise(Component stamp, SerializedProperty noise, int index, bool isLevel)
         {
-            StampNoiseType type = WeightNoiseType(noise);
+            WeightNoiseIds ids = WeightNoises[index];
+            StampNoiseType type = TypeOf(noise);
             _material.SetInteger(ids.Type, (int)type);
             if (type == StampNoiseType.None) return;
 
+            int operation = noise.FindPropertyRelative("_operation")?.intValue ?? (int)StampNoiseOperation.Add;
+            // Without the other levels the weight is 1, so the maximum of both would always be white.
+            bool isMaximum = isLevel && operation == (int)StampNoiseOperation.Max;
+            _material.SetInteger(ids.Operation, isMaximum ? (int)StampNoiseOperation.Multiply : operation);
             _material.SetVector(ids.Params, NoiseParameters(noise));
             _material.SetInteger(ids.Space, IsStampSpace(noise) ? 1 : 0);
             if (type != StampNoiseType.Texture) return;
 
             Texture texture = null;
-            if (stamp.TryGetComponent(out LoogaStampTextureSource source) && source.isActiveAndEnabled)
+            // A texture source supplies only the textures of the first two levels.
+            if (index < 2 && stamp.TryGetComponent(out LoogaStampTextureSource source) && source.isActiveAndEnabled)
             {
-                texture = isSecond ? source.Weight2NoiseTexture : source.WeightNoiseTexture;
+                texture = index == 1 ? source.Weight2NoiseTexture : source.WeightNoiseTexture;
             }
             if (!texture)
             {
@@ -360,7 +436,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         }
 
         // Only a noise with a texture can have the Texture type.
-        private static StampNoiseType WeightNoiseType(SerializedProperty noise)
+        private static StampNoiseType TypeOf(SerializedProperty noise)
         {
             if (noise == null) return StampNoiseType.None;
             StampNoiseType type = StampNoise.TypeOf((StampNoiseType)noise.FindPropertyRelative("_type").intValue);
@@ -375,7 +451,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 
         private static float WeightNoiseMetres(SerializedProperty noise)
         {
-            return WeightNoiseType(noise) switch
+            return TypeOf(noise) switch
             {
                 StampNoiseType.None => 0f,
                 StampNoiseType.Texture => NoiseMetres(noise.FindPropertyRelative("_textureScaleOffset").vector4Value.x, TextureTiles),
@@ -463,8 +539,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             Vector2 range = filter.FindPropertyRelative("_range").vector2Value;
             Vector2 smoothness = filter.FindPropertyRelative("_smoothness").vector2Value;
             SerializedProperty noise = filter.FindPropertyRelative("_noise");
-            int type = noise.FindPropertyRelative("_type").intValue;
-            Vector4 parameters = NoiseParameters(noise);
+            int levels = CollectLevels(noise);
             float low = range.x - smoothness.x;
             float high = range.y + smoothness.y;
             // A range without a limit on one side shows the other side.
@@ -478,13 +553,15 @@ namespace LoogaSoft.Terrain.Stamps.Editor
                 low = range.y - Mathf.Max(2f * smoothness.y, leastLength);
             }
             float margin = Mathf.Max(0.15f * Mathf.Abs(high - low), 0.01f);
-            if (type != 0)
+            float strength = 0f;
+            for (int level = 0; level < levels; level++)
             {
-                margin = Mathf.Max(margin, 0.5f * Mathf.Abs(parameters.y));
+                strength += Mathf.Abs(Levels[level].y);
             }
+            margin = Mathf.Max(margin, 0.5f * strength);
             Vector2 span = limits ?? new Vector2(low - margin, high + margin);
 
-            float metres = NoiseMetres(parameters.x, StripNoiseCells);
+            float metres = NoiseMetres(LowestFrequency(levels), StripNoiseCells);
             Vector3 position = stamp.transform.position;
             var area = new Area(new Vector2(position.x, position.z), Vector2.zero, new Vector2(0f, metres));
             string caption = span.x.ToString("0.##") + " to " + span.y.ToString("0.##") + unit;
@@ -493,8 +570,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             _material.SetVector(RangeId, range);
             _material.SetVector(SmoothnessId, smoothness);
             _material.SetFloat(WeightId, Float(filter, "_weight"));
-            _material.SetInteger(NoiseTypeId, type);
-            _material.SetVector(NoiseParamsId, parameters);
+            SetNoise(levels);
             _material.SetVector(SpanId, span);
             End(rect);
         }
@@ -571,8 +647,10 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             _material.SetTexture(FalloffTextureId, null);
             _material.SetTexture(PaintedAreaId, null);
             _material.SetTexture(HeightId, null);
-            _material.SetTexture(FirstNoise.Texture, null);
-            _material.SetTexture(SecondNoise.Texture, null);
+            foreach (WeightNoiseIds ids in WeightNoises)
+            {
+                _material.SetTexture(ids.Texture, null);
+            }
         }
 
         // The preview is in the field column. Its label and its scale are in the label column.

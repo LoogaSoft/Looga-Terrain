@@ -40,9 +40,17 @@ namespace LoogaSoft.Terrain.Stamps
         private static readonly int AlphamapCheckSizeId = Shader.PropertyToID("_AlphamapCheckSize");
         private static readonly int AlphamapCheckIndexId = Shader.PropertyToID("_AlphamapCheckIndex");
         private static readonly int AlphamapIndexId = Shader.PropertyToID("_AlphamapIndex");
-        private static readonly int WeightNoiseTypeId = Shader.PropertyToID("_WeightNoiseType");
-        private static readonly int WeightNoiseParamsId = Shader.PropertyToID("_WeightNoiseParams");
-        private static readonly int WeightNoiseSpaceId = Shader.PropertyToID("_WeightNoiseSpace");
+        // The levels of the weight noise. They are in world space and add up, which are the default values of the shader.
+        private static readonly int[] WeightNoiseTypeIds =
+        {
+            Shader.PropertyToID("_WeightNoiseType"), Shader.PropertyToID("_Weight2NoiseType"),
+            Shader.PropertyToID("_Weight3NoiseType"), Shader.PropertyToID("_Weight4NoiseType")
+        };
+        private static readonly int[] WeightNoiseParamsIds =
+        {
+            Shader.PropertyToID("_WeightNoiseParams"), Shader.PropertyToID("_Weight2NoiseParams"),
+            Shader.PropertyToID("_Weight3NoiseParams"), Shader.PropertyToID("_Weight4NoiseParams")
+        };
         private static readonly int PathDistanceId = Shader.PropertyToID("_PathDistance");
         private static readonly int PathTextureWidthId = Shader.PropertyToID("_PathTextureWidth");
         private static readonly int PathTextureSmoothnessId = Shader.PropertyToID("_PathTextureSmoothness");
@@ -340,13 +348,23 @@ namespace LoogaSoft.Terrain.Stamps
                 LoogaStampTextureSource.FalloffTextureOf(stamp, stamp.Falloff));
 
             StampNoiseSettings weightNoise = stamp.WeightNoise;
-            _material.SetInteger(WeightNoiseTypeId, weightNoise.Type == StampNoiseType.Texture ? 0 : (int)weightNoise.Type);
-            _material.SetInteger(WeightNoiseSpaceId, (int)StampNoiseSpace.World);
-            _material.SetVector(WeightNoiseParamsId, weightNoise.Parameters);
+            SetWeightNoise(0, weightNoise.Type, weightNoise.Parameters);
+            IReadOnlyList<StampNoiseLevel> levels = weightNoise.MoreLevels;
+            for (int level = 1; level < WeightNoiseTypeIds.Length; level++)
+            {
+                StampNoiseLevel noise = level <= levels.Count ? levels[level - 1] : null;
+                SetWeightNoise(level, noise?.Type ?? StampNoiseType.None, noise?.Parameters ?? Vector4.zero);
+            }
 
             StampFilterBinding.SetHeightFilter(_material, tile, stamp.HeightFilter, hasHeights);
             StampFilterBinding.SetSlopeFilter(_material, stamp.SlopeFilter, hasSteepness);
             HeightStampEvaluator.SetWaterFilter(_target, tile, stamp.WaterFilter, _waterFields);
+        }
+
+        private void SetWeightNoise(int level, StampNoiseType type, Vector4 parameters)
+        {
+            _material.SetInteger(WeightNoiseTypeIds[level], type == StampNoiseType.Texture ? 0 : (int)type);
+            _material.SetVector(WeightNoiseParamsIds[level], parameters);
         }
 
         private void SetPathTexture(in StampTile tile, LoogaPathTexture pathTexture, LoogaPathSpline place, int layer)

@@ -57,6 +57,34 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             }
         }
 
+        private sealed class NoiseListWindow : EditorWindow
+        {
+            internal SerializedProperty More;
+            internal StampNoiseList.Level[] Levels;
+            internal bool IsDisabled;
+            internal bool IsOpen;
+            internal Rect List;
+            internal Vector2 Origin;
+
+            private void OnGUI()
+            {
+                using (new EditorGUI.DisabledScope(IsDisabled))
+                {
+                    EditorGUILayout.BeginVertical();
+                    IsOpen = StampNoiseList.Draw(new GUIContent("Noise"), More, Levels);
+                    EditorGUILayout.EndVertical();
+                }
+                if (Event.current.type == EventType.Repaint)
+                {
+                    List = GUILayoutUtility.GetLastRect();
+                }
+                else if (Event.current.type == EventType.Layout)
+                {
+                    Origin = Event.current.mousePosition;
+                }
+            }
+        }
+
         private TestWindow _window;
         private GameObject _stamp;
 
@@ -194,24 +222,132 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             var stamp = _stamp.AddComponent<LoogaObjectStamp>();
             var values = new SerializedObject(stamp);
             StampNoiseList.Level[] levels = { Level(values, "_weightNoise"), Level(values, "_weight2Noise") };
+            SerializedProperty more = values.FindProperty("_moreWeightNoise");
             Assert.That(levels[0].IsUsed || levels[1].IsUsed, Is.False);
 
-            StampNoiseList.Add(levels);
+            StampNoiseList.Add(more, levels);
             Assert.That(levels[0].IsUsed, Is.True);
             Assert.That(levels[1].IsUsed, Is.False);
 
-            StampNoiseList.Add(levels);
+            StampNoiseList.Add(more, levels);
             values.FindProperty("_weightNoise._frequency").floatValue = 42f;
             StampNoiseList.Remove(levels[0]);
             values.ApplyModifiedProperties();
             Assert.That(stamp.WeightNoise.Type, Is.EqualTo(StampNoiseType.None));
             Assert.That(stamp.WeightNoise.Frequency, Is.EqualTo(42f));
             Assert.That(stamp.Weight2Noise.Type, Is.EqualTo(StampNoiseType.Fbm));
+            Assert.That(more.isExpanded, Is.True);
 
-            StampNoiseList.Add(levels);
-            StampNoiseList.Add(levels);
+            StampNoiseList.Add(more, levels);
             values.ApplyModifiedProperties();
             Assert.That(stamp.WeightNoise.Type, Is.EqualTo(StampNoiseType.Fbm));
+            Assert.That(more.arraySize, Is.Zero);
+        }
+
+        // Each new level has two times the frequency and half of the strength of the level before it.
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AClickOnTheHeaderOpensAndClosesANoiseList(bool isDisabled)
+        {
+            var stamp = _stamp.AddComponent<LoogaObjectStamp>();
+            var values = new SerializedObject(stamp);
+            SerializedProperty more = values.FindProperty("_moreWeightNoise");
+            SerializedProperty type = values.FindProperty("_weightNoise._type");
+            more.isExpanded = false;
+            var window = EditorWindow.CreateInstance<NoiseListWindow>();
+            try
+            {
+                window.More = more;
+                window.IsDisabled = isDisabled;
+                window.Levels = new[]
+                {
+                    new StampNoiseList.Level(type, new[] { StampNoiseType.Fbm }, () => { }, () => { })
+                };
+                window.Show();
+                window.position = new Rect(50f, 50f, 460f, 300f);
+
+                DrawList();
+                Assert.That(window.IsOpen, Is.False, "a list without levels");
+                ClickHeader();
+                Assert.That(more.isExpanded, Is.False, "a list without levels");
+
+                type.intValue = (int)StampNoiseType.Fbm;
+                DrawList();
+                float closedHeight = window.List.height;
+                Assert.That(window.IsOpen, Is.False);
+
+                ClickHeader();
+                DrawList();
+                Assert.That(window.IsOpen, Is.True);
+                Assert.That(window.List.height, Is.GreaterThan(closedHeight));
+
+                ClickHeader();
+                DrawList();
+                Assert.That(window.IsOpen, Is.False);
+                Assert.That(window.List.height, Is.EqualTo(closedHeight));
+                Assert.That(type.intValue, Is.EqualTo((int)StampNoiseType.Fbm));
+            }
+            finally
+            {
+                window.Close();
+            }
+
+            void DrawList()
+            {
+                window.SendEvent(new Event { type = EventType.Layout });
+                window.SendEvent(new Event { type = EventType.Repaint, mousePosition = new Vector2(-50f, -50f) });
+                window.SendEvent(new Event { type = EventType.Layout });
+            }
+
+            void ClickHeader()
+            {
+                var mouse = new Vector2(window.List.x + 60f, window.List.y + 14f) - window.Origin;
+                window.SendEvent(new Event { type = EventType.MouseDown, mousePosition = mouse });
+                window.SendEvent(new Event { type = EventType.MouseUp, mousePosition = mouse });
+            }
+        }
+
+        [TestCase(typeof(LoogaObjectStamp), "_weightNoise._", "_weight2Noise._", "_moreWeightNoise")]
+        [TestCase(typeof(LoogaSmoothStamp), "_heightNoise._", null, "_heightNoise._moreLevels")]
+        [TestCase(typeof(LoogaHeightStamp), "_falloff._noise", null, "_falloff._moreNoiseLevels")]
+        public void TheNoiseListGrowsToFourLevels(Type type, string first, string second, string array)
+        {
+            var values = new SerializedObject(_stamp.AddComponent(type));
+            bool isFalloff = first.EndsWith("_noise", StringComparison.Ordinal);
+            SerializedProperty firstType = values.FindProperty(first + (isFalloff ? "Type" : "type"));
+            values.FindProperty(first + (isFalloff ? "Frequency" : "frequency")).floatValue = 16f;
+            values.FindProperty(first + (isFalloff ? "Amplitude" : "amplitude")).floatValue = 8f;
+            if (second != null)
+            {
+                values.FindProperty(second + "frequency").floatValue = 32f;
+                values.FindProperty(second + "amplitude").floatValue = 4f;
+            }
+            SerializedProperty more = values.FindProperty(array);
+            List<StampNoiseList.Level> Levels()
+            {
+                var levels = new List<StampNoiseList.Level> { LevelOf(firstType) };
+                if (second != null)
+                {
+                    levels.Add(LevelOf(values.FindProperty(second + "type")));
+                }
+                for (int index = 0; index < more.arraySize; index++)
+                {
+                    levels.Add(LevelOf(more.GetArrayElementAtIndex(index).FindPropertyRelative("_type")));
+                }
+                return levels;
+            }
+
+            for (int click = 0; click < 6; click++)
+            {
+                StampNoiseList.Add(more, Levels());
+            }
+
+            List<StampNoiseList.Level> all = Levels();
+            Assert.That(all.Count, Is.EqualTo(4));
+            Assert.That(all.TrueForAll(level => level.IsUsed), Is.True);
+            SerializedProperty last = more.GetArrayElementAtIndex(more.arraySize - 1);
+            Assert.That(last.FindPropertyRelative("_frequency").floatValue, Is.EqualTo(128f));
+            Assert.That(last.FindPropertyRelative("_amplitude").floatValue, Is.EqualTo(1f));
         }
 
         [Test]
@@ -228,7 +364,12 @@ namespace LoogaSoft.Terrain.Stamps.Tests
 
         private static StampNoiseList.Level Level(SerializedObject values, string name)
         {
-            return new StampNoiseList.Level(values.FindProperty(name + "._type"), new[] { StampNoiseType.Fbm }, null, null);
+            return LevelOf(values.FindProperty(name + "._type"));
+        }
+
+        private static StampNoiseList.Level LevelOf(SerializedProperty type)
+        {
+            return new StampNoiseList.Level(type, new[] { StampNoiseType.Fbm }, null, null);
         }
 
         private void Draw()
@@ -237,7 +378,7 @@ namespace LoogaSoft.Terrain.Stamps.Tests
             _window.SendEvent(new Event { type = EventType.Repaint, mousePosition = new Vector2(-50f, -50f) });
         }
 
-        // Sets all shapes and noises and turns all switches on.
+        // Sets all shapes and noises with all levels, opens the lists and turns all switches on.
         private static void SetAll(Component stamp, FalloffShape shape, StampNoiseType noise)
         {
             var values = new SerializedObject(stamp);
@@ -251,6 +392,16 @@ namespace LoogaSoft.Terrain.Stamps.Tests
                 else if (property.name is "_type" or "_noiseType")
                 {
                     property.intValue = (int)noise;
+                }
+                else if (property.name is "_moreLevels" or "_moreNoiseLevels")
+                {
+                    property.arraySize = 3;
+                    property.isExpanded = true;
+                }
+                else if (property.name == "_moreWeightNoise")
+                {
+                    property.arraySize = 2;
+                    property.isExpanded = true;
                 }
                 else if (property.name == "_enabled")
                 {

@@ -65,10 +65,10 @@ float2 _TerrainSizeXZ;
 // Metres for one unit of the noise UV. Must agree with StampMapping.NoiseUnit.
 #define LOOGA_NOISE_UNIT 1000.0
 
-int _NoiseType;
+int _NoiseLevelCount;
 int _NoiseSpace;
-// x frequency, y amplitude, z offset, w balance.
-float4 _NoiseParams;
+// For each level: x frequency, y amplitude, z offset, w balance.
+float4 _NoiseLevels[LOOGA_NOISE_LEVELS];
 
 struct FalloffInput
 {
@@ -240,6 +240,15 @@ float ShapeFalloff(FalloffInput input, float noise)
     return EaseFalloff(falloff);
 }
 
+// Sum of the noise levels in metres, or 0 without noise.
+float EdgeNoise(FalloffInput input)
+{
+    float2 noiseUv = _NoiseSpace == LOOGA_NOISE_SPACE_STAMP ? input.stampUv : input.worldNoiseUv;
+    float noise = 0;
+    LOOGA_ADD_NOISE(noise, noiseUv, _NoiseLevelCount, _NoiseLevels, 0)
+    return noise;
+}
+
 // Complete falloff with optional noise in metres. The noise moves the falloff edge only where the first weight is below 1.
 // Global ignores easing and noise. A painted area still multiplies it.
 float StampFalloff(FalloffInput input)
@@ -255,10 +264,9 @@ float StampFalloff(FalloffInput input)
     else
     {
         falloff = ShapeFalloff(input, 0);
-        if (_NoiseType == LOOGA_NOISE_FBM)
+        if (_NoiseLevelCount > 0)
         {
-            float2 noiseUv = _NoiseSpace == LOOGA_NOISE_SPACE_STAMP ? input.stampUv : input.worldNoiseUv;
-            falloff = ShapeFalloff(input, NoiseValue(noiseUv, _NoiseParams) * (1 - falloff));
+            falloff = ShapeFalloff(input, EdgeNoise(input) * (1 - falloff));
         }
     }
     return falloff;
@@ -271,12 +279,7 @@ float SinkFalloff(FalloffInput input)
     float falloff = 1;
     if (_FalloffShape != LOOGA_FALLOFF_GLOBAL)
     {
-        float noise = 0;
-        if (_NoiseType == LOOGA_NOISE_FBM)
-        {
-            float2 noiseUv = _NoiseSpace == LOOGA_NOISE_SPACE_STAMP ? input.stampUv : input.worldNoiseUv;
-            noise = TypedNoiseValue(_NoiseType, noiseUv, _NoiseParams);
-        }
+        float noise = EdgeNoise(input);
         if (_FalloffShape == LOOGA_FALLOFF_RANGE)
         {
             // RangeFalloff clamps negative noise to 0, so it only moves the edge inward.
