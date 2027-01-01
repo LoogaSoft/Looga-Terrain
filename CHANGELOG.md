@@ -32,6 +32,15 @@
   `SetSurfaceBatching` turn them off from code for debugging.
 - Changed: Looga Terrain finds the cameras by itself. Plants load around each enabled game camera that draws the terrain, also a camera that a script
   makes later. Before, a camera that came later did not count. Without a camera, the loaded plants stay.
+- Changed: the Plants tab of Looga Terrain is a list without foldouts: small plants, trees, objects and each plant effect. Its first tile has the
+  settings of the whole kind, and each other tile has the settings of one plant. Settings that have no effect are not shown, and the settings
+  that virtual geometry does not use have their own heading.
+- Changed: each kind has one draw distance and one shadow distance. The distances of the vegetation settings replace the distances of `LoogaTerrain`
+  (`PlantSettings.ShadowDistance`, `ObjectDrawDistance` and `ObjectShadowDistance`), which apply while the vegetation settings have none.
+- Changed: density settings of a source that is not decorative have no effect and keep their values. Before, they were an error.
+- Fixed: a change to one plant in the Plants tab saved the distances of the current quality level as its own values.
+- Removed: the placement counter, the diagnostic camera and the Shadow Cascades setting of the Plants tab, and `VegetationCatalog.Recount`. Saved
+  shadow cascades still apply, and their setting shows while it is not 0.
 - Changed: the Plants tab of Looga Terrain has no Advanced foldout. The plants always load around the cameras, with fixed loading limits that fit a
   large world. Before, the limits were lower, for example 250,000 plants for each terrain in place of 3.5 million.
 - Removed: all values of `TerrainPlantSettings` except `ShadowDistance` and `MaterialProfile`. For debugging, scripts can use the methods of

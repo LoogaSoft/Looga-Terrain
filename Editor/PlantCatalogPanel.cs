@@ -1,17 +1,19 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using LoogaSoft.Instancing;
 using LoogaSoft.Inspector.Editor;
+using LoogaSoft.Instancing;
 using LoogaSoft.Terrain.Instances;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
-using UnityEngine.Rendering.Universal;
 
 namespace LoogaSoft.Terrain.Editor
 {
-    /// <summary>Shows all plants and placed objects of a world with their quality defaults and overrides.</summary>
+    /// <summary>
+    /// Shows the plants and the placed objects of a world as tiles. The first tile has the settings of the whole kind, and each
+    /// other tile has the settings of one plant.
+    /// </summary>
     internal sealed class PlantCatalogPanel
     {
         private readonly LoogaTerrain _world;
@@ -22,20 +24,17 @@ namespace LoogaSoft.Terrain.Editor
         private InstanceContainer[] _containers = Array.Empty<InstanceContainer>();
         private readonly Dictionary<UnityEngine.Object, Texture> _tilePreviews = new();
         private readonly HashSet<UnityEngine.Object> _pendingPreviews = new();
+        // Null selects the settings of the whole kind.
         private VegetationCatalog.Entry _selected;
         private string _error;
-        private bool _details = true;
-        private bool _trees;
-        private bool _objects;
-        private bool _detailDefaults;
-        private bool _treeDefaults;
-        private bool _objectDefaults;
-        private bool _usage;
-        private Camera _camera;
         private GUIStyle _tileLabelStyle;
+        private GUIStyle _selectedLabelStyle;
         private double _previewDeadline;
+        private double _nextCheck;
+        private int _state;
         private bool _inspectorEnabled;
-        private bool _providersDirty;
+        private bool _hierarchyChanged;
+        private const double CheckInterval = 1d;
         private const float TileSize = 88f;
         private const float TileGap = 5f;
 
@@ -77,7 +76,7 @@ namespace LoogaSoft.Terrain.Editor
 
         private void OnHierarchyChanged()
         {
-            _providersDirty = true;
+            _hierarchyChanged = true;
         }
 
         private void Refresh()
@@ -94,59 +93,132 @@ namespace LoogaSoft.Terrain.Editor
                 return;
             }
             var previous = _selected;
-            _providers = LoogaTerrainTile.ActiveTiles.Where(tile => tile.World == _world && tile.Plants.Enabled)
-                .Select(tile => tile.Plants).ToArray();
+            _providers = FindProviders().ToArray();
             _sets = _world.FindInScene<InstanceSet>().ToArray();
             _containers = _world.FindInScene<InstanceContainer>().ToArray();
-            _providersDirty = false;
+            _hierarchyChanged = false;
             _catalog = VegetationCatalog.Build(_providers, _sets, _containers);
             _selected = previous == null ? null : _catalog.Find(e => e.Kind == previous.Kind && e.Source == previous.Source);
-            _camera = _camera ? _camera : Camera.main;
-            _tilePreviews.Clear();
-            QueuePreviews();
+            _state = ReadState();
+            if (_catalog.Any(entry => !_tilePreviews.TryGetValue(entry.Source, out Texture preview) || !preview))
+            {
+                QueuePreviews();
+            }
         }
 
-        /// <summary>Draws the settings asset field, then the plants and objects with their overrides.</summary>
-        public void Draw()
+        private IEnumerable<TerrainVegetationProvider> FindProviders()
         {
-            if (_providersDirty)
+            return LoogaTerrainTile.ActiveTiles.Where(tile => tile.World == _world && tile.Plants.Enabled)
+                .Select(tile => tile.Plants);
+        }
+
+        // Unity has no event for a changed plant type of a terrain, so the list compares change counts one time each second.
+        private void FollowChanges()
+        {
+            if (!_hierarchyChanged)
             {
-                Refresh();
+                if (EditorApplication.timeSinceStartup < _nextCheck) return;
+
+                _nextCheck = EditorApplication.timeSinceStartup + CheckInterval;
+                if (ReadState() == _state) return;
             }
+            Refresh();
+        }
+
+        private int ReadState()
+        {
+            var state = new HashCode();
+            foreach (TerrainVegetationProvider provider in FindProviders())
+            {
+                UnityEngine.Terrain terrain = provider.Source;
+                if (!terrain || !terrain.terrainData) continue;
+
+                state.Add(terrain.terrainData.GetEntityId());
+                state.Add(EditorUtility.GetDirtyCount(terrain.terrainData));
+            }
+            foreach (InstanceSet set in _sets)
+            {
+                if (!set) continue;
+
+                state.Add(set.EntryCount);
+                state.Add(set.PlacementCount);
+            }
+            foreach (InstanceContainer container in _containers)
+            {
+                if (container) state.Add(container.PlacementCount);
+            }
+            return state.ToHashCode();
+        }
+
+        /// <summary>Draws the field of the settings asset.</summary>
+        public void DrawAsset()
+        {
             VegetationSettings profile = _world.VegetationSettings;
             EditorGUI.BeginChangeCheck();
             var next = (VegetationSettings)EditorGUILayout.ObjectField(new GUIContent("Settings",
-                "Draw distances, shadows and detail of all plants. Worlds with the same asset share the values."),
+                "Draw distances, shadows and detail of all plants and objects. Worlds with the same asset share the values."),
                 profile, typeof(VegetationSettings), false);
             if (EditorGUI.EndChangeCheck())
             {
                 Assign(next);
-                profile = _world.VegetationSettings;
             }
-            if (!profile && GUILayout.Button("Create Plant Settings"))
+            if (!_world.VegetationSettings && GUILayout.Button(new GUIContent("Create Plant Settings",
+                    "Makes an asset with the settings of each kind of plant and of single plants.")))
             {
                 CreateSettings();
-                profile = _world.VegetationSettings;
             }
-            _details = LoogaGUILayout.Foldout(new GUIContent("Grass And Small Plants (" + CountSources(VegetationKind.Detail) + ")"),
-                _details, () => DrawCategory(profile, VegetationKind.Detail));
-            _trees = LoogaGUILayout.Foldout(new GUIContent("Trees (" + CountSources(VegetationKind.Tree) + ")"), _trees,
-                () => DrawCategory(profile, VegetationKind.Tree));
-            _objects = LoogaGUILayout.Foldout(new GUIContent("Objects (" + CountSources(VegetationKind.Object) + ")"),
-                _objects, () => DrawCategory(profile, VegetationKind.Object));
-            EditorGUILayout.BeginHorizontal();
-            if (GUILayout.Button("Find Plants Again"))
+            DrawError();
+        }
+
+        /// <summary>Draws the plants of one kind, and the settings of the selected plant or of the whole kind.</summary>
+        /// <param name="viewDistance">The draw distance that applies while the settings have none, or 0 when it is not known.</param>
+        /// <param name="shadowDistance">The shadow distance that applies while the settings have none.</param>
+        public void Draw(VegetationKind kind, float viewDistance, float shadowDistance)
+        {
+            if (Event.current.type == EventType.Layout)
             {
-                Refresh();
+                FollowChanges();
             }
-            if (GUILayout.Button("Count Placements"))
+            VegetationSettings profile = _world.VegetationSettings;
+            var entries = _catalog.Where(entry => entry.Kind == kind && entry.Source).ToList();
+            EditorGUILayout.LabelField(GetSummary(kind, entries), EditorStyles.wordWrappedMiniLabel);
+            if (kind == VegetationKind.Object)
             {
-                CountSources();
+                DrawObjectOwnerStatus(profile);
             }
-            EditorGUILayout.EndHorizontal();
+            DrawTiles(kind, entries);
+            EditorGUILayout.Space();
+            if (_selected != null && _selected.Source && _selected.Kind == kind)
+            {
+                DrawSelected(profile, viewDistance, shadowDistance);
+            }
+            else if (profile)
+            {
+                EditorGUILayout.LabelField(new GUIContent(GetAllName(kind), "A plant can have its own values. Select its tile."),
+                    EditorStyles.boldLabel);
+                DrawDefaults(profile, kind, ref _error, viewDistance, shadowDistance);
+            }
+            DrawError();
+        }
+
+        private void DrawError()
+        {
             if (!string.IsNullOrEmpty(_error))
             {
                 EditorGUILayout.HelpBox(_error, MessageType.Error);
+            }
+        }
+
+        internal static string GetAllName(VegetationKind kind)
+        {
+            switch (kind)
+            {
+                case VegetationKind.Detail:
+                    return "All Small Plants";
+                case VegetationKind.Tree:
+                    return "All Trees";
+                default:
+                    return "All Objects";
             }
         }
 
@@ -173,11 +245,13 @@ namespace LoogaSoft.Terrain.Editor
             Assign(created);
         }
 
-        internal static void DrawDefaults(VegetationSettings profile, VegetationKind kind, ref string error)
+        internal static void DrawDefaults(VegetationSettings profile, VegetationKind kind, ref string error,
+            float viewDistance = 0f, float shadowDistance = 0f)
         {
             InstanceQualitySettings quality = profile.GetDefaults(kind);
             var fields = VegetationQualityFields.None;
-            if (!VegetationQualityGUI.Draw(ref quality, false, ref fields)) return;
+            if (!VegetationQualityGUI.Draw(ref quality, ref fields, kind, false, viewDistance, shadowDistance)) return;
+
             Undo.RecordObject(profile, "Change vegetation defaults");
             try { profile.SetDefaults(kind, quality); EditorUtility.SetDirty(profile); error = null; }
             catch (Exception exception) { error = exception.Message; }
@@ -198,22 +272,6 @@ namespace LoogaSoft.Terrain.Editor
                 }
                 EditorSceneManager.MarkSceneDirty(_world.gameObject.scene);
                 Refresh();
-            });
-        }
-
-        private void CountSources()
-        {
-            Try(() =>
-            {
-                try
-                {
-                    VegetationCatalog.Recount(_catalog, progress =>
-                        EditorUtility.DisplayCancelableProgressBar("Count vegetation", "Reading terrain source data", progress));
-                }
-                finally
-                {
-                    EditorUtility.ClearProgressBar();
-                }
             });
         }
 
@@ -286,47 +344,6 @@ namespace LoogaSoft.Terrain.Editor
             _pendingPreviews.Clear();
         }
 
-        private int CountSources(VegetationKind kind)
-        {
-            return _catalog.Count(entry => entry.Kind == kind && entry.Source);
-        }
-
-        private void DrawCategory(VegetationSettings profile, VegetationKind kind)
-        {
-            var entries = _catalog.Where(entry => entry.Kind == kind && entry.Source).ToList();
-            DrawCategorySummary(profile, kind, entries);
-            if (kind == VegetationKind.Object)
-            {
-                DrawObjectOwnerStatus(profile);
-            }
-            EditorGUILayout.LabelField(kind == VegetationKind.Object ? "Object sources" : "Terrain sources",
-                EditorStyles.boldLabel);
-            DrawTiles(entries);
-            if (_selected != null && !_selected.Source) _selected = null;
-            if (_selected != null && _selected.Kind == kind)
-            {
-                EditorGUILayout.BeginVertical(EditorStyles.helpBox);
-                DrawSelected(profile);
-                EditorGUILayout.EndVertical();
-            }
-            if (!profile) return;
-            switch (kind)
-            {
-                case VegetationKind.Detail:
-                    _detailDefaults = LoogaGUILayout.Foldout("Defaults", _detailDefaults,
-                        () => DrawDefaults(profile, kind, ref _error));
-                    break;
-                case VegetationKind.Tree:
-                    _treeDefaults = LoogaGUILayout.Foldout("Defaults", _treeDefaults,
-                        () => DrawDefaults(profile, kind, ref _error));
-                    break;
-                default:
-                    _objectDefaults = LoogaGUILayout.Foldout("Defaults", _objectDefaults,
-                        () => DrawDefaults(profile, kind, ref _error));
-                    break;
-            }
-        }
-
         // Object sources get the shared profile only from Assign or ApplyVegetationSettings. A set that a tool creates
         // later keeps its local quality until then.
         private void DrawObjectOwnerStatus(VegetationSettings profile)
@@ -359,55 +376,33 @@ namespace LoogaSoft.Terrain.Editor
             }
         }
 
-        private void DrawCategorySummary(VegetationSettings profile, VegetationKind kind,
-            IReadOnlyList<VegetationCatalog.Entry> entries)
+        private string GetSummary(VegetationKind kind, IReadOnlyCollection<VegetationCatalog.Entry> entries)
         {
-            bool counted = entries.All(entry => entry.SourceCount.HasValue);
-            long sourceCount = counted ? entries.Sum(entry => entry.SourceCount.Value) : 0;
-            string location;
-            if (kind == VegetationKind.Object)
+            if (kind != VegetationKind.Object)
             {
-                int owners = entries.SelectMany(entry => entry.Usages.Select(usage => usage.Owner))
-                    .Where(owner => owner).Distinct().Count();
-                location = " in " + owners + (owners == 1 ? " owner" : " owners") + " (InstanceSet or InstanceContainer)";
+                return Count(entries.Count, kind == VegetationKind.Tree ? "tree" : "plant") + " on " +
+                    Count(_providers.Length, "terrain");
             }
-            else
-            {
-                int terrains = entries.SelectMany(entry => entry.Usages.Select(usage => usage.Provider))
-                    .Where(provider => provider).Distinct().Count();
-                location = " across " + terrains + " terrains";
-            }
-            EditorGUILayout.LabelField(entries.Count + " sources" + location + "  |  " +
-                VegetationCatalog.GetCountLabel(kind) + ": " + (counted ? sourceCount.ToString("N0") : "uncounted"),
-                EditorStyles.wordWrappedMiniLabel);
-            if (!profile) return;
-            InstanceQualitySettings quality = profile.GetDefaults(kind);
-            string view = quality.ViewDistance > 0 ? quality.ViewDistance.ToString("0.#") + " m" :
-                kind == VegetationKind.Object ? "owner limit" : "native terrain";
-            string shadow = quality.ShadowMode == InstanceShadowMode.Off ? "Off" :
-                quality.ShadowDistance > 0 ? quality.ShadowDistance.ToString("0.#") + " m" :
-                kind == VegetationKind.Object ? "owner cap" : "provider cap";
-            EditorGUILayout.LabelField("Default view: " + view + "  |  Shadow: " + shadow,
-                EditorStyles.wordWrappedMiniLabel);
-            EditorGUILayout.Space(5f);
+            return Count(entries.Count, "object") + ", " + Count(entries.Sum(entry => entry.PlacementCount), "placement") + ", " +
+                Count(_sets.Where(set => set).Sum(set => set.ColliderCount), "collider");
         }
 
-        private void DrawTiles(IReadOnlyList<VegetationCatalog.Entry> entries)
+        private static string Count(int number, string noun)
         {
-            if (entries.Count == 0)
-            {
-                EditorGUILayout.LabelField("No sources in this category.", EditorStyles.wordWrappedMiniLabel);
-                return;
-            }
+            return number.ToString("N0") + " " + noun + (number == 1 ? string.Empty : "s");
+        }
 
+        private void DrawTiles(VegetationKind kind, IReadOnlyList<VegetationCatalog.Entry> entries)
+        {
+            int count = entries.Count + 1;
             int columns = Mathf.Max(1, Mathf.FloorToInt((EditorGUIUtility.currentViewWidth - 48f) / (TileSize + TileGap)));
-            for (int start = 0; start < entries.Count; start += columns)
+            for (int start = 0; start < count; start += columns)
             {
                 EditorGUILayout.BeginHorizontal();
-                for (int index = start; index < Mathf.Min(start + columns, entries.Count); index++)
+                for (int index = start; index < Mathf.Min(start + columns, count); index++)
                 {
-                    DrawTile(entries[index]);
-                    if (index + 1 < Mathf.Min(start + columns, entries.Count)) GUILayout.Space(TileGap);
+                    DrawTile(kind, index == 0 ? null : entries[index - 1]);
+                    GUILayout.Space(TileGap);
                 }
                 GUILayout.FlexibleSpace();
                 EditorGUILayout.EndHorizontal();
@@ -415,19 +410,18 @@ namespace LoogaSoft.Terrain.Editor
             }
         }
 
-        private void DrawTile(VegetationCatalog.Entry entry)
+        // Without an entry, the tile selects the settings of the whole kind.
+        private void DrawTile(VegetationKind kind, VegetationCatalog.Entry entry)
         {
             Rect tile = GUILayoutUtility.GetRect(TileSize, TileSize, GUILayout.Width(TileSize), GUILayout.Height(TileSize));
-            bool selected = _selected == entry;
+            bool selected = entry == null ? _selected == null || _selected.Kind != kind : _selected == entry;
+            string title = entry == null ? GetAllName(kind) : entry.Source.name;
+            GUI.Box(tile, GUIContent.none, EditorStyles.helpBox);
             if (selected)
             {
-                EditorGUI.DrawRect(tile, EditorGUIUtility.isProSkin
-                    ? new Color(0.35f, 0.7f, 1f) : new Color(0.12f, 0.4f, 0.75f));
+                EditorGUI.DrawRect(tile, LoogaEditorStyle.SelectionColor);
             }
-            Rect tileContent = selected ? new Rect(tile.x + 2f, tile.y + 2f, tile.width - 4f, tile.height - 4f) : tile;
-            GUI.Box(tileContent, GUIContent.none, EditorStyles.helpBox);
-            Texture icon = _tilePreviews.TryGetValue(entry.Source, out Texture preview)
-                ? preview : AssetDatabase.GetCachedIcon(AssetDatabase.GetAssetPath(entry.Source));
+            Texture icon = entry == null ? FindKindIcon(kind) : FindIcon(entry.Source);
             if (icon)
             {
                 GUI.DrawTexture(new Rect(tile.x + 19f, tile.y + 7f, 50f, 50f), icon, ScaleMode.ScaleToFit);
@@ -438,144 +432,109 @@ namespace LoogaSoft.Terrain.Editor
                 wordWrap = true,
                 clipping = TextClipping.Clip
             };
-            GUI.Label(new Rect(tile.x + 4f, tile.y + 59f, tile.width - 8f, 26f), entry.Source.name, _tileLabelStyle);
-            if (GUI.Button(tile, new GUIContent("", entry.Source.name), GUIStyle.none))
+            _selectedLabelStyle ??= new GUIStyle(_tileLabelStyle) { normal = { textColor = Color.white } };
+            GUI.Label(new Rect(tile.x + 4f, tile.y + 59f, tile.width - 8f, 26f), title,
+                selected ? _selectedLabelStyle : _tileLabelStyle);
+            if (GUI.Button(tile, new GUIContent(string.Empty, title), GUIStyle.none))
             {
                 _selected = entry;
-                _usage = false;
+                GUIUtility.keyboardControl = 0;
             }
         }
 
-        private void DrawSelected(VegetationSettings profile)
+        private Texture FindIcon(UnityEngine.Object source)
         {
-            var entry = _selected;
-            EditorGUILayout.Space();
+            return _tilePreviews.TryGetValue(source, out Texture preview) && preview
+                ? preview : AssetDatabase.GetCachedIcon(AssetDatabase.GetAssetPath(source));
+        }
+
+        private static Texture FindKindIcon(VegetationKind kind)
+        {
+            switch (kind)
+            {
+                case VegetationKind.Detail:
+                    return EditorGUIUtility.FindTexture("TerrainInspector.TerrainToolPlants");
+                case VegetationKind.Tree:
+                    return EditorGUIUtility.FindTexture("TerrainInspector.TerrainToolTrees");
+                default:
+                    return EditorGUIUtility.FindTexture("Prefab Icon");
+            }
+        }
+
+        private void DrawSelected(VegetationSettings profile, float viewDistance, float shadowDistance)
+        {
+            VegetationCatalog.Entry entry = _selected;
             EditorGUILayout.LabelField(entry.Source.name, EditorStyles.boldLabel);
-            EditorGUILayout.ObjectField("Source asset", entry.Source, typeof(UnityEngine.Object), false);
-            bool isObject = entry.Kind == VegetationKind.Object;
-            string location = isObject
-                ? entry.Usages.Select(usage => usage.Owner).Where(owner => owner).Distinct().Count() + " owners"
-                : entry.Usages.Select(usage => usage.Provider).Where(provider => provider).Distinct().Count() + " terrains";
-            string visible = isObject ? "" : "  |  Visible: " + (entry.VisibleCount?.ToString("N0") ?? "unsampled");
-            EditorGUILayout.LabelField(location + "  |  " + entry.CountLabel + ": " +
-                (entry.SourceCount?.ToString("N0") ?? "uncounted") +
-                "  |  Loaded: " + entry.GetResidentCount().ToString("N0") + visible, EditorStyles.wordWrappedMiniLabel);
-            EditorGUILayout.BeginHorizontal();
-            if (GUILayout.Button("Ping asset")) EditorGUIUtility.PingObject(entry.Source);
-            if (GUILayout.Button("Select asset")) Selection.activeObject = entry.Source;
-            EditorGUILayout.EndHorizontal();
-            if (entry.Source is GameObject prefab)
+            // A click on a disabled field still shows the asset in the Project window.
+            using (new EditorGUI.DisabledScope(true))
             {
-                foreach (Material material in prefab.GetComponentsInChildren<Renderer>(true).SelectMany(r => r.sharedMaterials).Where(m => m).Distinct())
-                    EditorGUILayout.ObjectField("Material", material, typeof(Material), false);
-            }
-            _usage = LoogaGUILayout.Foldout(isObject ? "Owners" : "Terrain usage", _usage, () =>
-            {
-                foreach (var usage in entry.Usages)
+                EditorGUILayout.ObjectField("Asset", entry.Source, typeof(UnityEngine.Object), false);
+                if (entry.Source is GameObject prefab)
                 {
-                    if (usage.Provider)
+                    foreach (Material material in prefab.GetComponentsInChildren<Renderer>(true)
+                                 .SelectMany(renderer => renderer.sharedMaterials).Where(material => material).Distinct())
                     {
-                        EditorGUILayout.ObjectField("Slot " + usage.PrototypeIndex, usage.Provider.Owner,
-                            typeof(LoogaTerrainTile), true);
-                    }
-                    else if (usage.Owner)
-                    {
-                        EditorGUILayout.ObjectField(usage.Owner.GetType().Name, usage.Owner, typeof(Component), true);
+                        EditorGUILayout.ObjectField("Material", material, typeof(Material), false);
                     }
                 }
-            });
-            if (!isObject)
-            {
-                EditorGUI.BeginChangeCheck();
-                _camera = (Camera)EditorGUILayout.ObjectField("Diagnostic camera", _camera, typeof(Camera), true);
-                if (EditorGUI.EndChangeCheck())
-                {
-                    foreach (var item in _catalog) item.VisibleCount = null;
-                }
-                using (new EditorGUI.DisabledScope(!Application.isPlaying || !_camera))
-                {
-                    if (GUILayout.Button("Sample visible placements")) Try(() => entry.ReadVisibleCount(_camera));
-                }
             }
+            DrawUsage(entry);
             if (!profile) return;
-            EditorGUILayout.LabelField(new GUIContent("Source overrides", "Check a field to override it. Unchecked fields show " +
-                "the inherited value. The overrides apply to this source on all terrains."), EditorStyles.boldLabel);
-            try
-            {
-                var saved = profile.Overrides.FirstOrDefault(o => o != null && o.Kind == entry.Kind && o.Source == entry.Source);
-                var fields = saved?.Fields ?? VegetationQualityFields.None;
-                var quality = profile.Resolve(entry.Kind, entry.Source);
-                float minView = float.MaxValue, maxView = 0, minShadow = float.MaxValue, maxShadow = 0;
-                var pipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
-                int validUsages = 0;
-                foreach (var usage in entry.Usages)
-                {
-                    if (!TryGetUsageRange(entry.Kind, usage, quality, out float view, out float shadow)) continue;
-                    if (pipeline) shadow = Mathf.Min(shadow, pipeline.shadowDistance);
-                    minView = Mathf.Min(minView, view); maxView = Mathf.Max(maxView, view);
-                    minShadow = Mathf.Min(minShadow, shadow); maxShadow = Mathf.Max(maxShadow, shadow);
-                    validUsages++;
-                }
-                EditorGUILayout.LabelField("Effective view range", validUsages == 0 ? "Unavailable" : minView == maxView ? maxView.ToString("0.#") + " m" : minView.ToString("0.#") + "–" + maxView.ToString("0.#") + " m");
-                EditorGUILayout.LabelField("Effective shadow cap", validUsages == 0 ? "Unavailable" : quality.ShadowMode == InstanceShadowMode.Off ? "Off" : minShadow == maxShadow ? maxShadow.ToString("0.#") + " m" : minShadow.ToString("0.#") + "–" + maxShadow.ToString("0.#") + " m");
-                if (VegetationQualityGUI.Draw(ref quality, true, ref fields))
-                {
-                    Undo.RecordObject(profile, "Change vegetation override");
-                    if (fields == VegetationQualityFields.None) profile.RemoveOverride(entry.Kind, entry.Source);
-                    else profile.SetOverride(entry.Kind, entry.Source, fields, quality);
-                    EditorUtility.SetDirty(profile);
-                    _error = null;
-                }
-                if (saved != null && GUILayout.Button("Reset source to defaults"))
-                {
-                    Undo.RecordObject(profile, "Reset vegetation override");
-                    profile.RemoveOverride(entry.Kind, entry.Source);
-                    EditorUtility.SetDirty(profile);
-                }
-            }
-            catch (Exception exception) { _error = exception.Message; }
+
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField(new GUIContent("Own Settings", "Check a setting to give this plant its own value. Each " +
+                "other setting uses the value of " + GetAllName(entry.Kind) + "."), EditorStyles.boldLabel);
+            Try(() => DrawOverride(profile, entry, viewDistance, shadowDistance));
         }
 
-        // Mirrors the limits of InstanceRenderer: a set or container view limit applies only without a source view
-        // distance, and the shadow range never exceeds the view limit of the owner.
-        private static bool TryGetUsageRange(VegetationKind kind, VegetationCatalog.Usage usage,
-            InstanceQualitySettings quality, out float view, out float shadow)
+        private static void DrawUsage(VegetationCatalog.Entry entry)
         {
-            view = shadow = 0;
-            float ownerView;
-            float ownerShadow;
-            if (usage.Provider)
+            bool isObject = entry.Kind == VegetationKind.Object;
+            List<Component> users = entry.Usages.Select(usage => isObject ? usage.Owner : usage.Provider.Owner)
+                .Where(user => user).Distinct().ToList();
+            Rect row = EditorGUI.PrefixLabel(EditorGUILayout.GetControlRect(), new GUIContent("Used By",
+                "The terrains or components that have it. Select one to find it in the Hierarchy."));
+            if (EditorGUI.DropdownButton(row, new GUIContent(Count(users.Count, isObject ? "component" : "terrain")),
+                    FocusType.Keyboard))
             {
-                UnityEngine.Terrain terrain = usage.Provider.Source;
-                if (!terrain) return false;
-                view = quality.ViewDistance > 0 ? quality.ViewDistance :
-                    kind == VegetationKind.Detail ? terrain.detailObjectDistance : terrain.treeDistance;
-                shadow = quality.ShadowDistance > 0
-                    ? Mathf.Min(quality.ShadowDistance, usage.Provider.ShadowDistanceLimit)
-                    : usage.Provider.ShadowDistanceLimit;
-                return true;
+                var menu = new GenericMenu { allowDuplicateNames = true };
+                foreach (Component user in users)
+                {
+                    menu.AddItem(new GUIContent(user.name), false, () => EditorGUIUtility.PingObject(user));
+                }
+                menu.DropDown(row);
             }
-            if (usage.Owner is InstanceSet set && set)
+            EditorGUILayout.LabelField(new GUIContent("Loaded", "Number of placements in memory now."),
+                new GUIContent(entry.GetResidentCount().ToString("N0")));
+        }
+
+        private static void DrawOverride(VegetationSettings profile, VegetationCatalog.Entry entry, float viewDistance,
+            float shadowDistance)
+        {
+            VegetationSettings.OverrideEntry saved = profile.Overrides.FirstOrDefault(item =>
+                item != null && item.Kind == entry.Kind && item.Source == entry.Source);
+            VegetationQualityFields fields = saved?.Fields ?? VegetationQualityFields.None;
+            InstanceQualitySettings quality = profile.ResolveAuthored(entry.Kind, entry.Source);
+            if (VegetationQualityGUI.Draw(ref quality, ref fields, entry.Kind, true, viewDistance, shadowDistance))
             {
-                ownerView = set.MaxDistance;
-                ownerShadow = set.ShadowDistance;
+                Undo.RecordObject(profile, "Change plant settings");
+                if (fields == VegetationQualityFields.None)
+                {
+                    profile.RemoveOverride(entry.Kind, entry.Source);
+                }
+                else
+                {
+                    profile.SetOverride(entry.Kind, entry.Source, fields, quality);
+                }
+                EditorUtility.SetDirty(profile);
             }
-            else if (usage.Owner is InstanceContainer container && container)
+            if (saved != null && GUILayout.Button(new GUIContent("Clear Own Settings",
+                    "The plant uses the values of " + GetAllName(entry.Kind) + " again.")))
             {
-                ownerView = container.MaxDistance;
-                ownerShadow = container.ShadowDistance;
+                Undo.RecordObject(profile, "Clear plant settings");
+                profile.RemoveOverride(entry.Kind, entry.Source);
+                EditorUtility.SetDirty(profile);
             }
-            else
-            {
-                return false;
-            }
-            view = quality.ViewDistance > 0 ? quality.ViewDistance : ownerView;
-            shadow = Mathf.Min(ownerView, ownerShadow);
-            if (quality.ShadowDistance > 0)
-            {
-                shadow = Mathf.Min(shadow, quality.ShadowDistance);
-            }
-            return true;
         }
 
         private void Try(Action action)

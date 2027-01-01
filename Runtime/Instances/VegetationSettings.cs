@@ -172,6 +172,30 @@ namespace LoogaSoft.Terrain.Instances
         /// <summary>Resolve defaults and enabled fields for a stable prefab or texture reference.</summary>
         public InstanceQualitySettings Resolve(VegetationKind kind, UnityEngine.Object source)
         {
+            InstanceQualitySettings result = ResolveAuthored(kind, source);
+            if (!result.Decorative)
+            {
+                // Only decorative sources can have fewer plants. The saved values stay for when it is on again.
+                result.Density = 1f;
+                result.MinimumPixels = 0f;
+                result.DensityFalloffDistance = 0f;
+            }
+            else if (kind == VegetationKind.Detail)
+            {
+                result.Density *= s_detailDensityScale;
+            }
+            result.ViewDistance *= s_viewDistanceScale;
+            result.ViewFadeDistance *= s_viewDistanceScale;
+            result.DensityFalloffDistance *= s_viewDistanceScale;
+            Validate(result);
+            return result;
+        }
+
+        /// <summary>
+        /// Resolves the saved values of a source, without the quality level of the player. Editor tools show and change these.
+        /// </summary>
+        public InstanceQualitySettings ResolveAuthored(VegetationKind kind, UnityEngine.Object source)
+        {
             InstanceQualitySettings result = GetDefaults(kind);
             if (source && _overrides != null)
             {
@@ -183,14 +207,6 @@ namespace LoogaSoft.Terrain.Instances
                     }
                 }
             }
-            if (kind == VegetationKind.Detail && result.Decorative)
-            {
-                result.Density *= s_detailDensityScale;
-            }
-            result.ViewDistance *= s_viewDistanceScale;
-            result.ViewFadeDistance *= s_viewDistanceScale;
-            result.DensityFalloffDistance *= s_viewDistanceScale;
-            Validate(result);
             return result;
         }
 
@@ -334,10 +350,6 @@ namespace LoogaSoft.Terrain.Instances
                 !float.IsFinite(quality.ShadowFreezeDistance) || quality.ShadowFreezeDistance < 0)
             {
                 throw new ArgumentOutOfRangeException(nameof(quality));
-            }
-            if ((quality.Density < 1 || quality.MinimumPixels > 0 || quality.DensityFalloffDistance > 0) && !quality.Decorative)
-            {
-                throw new InvalidOperationException("Density and small-object reductions need decorative sources.");
             }
         }
     }

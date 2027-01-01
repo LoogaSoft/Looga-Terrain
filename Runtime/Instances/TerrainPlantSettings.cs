@@ -8,7 +8,7 @@ namespace LoogaSoft.Terrain.Instances
     [Serializable]
     public struct TerrainPlantSettings
     {
-        [Tooltip("Maximum shadow distance before the settings of a plant apply, in meters.")]
+        [Tooltip("Shadow distance of the plants whose settings have no distance, in meters.")]
         [Min(0)] public float ShadowDistance;
         [Tooltip("Support for plant shaders that need more data, for example SpeedTree. Empty: the plants need no support.")]
         public InstanceMaterialProfile MaterialProfile;

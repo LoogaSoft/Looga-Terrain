@@ -45,30 +45,6 @@ namespace LoogaSoft.Terrain.Tests
             Assert.AreSame(grass, entries[0].Source);
             Assert.AreEqual(VegetationKind.Detail, entries[0].Kind);
             Assert.AreEqual(2, entries[0].Usages.Count);
-            Assert.IsTrue(VegetationCatalog.Recount(entries));
-            Assert.AreEqual(6L, entries[0].SourceCount);
-            Assert.AreEqual("Paint units", entries[0].CountLabel);
-        }
-
-        [Test]
-        public void RecountCancellationKeepsAllPreviousCounts()
-        {
-            Texture2D amber = CreateTexture("Amber");
-            Texture2D blue = CreateTexture("Blue");
-            TerrainVegetationProvider provider = CreateProvider("Terrain", new[] { amber, blue }, new[] { 2, 3 });
-            List<VegetationCatalog.Entry> entries = VegetationCatalog.Build(new[] { provider });
-            Assert.IsTrue(VegetationCatalog.Recount(entries));
-            Assert.AreEqual(2L, entries[0].SourceCount);
-            Assert.AreEqual(3L, entries[1].SourceCount);
-
-            int[,] changed = new int[16, 16];
-            changed[0, 0] = 9;
-            provider.Source.terrainData.SetDetailLayer(0, 0, 0, changed);
-            bool completed = VegetationCatalog.Recount(entries, progress => progress >= 0.5f);
-
-            Assert.IsFalse(completed);
-            Assert.AreEqual(2L, entries[0].SourceCount);
-            Assert.AreEqual(3L, entries[1].SourceCount);
         }
 
         [Test]

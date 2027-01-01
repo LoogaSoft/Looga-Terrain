@@ -61,6 +61,34 @@ namespace LoogaSoft.Terrain.Instances.Tests
         }
 
         [Test]
+        public void DensityAppliesOnlyToDecorativeSourcesAndKeepsItsValues()
+        {
+            VegetationSettings settings = ScriptableObject.CreateInstance<VegetationSettings>();
+            try
+            {
+                InstanceQualitySettings quality = InstanceQualitySettings.Default;
+                quality.Decorative = true;
+                quality.Density = 0.5f;
+                quality.MinimumPixels = 3;
+                quality.DensityFalloffDistance = 30;
+                settings.SetDefaults(VegetationKind.Tree, quality);
+                Assert.AreEqual(0.5f, settings.Resolve(VegetationKind.Tree, null).Density);
+
+                quality.Decorative = false;
+                settings.SetDefaults(VegetationKind.Tree, quality);
+                InstanceQualitySettings result = settings.Resolve(VegetationKind.Tree, null);
+                Assert.AreEqual(1f, result.Density);
+                Assert.AreEqual(0f, result.MinimumPixels);
+                Assert.AreEqual(0f, result.DensityFalloffDistance);
+                Assert.AreEqual(0.5f, settings.ResolveAuthored(VegetationKind.Tree, null).Density);
+            }
+            finally
+            {
+                Object.DestroyImmediate(settings);
+            }
+        }
+
+        [Test]
         public void SourceOverridesFollowReferencesAfterPrototypeOrderChanges()
         {
             VegetationSettings settings = ScriptableObject.CreateInstance<VegetationSettings>();

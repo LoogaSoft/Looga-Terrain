@@ -425,6 +425,46 @@ namespace LoogaSoft.Terrain.Tests
         }
 
         [Test]
+        public void PlantsTabDrawsEachFeature([Values] bool hasSettings)
+        {
+            CreateTerrain(null);
+            LoogaTerrain world = CreateWorld();
+            LoogaTerrainSetupUtility.Configure(world);
+            VegetationSettings settings = hasSettings ? ScriptableObject.CreateInstance<VegetationSettings>() : null;
+            if (hasSettings)
+            {
+                world.SetVegetationSettings(settings);
+            }
+            world.Covering.Layers[0].Amount = 1f;
+            SessionState.SetInt(LoogaTerrainEditor.TabKey, 5);
+            var window = ScriptableObject.CreateInstance<InspectorWindow>();
+            try
+            {
+                window.Inspector = UnityEditor.Editor.CreateEditor(world);
+                window.Show();
+                IReadOnlyList<TerrainFeature> features = ((LoogaTerrainEditor)window.Inspector).PlantFeatures;
+                Assert.That(features.Select(feature => feature.Title), Is.Unique);
+                Assert.That(features.Count, Is.EqualTo(7));
+                foreach (TerrainFeature feature in features)
+                {
+                    SessionState.SetString(LoogaTerrainEditor.PlantFeatureKey, feature.Title);
+                    // Unity logs an exception in the inspector as an error, which fails the test.
+                    window.SendEvent(new Event { type = EventType.Layout });
+                    window.SendEvent(new Event { type = EventType.Repaint });
+                }
+                Assert.That(window.Draws, Is.GreaterThanOrEqualTo(features.Count));
+            }
+            finally
+            {
+                Object.DestroyImmediate(window.Inspector);
+                window.Close();
+                SessionState.EraseInt(LoogaTerrainEditor.TabKey);
+                SessionState.EraseString(LoogaTerrainEditor.PlantFeatureKey);
+                Object.DestroyImmediate(settings);
+            }
+        }
+
+        [Test]
         public void SurfaceTabsDrawWithoutASurface([Values(2, 3, 4)] int tab)
         {
             CreateTerrain(null);

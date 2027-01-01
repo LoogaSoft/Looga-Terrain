@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using LoogaSoft.Inspector.Editor;
 using LoogaSoft.Instancing;
+using LoogaSoft.Terrain.Instances;
 using LoogaSoft.Terrain.Stamps;
 using LoogaSoft.Terrain.Stamps.Editor;
 using LoogaSoft.Terrain.Surface;
@@ -27,6 +28,7 @@ namespace LoogaSoft.Terrain.Editor
         {
             public string Tab;
             public string Title;
+            public string Group = LoogaTerrainSurfaceEditor.ColorGroup;
             public string Toggle;
             public bool Plain;
             public string Tooltip = string.Empty;
@@ -36,9 +38,19 @@ namespace LoogaSoft.Terrain.Editor
 
         private const string StateKey = "LoogaSoft.Terrain.LoogaTerrainEditor.";
         internal const string TabKey = StateKey + "Tab";
+        internal const string PlantFeatureKey = StateKey + "PlantFeature";
         private const string LayerSurfaceKey = StateKey + "LayerSurface";
         private const float ToggleColumn = 58f;
+        private const string PlantGroup = "Plants And Objects";
+        private const string EffectGroup = "Effects";
+        private const string PlantKeywords = "draw distance fade lod bias decorative density falloff minimum size cast shadows " +
+            "shadow distance motion cascades overrides own settings";
         private static readonly string[] Tabs = { "Overview", "Stamps", "Textures", "Shading", "Layers", "Plants", "Rendering" };
+        // Without a gust amplitude, the shaders do not read the other gust settings.
+        private static readonly string[] WindWithoutGusts =
+        {
+            "Volumes", "GustFrequency", "GustWavelength", "GustSize", "GustCoverage", "GustWaves"
+        };
         private static readonly string[] GroupToggles = { "Plants", "VirtualTexture", "CastShadows", "Collider" };
         private static readonly GUIContent[] GroupHeaders =
         {
@@ -51,6 +63,7 @@ namespace LoogaSoft.Terrain.Editor
         private readonly Dictionary<UnityEngine.Object, SerializedObject> _serialized = new();
         private List<Section> _sections;
         private PlantCatalogPanel _plants;
+        private List<TerrainFeature> _plantFeatures;
         // Null when the terrain has no stamps.
         private StampsPanel _stamps;
         private GameObject _owner;
@@ -58,6 +71,8 @@ namespace LoogaSoft.Terrain.Editor
         private string _report;
 
         private LoogaTerrain World => (LoogaTerrain)target;
+
+        internal IReadOnlyList<TerrainFeature> PlantFeatures => _plantFeatures;
 
         internal string Search
         {
@@ -92,22 +107,31 @@ namespace LoogaSoft.Terrain.Editor
                     Keywords = "add remove move order texture maps albedo normal height smoothness roughness occlusion metallic channel tiling uv scale " +
                         "offset rotation stochastic color tint brightness contrast saturation displacement scale parallax height blend " +
                         "anti-tiling noise resample strength world color ground cover object dust" },
-                new() { Tab = "Plants", Title = "Plants", Toggle = "_renderPlants", Draw = DrawPlants,
-                    Keywords = "vegetation trees grass preview shadow distance material profile overrides" },
-                new() { Tab = "Plants", Title = "Placed Objects", Draw = DrawPlacedObjects,
-                    Keywords = "object stamps trees rocks instances count colliders draw distance shadow distance" },
-                new() { Tab = "Plants", Title = "Wind", Toggle = "_useWind", Draw = DrawWind,
+                new() { Tab = "Plants", Title = "Plants", Toggle = "_renderPlants", Plain = true, Draw = DrawPlants,
+                    Keywords = "vegetation preview material profile asset" },
+                new() { Tab = "Plants", Title = "Grass And Small Plants", Group = PlantGroup, Draw = () => DrawKind(VegetationKind.Detail),
+                    Tooltip = "The details of the terrains.", Keywords = PlantKeywords },
+                new() { Tab = "Plants", Title = "Trees", Group = PlantGroup, Draw = () => DrawKind(VegetationKind.Tree),
+                    Tooltip = "The trees of the terrains.", Keywords = PlantKeywords },
+                new() { Tab = "Plants", Title = "Objects", Group = PlantGroup, Draw = () => DrawKind(VegetationKind.Object),
+                    Tooltip = "The objects that stamps and instance sets place.",
+                    Keywords = PlantKeywords + " placed stamps rocks instances count colliders" },
+                new() { Tab = "Plants", Title = "Wind", Group = EffectGroup, Toggle = "_useWind", Draw = DrawWind,
+                    Tooltip = "The direction and the strength of the wind for all plants.",
                     Keywords = "direction strength gust lean waves" },
-                new() { Tab = "Plants", Title = "Color Grades", Toggle = "_useGrades", Draw = DrawGrades,
+                new() { Tab = "Plants", Title = "Color Grades", Group = EffectGroup, Toggle = "_useGrades", Draw = DrawGrades,
+                    Tooltip = "Other colors for the plants, by group or by region.",
                     Keywords = "shades hue saturation region subsurface grade backlight share" },
-                new() { Tab = "Plants", Title = "Moss And Snow", Toggle = "_useCovering", Draw = DrawCovering,
-                    Keywords = "covering region mask layers amount noise" },
-                new() { Tab = "Plants", Title = "Canopy Shade", Toggle = "_useCanopyShade",
+                new() { Tab = "Plants", Title = "Moss And Snow", Group = EffectGroup, Toggle = "_useCovering", Draw = DrawCovering,
+                    Tooltip = "Two coverings on plants and rocks.", Keywords = "covering region mask layers amount noise" },
+                new() { Tab = "Plants", Title = "Canopy Shade", Group = EffectGroup, Toggle = "_useCanopyShade",
+                    Tooltip = "Less sky light below the crowns of the trees.",
                     Draw = () => DrawChildren(serializedObject.FindProperty("_canopyShade")),
-                    Keywords = "sky occlusion darkest distance observer" },
+                    Keywords = "sky occlusion darkest distance" },
                 new() { Tab = "Rendering", Title = "Terrain Rendering", Toggle = "_renderTerrain", Plain = true, Draw = DrawDetail,
                     Keywords = "terrain detail pixel error pixels shadow texel error shadow error texels shadows" }
             };
+            _plantFeatures = _sections.Where(section => section.Tab == "Plants" && !section.Plain).Select(CreateFeature).ToList();
         }
 
         private void OnDisable()
@@ -167,6 +191,11 @@ namespace LoogaSoft.Terrain.Editor
             else if (Tabs[next] == "Shading")
             {
                 DrawShadingTab();
+            }
+            else if (Tabs[next] == "Plants")
+            {
+                DrawPlants();
+                TerrainFeatureList.Draw(_plantFeatures, PlantFeatureKey);
             }
             else
             {
@@ -377,10 +406,13 @@ namespace LoogaSoft.Terrain.Editor
                         EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
                 {
                     SessionState.SetInt(TabKey, Array.IndexOf(Tabs, section.Tab));
-                    SessionState.SetBool(StateKey + section.Title, true);
                     if (section.Tab == "Shading")
                     {
                         SessionState.SetString(LoogaTerrainSurfaceEditor.FeatureKey, section.Title);
+                    }
+                    else if (section.Tab == "Plants")
+                    {
+                        SessionState.SetString(PlantFeatureKey, section.Title);
                     }
                 }
                 EditorGUILayout.EndHorizontal();
@@ -451,16 +483,18 @@ namespace LoogaSoft.Terrain.Editor
             TerrainFeatureList.DrawSingle(groundTint);
         }
 
-        // The Textures and Shading tabs show their sections with a switch as features, without a foldout.
         private TerrainFeature CreateFeature(Section section)
         {
-            SerializedProperty toggle = serializedObject.FindProperty(section.Toggle);
-            return new TerrainFeature
+            var feature = new TerrainFeature
             {
-                Group = LoogaTerrainSurfaceEditor.ColorGroup, Title = section.Title, Tooltip = section.Tooltip, Draw = section.Draw,
-                IsOn = () => toggle.boolValue,
-                Switch = isOn => toggle.boolValue = isOn
+                Group = section.Group, Title = section.Title, Tooltip = section.Tooltip, Draw = section.Draw
             };
+            if (section.Toggle == null) return feature;
+
+            SerializedProperty toggle = serializedObject.FindProperty(section.Toggle);
+            feature.IsOn = () => toggle.boolValue;
+            feature.Switch = isOn => toggle.boolValue = isOn;
+            return feature;
         }
 
         private static void DrawMissingSurface()
@@ -578,32 +612,45 @@ namespace LoogaSoft.Terrain.Editor
         #region Plants
         private void DrawPlants()
         {
+            Draw("_renderPlants", "Draw Plants", "Looga draws the trees and the details of the terrains. Off: Unity draws them.");
             Draw("_previewPlantsInEditor", "Preview In Editor", "Draw the Looga plants in the Scene view while you edit.");
             EditorGUILayout.LabelField(TerrainVegetationPreview.GetStatus(World), EditorStyles.wordWrappedMiniLabel);
-            Draw("_plantSettings.ShadowDistance", "Shadow Distance", "No plant casts a shadow beyond this distance, in meters.");
             Draw("_plantSettings.MaterialProfile", "Material Profile", "Support for plant shaders that need more data, for example " +
                 "SpeedTree. Leave it empty if your plants draw correctly.");
             HierarchySafeUndo.Apply(serializedObject);
-            _plants.Draw();
+            _plants.DrawAsset();
             serializedObject.Update();
         }
 
-        // The distances are settings of Looga Terrain, not of the instance set: an undo of the set would copy all its
-        // placements.
-        private void DrawPlacedObjects()
+        // The settings asset has the distances of each kind. The distances of this component apply while it has none.
+        private void DrawKind(VegetationKind kind)
         {
-            InstanceSet set = _owner.TryGetComponent(out LoogaStampWorld stamps) ? stamps.PlacementSet : null;
-            EditorGUILayout.LabelField(set && set.EntryCount > 0
-                ? set.PlacementCount.ToString("N0") + " objects, " + set.ColliderCount.ToString("N0") + " colliders"
-                : "The object stamps have placed no objects.", EditorStyles.wordWrappedMiniLabel);
-            Draw("_objectDrawDistance", "Draw Distance", "No placed object draws beyond this distance, in meters. The " +
-                "settings of one object can make its distance shorter.");
-            Draw("_objectShadowDistance", "Shadow Distance", "No placed object casts a shadow beyond this distance, in meters.");
+            bool isObject = kind == VegetationKind.Object;
+            HierarchySafeUndo.Apply(serializedObject);
+            _plants.Draw(kind, isObject ? World.ObjectDrawDistance : 0f,
+                isObject ? World.ObjectShadowDistance : World.PlantSettings.ShadowDistance);
+            serializedObject.Update();
+            if (World.VegetationSettings) return;
+
+            EditorGUILayout.LabelField(PlantCatalogPanel.GetAllName(kind), EditorStyles.boldLabel);
+            if (isObject)
+            {
+                Draw("_objectDrawDistance", "Draw Distance", "No placed object draws beyond this distance, in meters.");
+                Draw("_objectShadowDistance", "Shadow Distance", "No placed object casts a shadow beyond this distance, in meters.");
+            }
+            else
+            {
+                Draw("_plantSettings.ShadowDistance", "Shadow Distance", "No tree and no small plant casts a shadow beyond this " +
+                    "distance, in meters.");
+            }
+            EditorGUILayout.LabelField("Create Plant Settings above for more settings.", EditorStyles.wordWrappedMiniLabel);
         }
 
         private void DrawWind()
         {
-            DrawChildren(serializedObject.FindProperty("_wind"), "Volumes");
+            SerializedProperty wind = serializedObject.FindProperty("_wind");
+            bool hasGusts = wind.FindPropertyRelative("GustAmplitude").floatValue > 0f;
+            DrawChildren(wind, hasGusts ? new[] { "Volumes" } : WindWithoutGusts);
             Draw("_wind.Volumes", "Local Winds", "Places with another wind direction, at most eight.");
         }
 
@@ -616,22 +663,45 @@ namespace LoogaSoft.Terrain.Editor
             }
             Draw("_grades.SubsurfaceGrade", "Subsurface Grade", "How much of the recolor the light that shines through the leaves takes.");
             Draw("_grades.Shades", "Shades", "The recolors. A Vegetation Grade Group on a stamp gives its plants some of them.");
-            DrawFoldout("Color Grades By Region", false, () =>
-                DrawChildren(serializedObject.FindProperty("_grades"), "SubsurfaceGrade", "Shades"), "By Region");
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("By Region", EditorStyles.boldLabel);
+            bool hasMap = serializedObject.FindProperty("_grades.RegionMap").objectReferenceValue;
+            DrawChildren(serializedObject.FindProperty("_grades"), hasMap
+                ? new[] { "SubsurfaceGrade", "Shades" } : new[] { "SubsurfaceGrade", "Shades", "RegionArea", "Regions" });
         }
 
         private void DrawCovering()
         {
             Draw("_covering.RegionMask", "Region Mask", "Up to four region weights over the world, one in each channel.");
-            Draw("_covering.RegionArea", "Region Area", "World rectangle of the region mask: X, Z, width, depth.");
+            bool hasMask = serializedObject.FindProperty("_covering.RegionMask").objectReferenceValue;
+            if (hasMask)
+            {
+                Draw("_covering.RegionArea", "Region Area", "World rectangle of the region mask: X, Z, width, depth.");
+            }
             SerializedProperty layers = serializedObject.FindProperty("_covering.Layers");
             for (int index = 0; index < layers.arraySize; index++)
             {
-                SerializedProperty layer = layers.GetArrayElementAtIndex(index);
-                string title = layer.FindPropertyRelative("Name").stringValue;
-                bool used = layer.FindPropertyRelative("Amount").floatValue > 0f;
-                DrawFoldout("Covering " + index, used, () => DrawChildren(layer), used ? title : title + " (amount 0)");
+                DrawCoveringLayer(layers.GetArrayElementAtIndex(index), hasMask);
             }
+        }
+
+        // Shows only the amount of a covering that is off, and no setting for a texture that is not there.
+        private static void DrawCoveringLayer(SerializedProperty layer, bool hasMask)
+        {
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField(layer.FindPropertyRelative("Name").stringValue, EditorStyles.boldLabel);
+            SerializedProperty amount = layer.FindPropertyRelative("Amount");
+            if (amount.floatValue <= 0f)
+            {
+                LoogaGUILayout.PropertyField(amount);
+                return;
+            }
+
+            var hidden = new List<string>();
+            if (!hasMask) hidden.Add("RegionWeights");
+            if (!layer.FindPropertyRelative("Normal").objectReferenceValue) hidden.Add("NormalStrength");
+            if (!layer.FindPropertyRelative("Height").objectReferenceValue) hidden.Add("HeightDetail");
+            DrawChildren(layer, hidden.ToArray());
         }
         #endregion
 
@@ -705,26 +775,7 @@ namespace LoogaSoft.Terrain.Editor
                 section.Draw();
                 return;
             }
-            if (section.Toggle == null)
-            {
-                DrawFoldout(section.Title, true, section.Draw);
-                return;
-            }
-            if (section.Tab is "Textures" or "Shading")
-            {
-                TerrainFeatureList.DrawSingle(CreateFeature(section));
-                return;
-            }
-            SerializedProperty toggle = serializedObject.FindProperty(section.Toggle);
-            string key = StateKey + section.Title;
-            bool expanded = SessionState.GetBool(key, true);
-            bool next = LoogaGUILayout.ToggleFoldout(section.Title, toggle.boolValue, expanded, section.Draw, out bool enabled);
-            toggle.boolValue = enabled;
-            // A feature that turns on again shows its settings as before.
-            if (enabled)
-            {
-                SaveState(key, expanded, next);
-            }
+            TerrainFeatureList.DrawSingle(CreateFeature(section));
         }
 
         internal static void DrawFoldout(string state, bool open, Action content, string title = null)

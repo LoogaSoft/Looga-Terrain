@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace LoogaSoft.Terrain.Editor
 {
-    /// <summary>A feature with a switch and settings.</summary>
+    /// <summary>A feature with settings. It has a switch when <see cref="IsOn"/> is not null.</summary>
     internal sealed class TerrainFeature
     {
         public string Group = string.Empty;
@@ -18,6 +18,8 @@ namespace LoogaSoft.Terrain.Editor
         public Func<bool> IsOn;
         public Action<bool> Switch;
         public Action Draw;
+
+        internal bool HasSwitch => IsOn != null;
     }
 
     /// <summary>
@@ -81,11 +83,14 @@ namespace LoogaSoft.Terrain.Editor
         {
             EditorGUILayout.Space();
             EditorGUILayout.LabelField(new GUIContent(feature.Title, feature.Tooltip), EditorStyles.boldLabel);
-            bool isOn = feature.IsOn();
-            bool next = EditorGUILayout.Toggle(new GUIContent("Enabled", "Turns " + feature.Title + " on or off."), isOn);
-            if (next != isOn)
+            if (feature.HasSwitch)
             {
-                feature.Switch(next);
+                bool isOn = feature.IsOn();
+                bool next = EditorGUILayout.Toggle(new GUIContent("Enabled", "Turns " + feature.Title + " on or off."), isOn);
+                if (next != isOn)
+                {
+                    feature.Switch(next);
+                }
             }
             DrawSettings(feature);
         }
@@ -99,7 +104,7 @@ namespace LoogaSoft.Terrain.Editor
         // The settings of a feature that is off stay visible, so that its name always shows what it does.
         private static void DrawSettings(TerrainFeature feature)
         {
-            using (new EditorGUI.DisabledScope(!feature.IsOn()))
+            using (new EditorGUI.DisabledScope(feature.HasSwitch && !feature.IsOn()))
             {
                 feature.Draw();
             }
@@ -118,20 +123,26 @@ namespace LoogaSoft.Terrain.Editor
                 EditorWindow.mouseOverWindow.Repaint();
             }
 
-            bool isOn = feature.IsOn();
-            bool next = EditorGUI.Toggle(new Rect(cell.x + 2f, cell.y, SwitchWidth - 2f, cell.height), isOn);
-            if (next != isOn)
+            bool isSwitched = false;
+            if (feature.HasSwitch)
             {
-                feature.Switch(next);
+                bool isOn = feature.IsOn();
+                bool next = EditorGUI.Toggle(new Rect(cell.x + 2f, cell.y, SwitchWidth - 2f, cell.height), isOn);
+                isSwitched = next != isOn;
+                if (isSwitched)
+                {
+                    feature.Switch(next);
+                }
             }
             _selectedName ??= new GUIStyle(EditorStyles.label)
             {
                 normal = { textColor = Color.white }, hover = { textColor = Color.white }, active = { textColor = Color.white }
             };
-            var name = new Rect(cell.x + SwitchWidth, cell.y, cell.width - SwitchWidth, cell.height);
+            float indent = feature.HasSwitch ? SwitchWidth : 2f;
+            var name = new Rect(cell.x + indent, cell.y, cell.width - indent, cell.height);
             bool isClicked = GUI.Button(name, new GUIContent(feature.Title, feature.Tooltip),
                 isSelected ? _selectedName : EditorStyles.label);
-            return isClicked || next != isOn;
+            return isClicked || isSwitched;
         }
     }
 }

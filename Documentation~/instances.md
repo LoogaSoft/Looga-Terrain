@@ -104,7 +104,7 @@ Known BRG, Flora and FR2 components on the terrain block ownership. An already-d
 Other render owners must use SetIntegrationBlock or coordinate their ownership explicitly.
 
 Normal Editor authoring stays native. Explicit preview-scene tests can request ProcessChanges outside Play mode.
-The inspector reports fallback reasons. Find Plants Again reads the plant types of the terrains again.
+The inspector reports fallback reasons. The Plants tab follows changes of the plant types of the terrains.
 Editor Undo/Redo also queues a complete rebuild. No terrain data or prototype material is modified by the provider.
 
 Source update contracts:
