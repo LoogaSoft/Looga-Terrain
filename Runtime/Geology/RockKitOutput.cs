@@ -16,9 +16,8 @@ namespace LoogaSoft.Terrain.Geology
     {
         private const int Format = 3;
         private const string RootName = "Rock cliff wall kits";
-        // Kit rocks show from far, for example the walls around a map.
+        // Kit rocks show from far, for example the walls around a map, and keep their shadows.
         private const float DrawDistance = 6000f;
-        private const float ShadowDistance = 3000f;
 
         private static readonly List<RockKitOutput> Live = new();
 
@@ -267,7 +266,7 @@ namespace LoogaSoft.Terrain.Geology
             var root = new GameObject(RootName) { hideFlags = HideFlags.HideAndDontSave, layer = layer };
             SceneManager.MoveGameObjectToScene(root, scene);
             var set = root.AddComponent<InstanceSet>();
-            set.ConfigureRendering(InstanceWorldContentKind.SceneObject, DrawDistance, ShadowDistance, 0,
+            set.ConfigureRendering(InstanceWorldContentKind.SceneObject, DrawDistance, DrawDistance, 0,
                 InstanceQualitySettings.Default, InstanceVisibilityMode.Direct);
             return set;
         }

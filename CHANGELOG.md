@@ -16,6 +16,7 @@
 - Added: Placed Objects in the Plants tab of Looga Terrain: the number of objects and colliders of the object stamps, their draw distance and their
   shadow distance. The instance set of the stamps is now on the object of the stamp world and not on an object of its own. Old scenes change when
   they open.
+- Changed: rocks of the rock kits keep their shadows up to their draw distance, 6 km (before 3 km).
 - Added: `LoogaGroundMaps`, an asset with the world color map and the plant maps of the ground tint. A tool can replace its maps in memory
   (`LoogaTerrain.GroundTintPart`). It and `GroundTint` replace `LoogaTerrainSurfaceGlobals`.
 - Changed: the ground tint takes the color of the procedural grass by itself (`ILoogaGroundCoverComposer.TryGetColorMapShade`).
