@@ -26,6 +26,8 @@
   view. Pink is the weight of a falloff or a weight noise. In other noises orange is above 0 and blue is below 0. Nothing in the scene changes.
 - Added: `StampNoiseLevel`, `StampNoiseSettings.SetMoreLevels`, `StampFalloff.SetMoreNoiseLevels` and `SetMoreWeightNoise` of the placement stamps.
   `Set` and `SetNoise` give a noise one level.
+- Fixed: in the editor, the virtual texture loaded no pages when the processor and not the GPU counted the visible pages. This happened without the
+  compaction shader and with very many tiles.
 - Fixed: the noise of slope filters is in degrees, as its inspector shows. Before, the strength was in radians and about 57 times too strong.
 - Changed: most number fields of the stamps are sliders. The number field next to a slider also accepts values outside the slider.
 - Added: previews in the inspectors of the stamps: the falloff, each noise, the range of each filter, the shape of a height stamp and the texture of a

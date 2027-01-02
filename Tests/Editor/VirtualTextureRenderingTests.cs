@@ -16,7 +16,7 @@ namespace LoogaSoft.Terrain.Tests
         {
             var type = typeof(TerrainVirtualTexture).Assembly.GetType("LoogaSoft.Terrain.VirtualSurfaceCache")
                 .GetNestedType("Feedback", System.Reflection.BindingFlags.NonPublic);
-            object feedback = System.Activator.CreateInstance(type, true);
+            object feedback = System.Activator.CreateInstance(type, 1);
             var color = new RenderTexture(16, 16, 0);
             var depth = new RenderTexture(16, 16, 24, RenderTextureFormat.Depth);
             color.Create();

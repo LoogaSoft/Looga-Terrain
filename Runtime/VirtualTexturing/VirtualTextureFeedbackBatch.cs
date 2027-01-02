@@ -48,7 +48,7 @@ namespace LoogaSoft.Terrain
             _pixels.CopyFrom(pixels);
             _results.Clear();
             _handle = new Decode { Pixels = _pixels, Keys = _keys, EntryCount = entryCount }.Schedule(count, 256);
-            _handle = _keys.SortJob().Schedule(_handle);
+            _handle = new Sort { Keys = _keys }.Schedule(_handle);
             _handle = new Reduce { Keys = _keys, Results = _results }.Schedule(_handle);
             _pending = true;
             JobHandle.ScheduleBatchedJobs();
@@ -83,6 +83,17 @@ namespace LoogaSoft.Terrain
                 bool valid = page >= 1 && page <= EntryCount && tile >= 1 && tile <= 16777216;
                 Keys[index] = valid && page == (uint)page && tile == (uint)tile
                     ? ((ulong)(uint)tile << 32) | ((uint)page - 1) : 0;
+            }
+        }
+
+        [BurstCompile]
+        private struct Sort : IJob
+        {
+            public NativeArray<ulong> Keys;
+
+            public void Execute()
+            {
+                Keys.Sort();
             }
         }
 

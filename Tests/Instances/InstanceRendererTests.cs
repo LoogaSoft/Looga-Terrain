@@ -96,7 +96,8 @@ namespace LoogaSoft.Terrain.Instances.Tests
                 Assert.IsTrue(renderer.Update(replacement, Matrix4x4.Scale(new Vector3(-1, 2, 1))));
                 renderer.Flush();
                 Assert.AreEqual(161, renderer.InstanceCount);
-                Assert.AreEqual(240, renderer.UploadedBytes - uploaded);
+                // Four matrix arrays of 48 bytes and a slot state of 8 bytes.
+                Assert.AreEqual(200, renderer.UploadedBytes - uploaded);
                 Assert.Throws<ArgumentException>(() => renderer.Add(index, Matrix4x4.Scale(Vector3.zero)));
                 renderer.Dispose();
                 renderer.Dispose();

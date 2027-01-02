@@ -148,15 +148,21 @@ namespace LoogaSoft.Terrain.Tests
         }
 
         [Test]
-        public void HeightWriteWithTreesWaitsOnNativeVegetation()
+        public void HeightWriteWithTreesKeepsLoogaUntilTheSynchronization()
         {
+            _terrain.drawTreesAndFoliage = true;
             Assert.IsTrue(_provider.ProcessChanges(), _provider.Diagnostic);
+            int count = _provider.InstanceCount;
             WriteHeights(new RectInt(0, 0, 8, 8));
-            Assert.IsFalse(_provider.ProcessChanges());
-            Assert.IsTrue(_terrain.drawTreesAndFoliage, "Trees are read again in full after the synchronization");
+            Assert.IsTrue(_provider.ProcessChanges(), _provider.Diagnostic);
+            Assert.IsFalse(_terrain.drawTreesAndFoliage, "No native fallback while the heights synchronize");
+            Assert.IsTrue(_provider.SourceStatus.IsWaiting);
+            Assert.AreEqual(count, _provider.InstanceCount);
             _data.SyncHeightmap();
             Assert.IsTrue(_provider.ProcessChanges(), _provider.Diagnostic);
             Assert.IsFalse(_terrain.drawTreesAndFoliage);
+            Assert.IsFalse(_provider.SourceStatus.IsWaiting);
+            Assert.AreEqual(count, _provider.InstanceCount);
         }
 
         // Writes a constant height into a heightmap area without a CPU synchronization, as GPU terrain tools do.
