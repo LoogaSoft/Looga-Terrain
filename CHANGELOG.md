@@ -22,6 +22,8 @@
   level keeps its values. Each noise of a stamp has up to four levels. Levels add up, and a preview shows them together. In the weight noise of
   object, detail and clear stamps, each level has a setting for how it combines with the levels before it. Pads keep their one edge noise.
   A list with levels can be closed, and then shows only its name and its number of levels.
+- Added: a click on the falloff preview or on a noise preview of a stamp shows it on the ground for three seconds, in the Scene view and the Game
+  view. Pink is the weight of a falloff or a weight noise. In other noises orange is above 0 and blue is below 0. Nothing in the scene changes.
 - Added: `StampNoiseLevel`, `StampNoiseSettings.SetMoreLevels`, `StampFalloff.SetMoreNoiseLevels` and `SetMoreWeightNoise` of the placement stamps.
   `Set` and `SetNoise` give a noise one level.
 - Fixed: the noise of slope filters is in degrees, as its inspector shows. Before, the strength was in radians and about 57 times too strong.

@@ -7,7 +7,8 @@ namespace LoogaSoft.Terrain.Stamps.Editor
 {
     /// <summary>
     /// Draws the previews of the stamp inspectors: falloff, noise, filters and height. White is full weight and black is no
-    /// weight. The shader draws directly into the inspector, so a preview needs no texture of its own.
+    /// weight. The shader draws directly into the inspector, so a preview needs no texture of its own. A click on a falloff or
+    /// on a noise shows it on the ground (<see cref="StampFlash"/>).
     /// </summary>
     internal static class StampPreview
     {
@@ -96,6 +97,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
         private static Texture2D _perlin;
         private static Vector3 _perlinKey;
         private static GUIStyle _captionStyle;
+        private static readonly GUIContent ClickHint = new("", "Click to show this on the ground for a few seconds.");
 
         private static GUIStyle CaptionStyle => _captionStyle ??= new GUIStyle(EditorStyles.miniLabel)
         {
@@ -181,12 +183,24 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             LoogaStampPlace place = FirstPlace(stamp);
             Area area = Area.Of(shape == FalloffShape.Global ? painted.transform : place ? place.transform : stamp.transform);
             Vector2 size = area.Size;
-            if (!Begin(Square(size), Metres(size.x) + " × " + Metres(size.y), Mode.Falloff, area, out Rect rect)) return;
+            if (!Begin(Square(size), Metres(size.x) + " × " + Metres(size.y), Mode.Falloff, area, out Rect rect))
+            {
+                ShowFalloffOnClick(stamp, rect);
+                return;
+            }
+
 
             SetFalloff(stamp, place, falloff, shape, size);
             _material.SetInteger(ClampFalloffTextureId, clampTexture ? 1 : 0);
             _material.SetInteger(BreakTextureRepeatId, breakRepeat ? 1 : 0);
             End(rect);
+            DrawClickHint(rect);
+        }
+
+        private static void ShowFalloffOnClick(Component stamp, Rect rect)
+        {
+            if (!TakeClick(rect)) return;
+            StampFlash.ShowFalloff(stamp);
         }
 
         private static void DrawEdge(Component stamp, SerializedProperty falloff, FalloffShape shape)
@@ -213,7 +227,11 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             var centre = new Vector2(stamp.transform.position.x, stamp.transform.position.z);
             float metres = high - low;
             var area = new Area(centre, new Vector2(metres, 0f), new Vector2(0f, metres * pixels.y / pixels.x));
-            if (!Begin(pixels, Metres(-low) + " inside to\n" + Metres(high) + " outside", Mode.Edge, area, out Rect rect)) return;
+            if (!Begin(pixels, Metres(-low) + " inside to\n" + Metres(high) + " outside", Mode.Edge, area, out Rect rect))
+            {
+                ShowFalloffOnClick(stamp, rect);
+                return;
+            }
 
             SetFalloff(stamp, null, falloff, shape, area.Size);
             _material.SetFloat(AreaRangeId, range);
@@ -222,6 +240,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             _material.SetVector(SpanId, new Vector2(low, high));
             End(rect);
             EditorGUI.DrawRect(new Rect(rect.x + rect.width * -low / metres, rect.y, 2f, rect.height), EdgeColor);
+            DrawClickHint(rect);
         }
 
         private static void SetFalloff(Component stamp, LoogaStampPlace place, SerializedProperty falloff, FalloffShape shape,
@@ -317,11 +336,19 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             {
                 caption += "\nAll levels";
             }
-            if (!Begin(Square(Vector2.one), caption, Mode.Noise, area, out Rect rect, isLevel)) return;
+            if (!Begin(Square(Vector2.one), caption, Mode.Noise, area, out Rect rect, isLevel))
+            {
+                if (TakeClick(rect))
+                {
+                    StampFlash.ShowNoise(stamp, Levels, count, isStampSpace, Mathf.Max(Mathf.Abs(span.x), Mathf.Abs(span.y)));
+                }
+                return;
+            }
 
             SetNoise(count);
             _material.SetVector(SpanId, span);
             End(rect);
+            DrawClickHint(rect);
         }
 
         // Writes the levels that have an effect to the Levels array and returns their count, like StampNoise.Collect.
@@ -395,29 +422,44 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             {
                 caption += "\nAll levels\nWhite = full weight";
             }
-            if (!Begin(Square(size), caption, Mode.WeightNoise, area, out Rect rect, isLevel)) return;
+            if (!Begin(Square(size), caption, Mode.WeightNoise, area, out Rect rect, isLevel))
+            {
+                if (TakeClick(rect))
+                {
+                    StampFlash.ShowWeightNoise(stamp, target => SetWeightNoises(target, stamp, levels, isLevel));
+                }
+                return;
+            }
 
             _material.SetVector(NoiseTransformId, new Vector4(0f, 0f, size.x, size.y) / StampMapping.NoiseUnit);
-            for (int index = 0; index < WeightNoises.Length; index++)
-            {
-                SetWeightNoise(stamp, index < levels.Count ? levels[index] : null, index, isLevel);
-            }
+            SetWeightNoises(new HeightStampEvaluator.MaterialTarget(_material), stamp, levels, isLevel);
             End(rect);
+            DrawClickHint(rect);
         }
 
-        private static void SetWeightNoise(Component stamp, SerializedProperty noise, int index, bool isLevel)
+        private static void SetWeightNoises(HeightStampEvaluator.IParameterTarget target, Component stamp,
+            IReadOnlyList<SerializedProperty> levels, bool isLevel)
+        {
+            for (int index = 0; index < WeightNoises.Length; index++)
+            {
+                SetWeightNoise(target, stamp, index < levels.Count ? levels[index] : null, index, isLevel);
+            }
+        }
+
+        private static void SetWeightNoise(HeightStampEvaluator.IParameterTarget target, Component stamp,
+            SerializedProperty noise, int index, bool isLevel)
         {
             WeightNoiseIds ids = WeightNoises[index];
             StampNoiseType type = TypeOf(noise);
-            _material.SetInteger(ids.Type, (int)type);
+            target.SetInt(ids.Type, (int)type);
             if (type == StampNoiseType.None) return;
 
             int operation = noise.FindPropertyRelative("_operation")?.intValue ?? (int)StampNoiseOperation.Add;
             // Without the other levels the weight is 1, so the maximum of both would always be white.
             bool isMaximum = isLevel && operation == (int)StampNoiseOperation.Max;
-            _material.SetInteger(ids.Operation, isMaximum ? (int)StampNoiseOperation.Multiply : operation);
-            _material.SetVector(ids.Params, NoiseParameters(noise));
-            _material.SetInteger(ids.Space, IsStampSpace(noise) ? 1 : 0);
+            target.SetInt(ids.Operation, isMaximum ? (int)StampNoiseOperation.Multiply : operation);
+            target.SetVector(ids.Params, NoiseParameters(noise));
+            target.SetInt(ids.Space, IsStampSpace(noise) ? 1 : 0);
             if (type != StampNoiseType.Texture) return;
 
             Texture texture = null;
@@ -430,9 +472,9 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             {
                 texture = noise.FindPropertyRelative("_texture").objectReferenceValue as Texture;
             }
-            _material.SetTexture(ids.Texture, texture ? texture : Texture2D.whiteTexture);
-            _material.SetVector(ids.ScaleOffset, noise.FindPropertyRelative("_textureScaleOffset").vector4Value);
-            _material.SetVector(ids.Channel, Channel(noise.FindPropertyRelative("_textureChannel").intValue));
+            target.SetTexture(ids.Texture, texture ? texture : Texture2D.whiteTexture);
+            target.SetVector(ids.ScaleOffset, noise.FindPropertyRelative("_textureScaleOffset").vector4Value);
+            target.SetVector(ids.Channel, Channel(noise.FindPropertyRelative("_textureChannel").intValue));
         }
 
         // Only a noise with a texture can have the Texture type.
@@ -651,6 +693,20 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             {
                 _material.SetTexture(ids.Texture, null);
             }
+        }
+
+        private static bool TakeClick(Rect rect)
+        {
+            Event current = Event.current;
+            if (current.type != EventType.MouseDown || current.button != 0 || !rect.Contains(current.mousePosition)) return false;
+            current.Use();
+            return true;
+        }
+
+        private static void DrawClickHint(Rect rect)
+        {
+            EditorGUIUtility.AddCursorRect(rect, MouseCursor.Link);
+            GUI.Label(rect, ClickHint, GUIStyle.none);
         }
 
         // The preview is in the field column. Its label and its scale are in the label column.

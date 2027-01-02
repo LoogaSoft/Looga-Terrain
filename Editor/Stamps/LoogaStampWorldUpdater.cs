@@ -1212,7 +1212,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             };
         }
 
-        private static StampFalloff FalloffOf(MonoBehaviour modifier)
+        internal static StampFalloff FalloffOf(Component modifier)
         {
             return modifier switch
             {
@@ -1228,7 +1228,7 @@ namespace LoogaSoft.Terrain.Stamps.Editor
             };
         }
 
-        private static LoogaSplinePath PathOf(MonoBehaviour modifier)
+        internal static LoogaSplinePath PathOf(Component modifier)
         {
             return modifier switch
             {
